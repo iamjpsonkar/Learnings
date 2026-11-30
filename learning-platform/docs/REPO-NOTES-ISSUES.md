@@ -1,87 +1,62 @@
 # Issues found in the original notes
 
-While writing the lessons, each author read the repository notes and code closely and, where a claim looked wrong, tried to reproduce it. This file collects what they reported so the notes can be fixed. Each item is also flagged in the relevant lesson with a warning callout, and the original notes were **not** modified.
+While writing the lessons, each author read the repository notes and code closely and, where a claim looked wrong, tried to reproduce it. This file is the running record. The notes have been corrected where the fix was confirmed; everything else is still open.
 
-**How to read this list.** Items marked **(ran)** were reproduced by executing the code or checking it against official documentation. Items marked **(read)** were found by reading only and should be verified before editing. These are reports from the authoring pass, not an independent audit; confirm each one before changing the notes.
+**How to read it.** **(ran)** = reproduced by executing code; **(docs)** = checked against official documentation; **(read)** = found by reading only, so verify before editing; **(calc)** = arithmetic redone by hand. These are reports from the authoring passes, not an independent audit.
 
-## Web and Python
+## 1. Fixed in the repository (2026-11-30)
 
-**WebLearnings/README.md** (read; no browser was available): typos `2opx`, `row-gap;1px`, `rgba(…,0,1)`, `content=""`; the `a:visited` and `a:active` examples use the wrong selector; grid placement comments (`2 / 5`, `1 / 3`) do not match the code; claims about `rem`/`em` and inline boxes.
+Each lesson that mentioned one of these now says it was corrected, and keeps the explanation of why it was wrong.
 
-**Interview_PREP/InterviewLog.md**: the `repeat` decorator lacks `functools.wraps`, so the decorated function's name becomes `wrapper` (ran). The CTE using `AS rank` fails on MySQL 8.0 because `rank` is reserved (ran). The three "second highest marks" queries differ when there are ties (ran).
+- **DS_ALGO/README.md:** merge sort now `<=` (stable); quicksort best case O(n log n); heap sort child indices (`2*i+1`, `2*i+2`) and `len(arr)`; memoized and tabulated Fibonacci sizing; LCS memo `is None`; `LISRecursion` / `LISDP`; `maxSubarray` loop start; `maxProfitNaive` typo and index; circular max subarray on all-negative input. Each was run before and after against brute force or `sorted()`.
+- **Interview_PREP:** `functools.wraps` on the decorator; `rank` reserved word (`rnk`); a tie-handling note (use `DENSE_RANK()`); duplicate table row number; link labels that did not match their hosts.
+- **SYSTEM_DESIGN:** e-commerce data model now 1NF (`OrderItem`) with `Decimal` money; load balancing described as horizontal scaling only; banking requirements now measurable; "10x skew" corrected to 3x in the layer-7 load balancer solution.
+- **Optimization_Learnings:** locust `1%%`; `ttl_cache.py` now purges expired entries (it still has no maximum size, and the docs say so).
+- **ML_Learnings/README.md:** min-max formula; `ylabel` / `sklearn` typos; adjusted R-squared wording; parabola; RBF squared norm; bolt Bayes numbers (0.00833 and 0.0125); Random Forest blocks now use `RandomForestClassifier`; Apriori example rewritten as M2→M1 with lift 1.75; Eclat 5 sets / 80%; cross-entropy minus sign; LDA `Y = X*W`. Notebooks: `ylabel`; CNN test set now uses `test_datagen` and `> 0.5` (README and notebook source; **notebook outputs were not regenerated**).
+- **GEN_AI_Learnings/README.md:** GPT described as a Transformer; BERT relabelled encoder-only; DALL·E 2 = CLIP + diffusion decoder; unsourced carbon claim softened.
+- **WebLearnings, Nodejs, PostgreSQL, Alembic:** typos and wrong selectors/units; `os.networkInterfaces()` and the single `number` type; `\q`, `-U postgres`, `CREATE TABLE (…)`, `\d`, `'Female'`; Alembic log prefix and `Context impl`.
+- **CRUD_Learnings:** 404s no longer swallowed by `except Exception`; PUT replaces and PATCH merges; module-level `books`; `authorName` not unique; `Flask-SQLAlchemy`; the auth examples now return 401, read secrets from environment variables (marked dev fallback) and hash passwords. **Django:** `runserver`, `path('')`, `STATICFILES_DIRS`, `forms.clean()` `.get()`. **Sanic:** `async def`, `HTTPMethodView` import, `return text`, `asyncio.run`, and the duplicate handler name (Sanic raised "Duplicate route names"; confirmed and fixed). **FLASK_Learn:** macro marker and `|e` escaping.
+- **DOCKER / NGINX:** obsolete compose `version` removed; the self-signed private key is no longer tracked and `*.key` is git-ignored (it remains in git history, a local-lab key).
+- **Cloud-Learnings:** shell (`seq`, backoff, empty-variable comment, `pgrep -o`), umask (clears bits), systemd inline comment, scp wording, TTL cache instead of `lru_cache` for secrets, DEK-zeroing comments, Access Analyzer type, SLSA levels, error-budget arithmetic (2% in 1 h, 5% in 6 h, about 50 h), the PromQL budget query, the logging JSON handler and `starlette` import, Pod phases, Service annotations location, `subPath` caveat, comments after a line-continuation backslash, Dockerfile inline comments, DynamoDB 100-item transactions, AWS Free Tier wording, `dig` recursive-resolver comment, S3 flat buckets.
 
-**FLASK_Learn**: the macro's `[X]` marker is inverted; `macro_todo_li.jinja2` is not autoescaped, so `<b>` renders raw (ran).
+## 2. Still open (known, deliberately not changed)
 
-**CRUD_Learnings** (README and `BMS_Flask`) (ran): `get_or_404` inside `except Exception` returns 200 instead of 404; PUT merges instead of replacing; `books` is undefined unless the file is run directly; `pip install Flask SQLAlchemy` does not provide `flask_sqlalchemy`; `authorName` is `unique=True`.
+- **WebLearnings** inline-box claims are only roughly right for non-replaced elements (the list includes `<img>`, a replaced element) (read).
+- **NGINX/ssl-tls-app/default.conf** redirects to a hard-coded `:8443`; a comment says it must match the published port.
+- **CRUD_Learnings:** `FlaskCRUD_BMS/app.py` `put` still merges; the authorization `/update` handlers still return 200 for a non-admin.
+- **ML:** the CNN `.py` and `Datasets/convolutional_neural_network.ipynb` still compare `result[0][0] == 1`; `AgglomerativeClustering(affinity=…)` only has a version comment (`affinity` was renamed `metric`; the repo pins an old scikit-learn); the Alembic "Running upgrade None -> id" lines keep the old style.
+- **ML NLP section** (README and `Natural_language_processing.ipynb`): says `CountVectorizer()` keeps only frequent words giving width 20,000, but the notebook's own output is `1000 1566` and only the Datasets notebook / `.py` use `max_features=1500`; "converting the tenses to present tense" is wrong (Porter stemming cuts suffixes and gives non-words such as `tasti`); the confusion-matrix comment's bottom-right cell should read `Correct-1` (ran/read).
 
-**CRUD_Learnings auth examples** (ran): plaintext passwords and hard-coded secrets (a session cookie and an admin token could be forged), an unknown username causes a 500, and failures return 200.
+## 3. New findings from the expansion pass (not yet fixed)
 
-**Django_learnings** (ran, Django 4.2): `manage.py startserver` does not exist (it is `runserver`); `path('/')` triggers urls.W002; `STATICFILES_DIR` should be `STATICFILES_DIRS`; `first_app/forms.py` `clean()` raises `KeyError` when the email field is invalid.
+**System design examples**
+- `54-log-aggregation-platform/SOLUTION.md` §2: 5 PB/day at 500 B per record is 10¹³ records/day (about 116 million/s), not "ten billion (~116,000/s)" (calc).
+- `08-configuration-service/SOLUTION.md` §2: 500K clients × 100 KB = 50 GB, not 50 TB, and 10M × 100 KB = 1 TB, not 1 PB (calc).
+- `37-digital-wallet/SOLUTION.md` §8 `transfer()` locks source then destination wallet; opposite transfers can deadlock although the prose says to lock by ID. Reproduced with threads; sorted-order locking fixes it (ran).
+- `33-inventory-service/SOLUTION.md`: 50,000 reserves/s and 100M changes/day only agree if 50,000/s is a short peak; sustained it would be 2.16 TB/day (calc; a clarification, not necessarily an error).
 
-**Sanic_Learnings** (ran, Sanic 25.3): `code_async_def.py` never awaits its coroutine, so nothing runs; stacked route decorators fail at startup with "Duplicate route names"; `async delete_something` is missing `def`; `print text(...)` is Python 2 syntax; `from sanic import HttpMethodView` fails to import.
+**Azure (`Cloud-Learnings/06-azure`)**
+- A comment after a trailing `\` breaks the command in `04-compute/virtual-machines.md`, `vmss.md`, `03-networking/application-gateway.md`, `07-containers/acr.md`, `08-serverless/event-grid.md`, `12-projects/static-website.md` (ran).
+- Flags the CLI does not list (Azure CLI 2.87): `az account management-group create --parent-id`, `az vmss create --no-public-ip`, `az aks create --uptime-sla`, `az aks upgrade --node-image-upgrade-only`, `az keyvault create --enable-soft-delete` / `--soft-delete-retention-days`, and the blob soft-delete flags (docs).
+- `11-iac/bicep.md` uses `utcNow()` in a variable, which fails with BCP065 (ran).
+- `02-entra-id`: Global Administrator is a directory role, but it is assigned with `az role assignment create`; the PIM examples pass an Azure Contributor role GUID to the directory-role Graph endpoint (docs).
+- `05-storage/README.md` writes `Standard_SSD_LRS`; the CLI value is `StandardSSD_LRS`; two storage notes disagree on redundancy figures (read).
 
-**Nodejs_Learnings/README.md** (ran, Node 18): `os.networkinterfaces()` should be `os.networkInterfaces()`; "integer"/"float" are both JavaScript's single `number` type.
+**GCP (`Cloud-Learnings/07-gcp`)**
+- Comment after a trailing `\`: `02-iam/service-accounts.md`, `03-networking/firewall-rules.md`, `04-compute/compute-engine.md`, `02-iam/workload-identity-federation.md` (ran).
+- `compute-engine.md`: says a deleted VM leaves its disk by default but `--boot-disk-auto-delete` is on by default; says "Entra" for OS Login (docs).
+- `01-account-setup/billing.md`: free tier is out of date (`f1-micro`, 10 GB of BigQuery queries; Google lists `e2-micro`, 1 TiB of queries) (docs).
+- `06-databases/memorystore.md`: the invalidation pattern never matches (ran). `06-databases/README.md`: `google-cloud-sqlconnector` does not exist; the package is `cloud-sql-python-connector` (docs).
+- `07-containers/artifact-registry.md`: `--immutable-tags` conflicts with pushing `latest`. `12-projects/cloud-run-api.md`: unescaped `$VAR` in `cloudbuild.yaml`. `09-security/vpc-service-controls.md`: the "dry-run" commands create an enforced perimeter and `--enable-restriction` does not exist. `10-observability/cloud-monitoring.md`: uptime-check flags are not in gcloud. `11-iac/terraform-gcp.md`: `plan | tee` hides failures. `09-security/secret-manager.md`: `lru_cache` never sees rotation (ran/docs).
+- `09-security/cloud-kms.md` says 48 h to destroy a key version; Google's docs say 30 days by default and the local `gcloud` help says 24 h: **verify**.
 
-## Databases
+**Cloud operations**
+- Comment after a trailing `\`: `17-finops/storage-optimization.md`, `17-finops/reserved-savings.md`, `19-disaster-recovery/failover-patterns.md` (ran).
+- `19-disaster-recovery/rpo-rto.md`: `calculate_availability` counts nines wrongly (0.99 gives 0, 0.999 gives 1, 0.99999 gives 4) (ran).
+- `20-migration/assessment.md`: `plan_waves` schedules Retain apps (legacy-erp lands in Wave 4) (ran). `20-migration/data-migration.md`: Snowball device count over-counts (160 TB gives 3, not 2); the Snowmobile branch triggers above 500 TB despite its "100+ PB" label; the cutover comment says lag = 0 but the loop exits at 5 or less (ran).
+- `21-multi-cloud/strategy.md`: the HYBRID branch of `recommend_cloud` is unreachable (ran). `identity.md`: `os` used without import; the GCP federation audience uses the project ID where Google requires the project number (ran/docs).
+- `23-troubleshooting/performance.md`: "SnapStart (Java 21 only)" is wrong (AWS lists Java 11+, Python 3.12+, .NET 8+); its connection-pool example (15 + 5 per pod × 10 pods) uses all 200 connections (docs/calc).
+- Softer: "only major cloud in mainland China" for Alibaba Cloud is overstated and unconfirmed (read).
 
-**PostgreSQL_Learnings/README.md** (ran, PostgreSQL 16): `\?` is listed as Quit but shows help (`\q` quits); `-U postgre` fails because that role does not exist; `\b` is not a valid command; `gender = "Female"` fails because double quotes denote identifiers; `CREATE TABLE … { }` with braces is a syntax error.
-
-**Alembic_Learn/README.md** (ran, Alembic 1.16.5): log output is outdated (`[alembic.runtime.migration]`, not `[alembic.context]`).
-
-**SYSTEM_DESIGN/README.md** (e-commerce solution): `product_ids: String` breaks first normal form while the text says "Already in Normalized form"; money is typed as Float. Also: it says load balancing is essential for vertical scaling (it is not), and the banking solution lists non-measurable non-functional requirements.
-
-**Cloud-Learnings/18-databases/nosql.md**: says DynamoDB transactions cover 25 items; AWS documentation says 100 since 2022 (checked against the docs).
-
-## Containers, Kubernetes, NGINX
-
-**Cloud-Learnings/09-containers/dockerfile.md** (ran): inline `# …` comments after `COPY` lines make a test build fail with "cannot copy to non-directory".
-
-**DOCKER/web_app_v2/docker-compose.yml**: `version: "1.0"` is obsolete; `docker compose config` warns (and `DOCKER/README.md` 16.8 says to remove it).
-
-**NGINX/ssl-tls-app/default.conf**: the HTTP redirect hard-codes port 8443.
-
-**Security note: `NGINX/ssl-tls-app/certs/nginx-selfsigned.key` is tracked in git.** It is a self-signed key for a local lab, so the exposure is low, but committing private keys is a habit worth avoiding; generate the pair locally (the NGINX README shows how) and ignore `*.key`. The build does not publish it (only `.md`/`.ipynb` notes and referenced images are copied).
-
-**Cloud-Learnings/10-kubernetes** (checked against official docs or reproduced):
-- `architecture.md`: Pod phase definitions are wrong. Pending also covers waiting to be scheduled, Failed means all containers terminated, and CrashLoopBackOff is a display status, not a phase.
-- `services-ingress.md`: the LoadBalancer example puts `annotations:` under `spec`; `ServiceSpec` has no such field.
-- `configmaps-secrets.md`: says ConfigMap volumes auto-update but also uses `subPath`, which never updates.
-- `troubleshooting.md`: a comment after a line-continuation backslash breaks the command (reproduced in bash).
-
-## Cloud, Linux, security, observability
-
-**Cloud-Learnings/00-foundations/billing-basics.md**: the 12-month AWS Free Tier description is outdated (the current offer is credit-based; check aws.amazon.com/free).
-
-**Cloud-Learnings/02-linux** (ran unless noted): `shell-scripting.md`: `seq 1 10 2` prints only `1`, not `1 3 5 7 9`; the "exponential" backoff is linear; the claim that an empty `$TMPDIR` makes `rm -rf $TMPDIR` dangerous is wrong. `users-groups-permissions.md`: umask is described as subtraction (`umask 033` gives file mode 644, not 633). `processes-services.md`: an inline comment in a systemd unit value becomes part of the value. `ssh-scp-rsync.md`: "scp is deprecated" is inaccurate (OpenSSH 9.0 only switched scp to SFTP by default). `filesystem.md`: `cat /proc/$(pgrep nginx)/cmdline` breaks when `pgrep` returns several PIDs.
-
-**Cloud-Learnings/14-security** (ran): `secrets-management.md`: `@lru_cache(maxsize=None)` on `get_secret` means a rotated secret is never re-read. `encryption.md`: `plaintext_dek = b"\x00" * len(...)` only rebinds the name and does not zero memory.
-
-**Reported but not confirmed by running (read):** `Cloud-Learnings/03-networking/troubleshooting.md` comments "query authoritative directly" before `dig @8.8.8.8` (a recursive resolver); `05-aws/05-storage/s3.md` says "Folders = Buckets" (a bucket is a flat container; folders are key prefixes); IAM Access Analyzer `--type ACCOUNT` is described as finding unused permissions; SLSA is described as having four levels where v1.0 may define three.
-
-**Cloud-Learnings/16-sre** (ran): `error-budgets.md`: burn-rate comments are wrong (14.4x spends 2% of the budget in 1 hour, not 5%, and exhausts it in about 50 hours; 6x over 6 hours spends 5%, not 10%). `slos-slis.md`: the "budget remaining" PromQL returns 1000 at zero errors, not 1.0.
-
-**Cloud-Learnings/15-observability/logging.md** (ran): the JSON handler leaks `LogRecord` internals; `fastapi.middleware.base` fails to import (it is `starlette.middleware.base`).
-
-**SYSTEM_DESIGN/system-design-examples/06-layer-7-load-balancer/SOLUTION.md**: says "10x skew" but plans 300K req/s against a 100K average, which is 3x.
-
-## Performance
-
-**Optimization_Learnings/locust_tests/locust_022/locustfile.py** and `docs/03-locust/07-…md` (ran): `logging.error("Failure ratio exceeded 1%%")` has no format arguments, so it prints a literal `1%%` (the exit code is unaffected).
-
-**Optimization_Learnings/optimization_examples/ttl_cache.py** (ran): expired entries are never evicted (1,000 keys stayed in `entries` after the TTL), which conflicts with the docs' "memory bounded" guidance.
-
-## Data structures and interviews
-
-**DS_ALGO/README.md** (ran): tabulated Fibonacci raises `IndexError` for every n (table too small); memoized Fibonacci raises `IndexError` for n >= 1000; the LCS memo uses `if not memo`, so cached zeros are recomputed (5.4M calls for two 12-letter strings with no common letters); `LISDP([1,2,3])` returns 2 and `LISRecursion([3,9,0,1,9])` returns 4 (should be 3); `maxSubarray` double-counts `ar[0]` (for `[2,-3,3]` it returns `[2]` instead of `[3]`); `maxProfitNaive` calls `maxProftNaive` (typo) and raises `NameError`; the circular max subarray returns 0 for `[-3,-1,-2]`. The README's stated example outputs (4, 5, 5) are correct. The heap sort has two bugs (children computed as `2**i` / `2**i + 1`; `len(ar)` instead of `len(arr)`), the merge sort is not stable as written (`<` instead of `<=`), and the quick sort's best case is listed as O(n) (it is O(n log n) for the standard algorithm).
-
-**Interview_PREP/interview_room.md** (read; links not opened): several link labels do not match their hosts, and the Binary Search table numbers two rows "6".
-
-## Machine learning and GenAI
-
-**ML_Learnings/README.md**: normalisation formula uses `(x-mean)/(max-min)`, which is mean normalisation, not [0,1] scaling; `plt.ylable` typo (lines 218 and 229); adjusted R-squared text says SS_res increases when a variable is added (it decreases or stays the same); the Gaussian RBF kernel formula is missing the square on the norm and the mapped points are called a hyperbola (`y=(x-5)^2` is a parabola); the bolt example gives 0.0125 and 0.075 where the correct values are 0.00833 and 0.0125; the "Random Forest" block in the model-selection section trains a `DecisionTreeClassifier`; the Apriori example computes confidence as 7/40 for M1→M2 where its own formula gives 7/10, and writes lift as "1.75%"; the Eclat example says "6 sets" but lists 5 and claims A and B co-occur 100% of the time; LDA step 5 says `Y = X*Y` (should be `Y = X W`); `from sklean…` typo in the ANN encoding step; the simplified cross-entropy formula is missing the minus sign.
-
-**CNN README and `Convolution_neural_network.ipynb`:** the test set is built with `train_datagen`, so validation images are augmented (the `.py` file is correct); `if result[0][0] == 1` on a sigmoid output compares a float to 1.
-
-**Clustering README and `.py`:** `AgglomerativeClustering(affinity=...)` was removed from scikit-learn (the repo pins 1.1.2; the author checked 1.4.0).
-
-**GEN_AI_Learnings/README.md:** says RNNs power GPT; lists BERT as a generative model; describes DALL-E 2 as using VAEs and GANs (the paper describes a diffusion decoder); the "carbon footprint of multiple cars" claim is unsourced (flagged as unconfirmed rather than wrong).
+**Tkinter_Learn_udemy**
+- `22_frame_switching_Distance_conerter_app_using_OOP.py` and `23_tkinter_style.py`: Enter is bound only to `meter2feet`, so in feet-to-meters mode (the starting mode) Enter does nothing (ran). `23_tkinter_style.py`: `theme_use("xpnative")` raises `TclError` on macOS (ran). `20_object_oriented_tkinter.py`: the label's parent is the root, so the frame is empty (read; an oddity, not a crash).

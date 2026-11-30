@@ -8,15 +8,20 @@ A static, no-backend web app that turns the notes in this repository into a lear
 
 | | |
 |---|---|
-| **Curated topics** | 44 topics in 8 categories, each grounded in specific repo files: 548 lesson sections, 453 quiz questions, 161 exercises, 256 interview questions, 456 flashcards, 133 diagrams/step-throughs, 8 interactive simulators (used 15 times across lessons) |
-| **Library** | All 780 Markdown notes and 83 notebooks from the repository, searchable and browsable (notebook code and text only; outputs omitted) |
+| **Curated topics** | <!-- n:topics -->70<!-- /n:topics --> topics in <!-- n:categories -->8<!-- /n:categories --> categories, each grounded in specific repo files: <!-- n:sections -->858<!-- /n:sections --> lesson sections, <!-- n:quiz -->708<!-- /n:quiz --> quiz questions, <!-- n:exercises -->257<!-- /n:exercises --> exercises, <!-- n:interview -->408<!-- /n:interview --> interview questions, <!-- n:flashcards -->718<!-- /n:flashcards --> flashcards, <!-- n:diagrams -->154<!-- /n:diagrams --> diagrams/step-throughs, <!-- n:simulators -->8<!-- /n:simulators --> interactive simulators (used <!-- n:demoUses -->17<!-- /n:demoUses --> times across lessons), in <!-- n:paths -->12<!-- /n:paths --> guided learning paths |
+| **Library** | All <!-- n:notes -->780<!-- /n:notes --> Markdown notes and <!-- n:notebooks -->83<!-- /n:notebooks --> notebooks from the repository, searchable and browsable (notebook code and text only; outputs omitted) |
 | **Revision** | Spaced queue (1, 3, 7, 14, 30 days) built from your mistakes and marks; focused revision sessions |
 | **Practice mode** | Configurable sessions (topics, weak topics, due topics, random, all) with adaptive difficulty, hints and summaries |
 | **Interview simulator** | One question at a time, answer first, tick the key points you covered, follow-ups, replay what you missed |
 | **Learning map** | Pan/zoom prerequisite graph coloured by your progress; list view for keyboard and screen-reader use |
 | **Dashboard** | What to do next, due/overdue revisions, weak areas, quiz performance, mastery, activity |
 | **Flashcards** | Concepts, definitions, common mistakes and interview questions with Leitner-style spacing |
-| **AI quiz** (optional) | Generate fresh multiple-choice questions from any lesson, either with **Chrome's built-in on-device AI (no key)** or with your own free or paid AI key: Gemini, Groq, OpenRouter, DeepSeek, OpenAI or a local Ollama. See [AI quiz](#ai-quiz-no-key-on-device-or-bring-your-own-key) |
+| **Exam mode** | A timed mock test: a fair random sample, no hints and no feedback until you submit, a question navigator with flags, a countdown that survives a reload, and a full review at the end. Exams feed the revision queue and the dashboard history |
+| **Glossary** | Every key term from every lesson in one A-Z list; terms several lessons define show each wording; included in global search |
+| **My notes** | Private notes under any lesson section (stored only in this browser), a page that collects them, and Markdown export |
+| **Daily goal** | Optional goal of learning actions per day, a progress ring on Home and the Dashboard, streaks and a 12-week activity map |
+| **Offline use** | The app, scripts, styles and content bundle are cached on your device; library notes you open are kept too. Updates wait for your click; Settings can turn it off and clear it |
+| **AI quiz** (optional) | Generate fresh multiple-choice questions from any lesson, either with **Chrome's built-in on-device AI (no key)** or with your own free or paid AI key: Gemini, Groq, OpenRouter, DeepSeek, OpenAI or a local Ollama. The same setup powers "Ask AI to explain my mistake" under a wrong answer and "Ask AI for feedback" on a written interview answer. See [AI quiz](#ai-quiz-no-key-on-device-or-bring-your-own-key) |
 
 Lessons mark every section as **From the repo** or **Supplement**, so original material is never confused with background the platform added. Where the repo's notes contain errors, the lesson says so in a warning callout (see [docs/REPO-NOTES-ISSUES.md](docs/REPO-NOTES-ISSUES.md)).
 
@@ -37,7 +42,9 @@ cd learning-platform
 node scripts/validate-content.mjs          # validate catalog + topics (add --strict to require all topics)
 node scripts/check-python-snippets.mjs content/topics/*.json   # execute every runnable Python sample in the lessons
 node --test tests/                          # unit tests (engine, markdown, store, search, content, demos, AI client and key protection)
-node scripts/build.mjs                      # builds ./dist (gitignored)
+node scripts/stats.mjs --write              # refresh the numbers in the READMEs from the real content (a test fails if they drift)
+node scripts/build.mjs                      # builds ./dist (gitignored); add --lenient while editing topics to skip files that do not validate yet
+
 node scripts/check-dist.mjs                 # asset, import and content-reference integrity
 node scripts/serve.mjs --base /Learnings/   # serve dist at http://localhost:4173/Learnings/ (mirrors Pages)
 ```
@@ -63,6 +70,10 @@ It visits every topic and tab, drives quizzes, exercises, revision, practice, in
 The site is about 60 MB, mostly images that the notes already reference (only referenced images are copied; the 10,000 CNN training images and datasets are not published). The GitHub Pages limit is 1 GB. The workflow has run successfully on GitHub's runners (all steps, including the browser smoke test, passed on the first deployment). A new deployment usually goes live within a couple of minutes of a push to `main`; check the Actions tab if the site looks out of date.
 
 **Caching.** GitHub Pages sends `cache-control: max-age=600` for every file, so without care a browser can run an old `main.js` next to a new `index.html` for up to ten minutes after a deploy (which showed up as "Page not found" on a route that had just been added). The build prevents this by stamping every module import, stylesheet, script and data request with `?v=<id>`, an id derived from the file contents, so each deploy is one consistent set of files; `check-dist.mjs` fails the build if anything is unstamped. To reproduce Pages-style caching locally, use `node scripts/serve.mjs --base /Learnings/ --cache 600`. The first visit after a deploy can still show the previous version for up to ten minutes if `index.html` itself is cached; that version is internally consistent, so nothing breaks.
+
+## Offline use
+
+The build writes `dist/sw.js`, a service worker that precaches the HTML shell, every stamped script and stylesheet, and the content bundle (`learnings-<build id>` cache), and caches library notes and images you open (capped at 150 entries). It handles only same-origin GET requests inside the site folder: **AI provider calls, a local Ollama server and every POST are never intercepted**, so keys and learner data do not pass through it. The HTML shell is always revalidated; a new version installs in the background and a banner offers "Reload now", so code never changes under you mid-quiz. Settings has "Make the app work offline" (turning it off unregisters the worker and deletes its caches) and "Clear offline data". `check-dist.mjs` verifies the worker matches the build. The first visit needs a connection; offline mode needs HTTPS or `localhost`. To retire the worker in an emergency, ship a build whose `sw.js` just calls `self.registration.unregister()`.
 
 ## AI quiz (no key on-device, or bring your own key)
 
@@ -115,5 +126,7 @@ Edit or add `content/topics/<id>.json` following [docs/CONTENT-SCHEMA.md](docs/C
 - Exercises and short answers are self-assessed (with checklists and key-point ticking); code is not executed in the browser.
 - AI-generated questions can be wrong. They are grounded in the lesson and validated for format, not for truth; the lesson is the source of truth. The AI quiz was never run against a real model during development: keyed providers were tested against a local fake server that speaks the same wire formats, and the on-device option against a mock of Chrome's documented API (Chrome on the development machine reported the model as unavailable). Treat your own first run as the real test.
 - Notebook outputs and remote images in library notes are not shown; code files open on GitHub.
+- Offline mode caches library notes only after you have opened them; uncached notes show a clear message instead of failing silently. Progress is still per browser profile.
+- Text highlighting inside lessons is not offered (anchoring to rendered Markdown is fragile); section notes are.
 - Progress lives in one browser profile; use Export/Import to move it between devices.
 - Library notes are shown as written, including the mistakes catalogued in `docs/REPO-NOTES-ISSUES.md`.
