@@ -322,6 +322,63 @@ try {
   await clickText('.ai-form .btn', 'Forget key');
   check('Forget key clears the vault and session', await page.evaluate(() => localStorage.getItem('learnings.ai.vault.v1') === null && sessionStorage.getItem('learnings.ai.key.v1') === null));
 
+
+  // ---------- on-device AI (Chrome built-in) against a mock of the documented LanguageModel API
+  const page2 = await browser.newPage();
+  await page2.setViewport({ width: 1280, height: 900 });
+  page2.on('console', (m) => { if (['error', 'warning'].includes(m.type())) consoleIssues.push(`[page2 console.${m.type()}] ${m.text()}`); });
+  page2.on('pageerror', (e) => consoleIssues.push(`[page2 pageerror] ${e.message}`));
+  const p2requests = [];
+  page2.on('request', (r) => p2requests.push(r.url()));
+  await page2.evaluateOnNewDocument(() => {
+    const st = { state: 'downloadable', calls: [] };
+    window.__lm = st;
+    const qs = JSON.stringify({ questions: [1, 2, 3].map((i) => ({ prompt: `On-device question ${i} about containers?`, options: ['Right', 'Wrong one', 'Wrong two', 'Wrong three'], answerIndex: 0, explanation: 'Because the lesson says so.', wrongExplanations: ['', 'No', 'No', 'No'], hint: 'think', difficulty: 1, kind: 'concept' })) });
+    window.LanguageModel = {
+      async availability(o) { st.calls.push({ availability: JSON.stringify(o) }); return st.state; },
+      async create(o) {
+        st.calls.push({ create: Object.keys(o).sort().join(','), system: !!(o.initialPrompts && o.initialPrompts[0] && o.initialPrompts[0].role === 'system'), active: navigator.userActivation.isActive });
+        if (o.monitor && st.state !== 'available') {
+          o.monitor({ addEventListener: (n, f) => { if (n === 'downloadprogress') [0.3, 0.7, 1].forEach((x, i) => setTimeout(() => f({ loaded: x }), 40 * i)); } });
+          await new Promise((r) => setTimeout(r, 250));
+          st.state = 'available';
+        }
+        return { contextWindow: 6000, async prompt(t, po) { st.calls.push({ promptChars: t.length, constraint: !!po.responseConstraint }); return qs; }, destroy() { st.calls.push({ destroy: true }); } };
+      },
+    };
+  });
+  const c2 = async (sel, txt) => { const ok = await page2.evaluate((s2, t) => { const el = [...document.querySelectorAll(s2)].find((e) => e.textContent.trim().includes(t)); if (el) { el.click(); return true; } return false; }, sel, txt); if (!ok) throw new Error(`page2: no ${sel} containing "${txt}"`); await sleep(80); };
+  await page2.goto(`${BASE}#/ai-quiz`, { waitUntil: 'networkidle0' });
+  await page2.waitForSelector('.ai-form');
+  await page2.select('.ai-form select', 'chrome');
+  await sleep(200);
+  const vis = (sel) => page2.$eval(sel, (e) => e.offsetParent !== null);
+  check('on-device: the model needs downloading first', /not been downloaded/.test(await page2.$eval('.ai-form .callout:not([hidden]) p', (e) => e.textContent)) && (await page2.$eval('button.primary:not(.small)', (b) => b.disabled)));
+  check('on-device: no key, model, URL or passphrase fields are shown', !(await vis('input[aria-label="API key"]')) && !(await vis('input[aria-label="Model"]')) && !(await vis('input[aria-label="Provider URL"]')));
+  check('on-device: the privacy text says nothing leaves the device', /nothing is sent to any server/.test(await page2.$eval('.callout.note p', (e) => e.textContent)));
+  await c2('.btn', 'Download model');
+  await page2.waitForFunction(() => /on-device model is ready/i.test(document.querySelector('.demo-status').textContent), { timeout: 8000 });
+  check('on-device: download completes and Generate becomes available', !(await page2.$eval('button.primary:not(.small)', (b) => b.disabled)));
+  await page2.select('select[aria-label="Topic"]', 'docker-fundamentals');
+  await c2('.seg button', '3');
+  await c2('.btn', 'Generate quiz');
+  await page2.waitForSelector('.runner .question', { timeout: 8000 });
+  check('on-device: banner says it ran on this device', /running on this device/.test(await page2.$eval('.callout.warn p', (e) => e.textContent)));
+  for (let i = 0; i < 3; i++) {
+    await c2('.runner .option', '');
+    await c2('.runner .btn', 'Check answer');
+    await page2.evaluate(() => { const b = [...document.querySelectorAll('.runner .btn.primary')].pop(); b && b.click(); });
+    await sleep(100);
+  }
+  await page2.waitForSelector('.summary', { timeout: 5000 });
+  const calls = await page2.evaluate(() => window.__lm.calls);
+  check('on-device: availability and create used the same IO options and a system prompt', calls.some((c) => c.availability && /expectedInputs/.test(c.availability)) && calls.some((c) => c.system === true));
+  check('on-device: the download was started from a user click', calls.find((c) => c.create && c.active !== undefined) && calls.filter((c) => c.create).some((c) => c.active === true));
+  check('on-device: JSON schema constraint was requested and prompt fits the small window', calls.some((c) => c.promptChars && c.constraint && c.promptChars < 6000 * 3));
+  check('on-device: every session was destroyed', calls.filter((c) => c.destroy).length >= 2);
+  check('on-device: no network request left the site (only the app origin)', p2requests.every((u) => u.startsWith(BASE.split('#')[0].replace(/\/$/, '')) || u.startsWith('data:')), p2requests.filter((u) => !u.startsWith(BASE.split('#')[0].replace(/\/$/, ''))).join(','));
+  await page2.close();
+
   // ---------- learning map
   await nav('/map');
   const nodes = await $count('.mnode');

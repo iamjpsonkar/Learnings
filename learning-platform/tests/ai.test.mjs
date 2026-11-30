@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { fixtures } from './helpers.mjs';
 import { mulberry32 } from '../web/js/core/util.js';
 import { log } from '../web/js/core/log.js';
-import { PROVIDERS, AiError, normalizeConfig, buildRequest, extractText, parseModels, httpError, modelsRequest } from '../web/js/ai/providers.js';
+import { PROVIDERS, AiError, normalizeConfig, buildRequest, extractText, parseModels, httpError, modelsRequest, assertUsable } from '../web/js/ai/providers.js';
+const assertUsableChrome = () => assertUsable(normalizeConfig({ provider: 'chrome' }));
 import { buildMcqPrompt, lessonContext, parseQuestions, extractJson, LIMITS } from '../web/js/ai/prompt.js';
 import { complete, generateQuestions, listModels } from '../web/js/ai/client.js';
 
@@ -44,7 +45,10 @@ test('configuration problems are reported before any request is made', () => {
   assert.doesNotThrow(() => buildRequest(normalizeConfig({ provider: 'custom', baseUrl: 'http://localhost:1234/v1', model: 'm' }), { system: 's', user: 'u' }));
   assert.throws(() => buildRequest(normalizeConfig({ provider: 'custom', baseUrl: '', model: 'm' }), { system: 's', user: 'u' }), /URL/);
   assert.equal(normalizeConfig({ provider: 'gemini', model: 'models/gemini-x', key: 'k' }).model, 'gemini-x');
-  assert.ok(Object.values(PROVIDERS).every((p) => ['gemini', 'openai'].includes(p.kind) && p.free.length > 10));
+  assert.ok(Object.values(PROVIDERS).every((p) => ['gemini', 'openai', 'chrome'].includes(p.kind) && p.free.length > 10));
+  assert.equal(normalizeConfig({ provider: 'chrome' }).kind, 'chrome');
+  assert.doesNotThrow(() => assertUsableChrome());
+  assert.throws(() => buildRequest(normalizeConfig({ provider: 'chrome' }), { system: 's', user: 'u' }), /not called over HTTP/);
 });
 
 test('extractText handles both formats and blocked/empty replies', () => {

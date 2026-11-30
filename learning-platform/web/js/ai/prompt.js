@@ -6,12 +6,12 @@ import { blockText } from '../engine/search.js';
 import { validateQuestion, LANGS } from '../lib/questionSchema.js';
 import { shuffle } from '../core/util.js';
 
-export const LIMITS = { minQuestions: 1, maxQuestions: 10, contextChars: 14000, prompt: 700, option: 300, explain: 900, hint: 300, code: 1500 };
+export const LIMITS = { minQuestions: 1, maxQuestions: 10, maxOnDeviceQuestions: 5, contextChars: 14000, minContextChars: 1500, prompt: 700, option: 300, explain: 900, hint: 300, code: 1500 };
 export const KINDS = ['concept', 'code', 'scenario', 'debug'];
 const DIFF_TEXT = { 1: 'beginner (recall and definitions)', 2: 'intermediate (apply and compare)', 3: 'advanced (analyse trade-offs, edge cases, debugging)' };
 
 /** Plain-text rendering of the lesson (or one section) for the model, capped to LIMITS.contextChars. */
-export function lessonContext(topic, sectionId) {
+export function lessonContext(topic, sectionId, maxChars = LIMITS.contextChars) {
   const sections = sectionId ? topic.sections.filter((s) => s.id === sectionId) : topic.sections;
   const parts = [`TOPIC: ${topic.title}`, `SUMMARY: ${topic.summary}`];
   if (!sectionId && topic.recap) {
@@ -20,7 +20,7 @@ export function lessonContext(topic, sectionId) {
   }
   for (const s of sections) parts.push(`## ${s.title}\n${s.blocks.map(blockText).filter(Boolean).join('\n')}`);
   let text = parts.join('\n\n').replace(/<\/?lesson>/gi, ''); // the lesson must not be able to close its own delimiter
-  if (text.length > LIMITS.contextChars) text = `${text.slice(0, LIMITS.contextChars)}\n[lesson truncated]`;
+  if (text.length > maxChars) text = `${text.slice(0, maxChars)}\n[lesson truncated]`;
   return text;
 }
 
@@ -32,15 +32,40 @@ export const SYSTEM_PROMPT = [
   'Make distractors plausible: base them on real misconceptions from the material. Do not use "all of the above" or "none of the above". Vary which option is correct. Do not repeat a question.',
 ].join('\n');
 
-/** opts: { count, difficulty: 1|2|3|'mixed', kinds: string[], sectionId? } */
+/** opts: { count, difficulty: 1|2|3|'mixed', kinds: string[], sectionId?, contextChars? (smaller for small on-device models) } */
 export function buildMcqPrompt(topic, opts) {
   const count = Math.max(LIMITS.minQuestions, Math.min(LIMITS.maxQuestions, Math.floor(opts.count) || 5));
   const diff = [1, 2, 3].includes(opts.difficulty) ? `All questions should be ${DIFF_TEXT[opts.difficulty]}.` : 'Mix difficulties 1, 2 and 3.';
   const kinds = (opts.kinds || []).filter((k) => KINDS.includes(k));
   const style = kinds.length ? `Preferred styles: ${kinds.join(', ')}. Only use "code" or "debug" if the material contains code to ask about.` : 'Use a mix of styles.';
-  const user = [`Write ${count} multiple-choice questions about "${topic.title}".`, diff, style, '', '<lesson>', lessonContext(topic, opts.sectionId), '</lesson>'].join('\n');
+  const user = [`Write ${count} multiple-choice questions about "${topic.title}".`, diff, style, '', '<lesson>', lessonContext(topic, opts.sectionId, Math.max(LIMITS.minContextChars, Math.min(LIMITS.contextChars, opts.contextChars || LIMITS.contextChars))), '</lesson>'].join('\n');
   return { system: SYSTEM_PROMPT, user, count };
 }
+
+/** JSON Schema handed to on-device models (responseConstraint) so their output is structurally valid; the parser still validates everything. */
+export const MCQ_SCHEMA = {
+  type: 'object',
+  properties: {
+    questions: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          prompt: { type: 'string' },
+          options: { type: 'array', items: { type: 'string' } },
+          answerIndex: { type: 'integer' },
+          explanation: { type: 'string' },
+          wrongExplanations: { type: 'array', items: { type: 'string' } },
+          hint: { type: 'string' },
+          difficulty: { type: 'integer' },
+          kind: { type: 'string', enum: KINDS },
+        },
+        required: ['prompt', 'options', 'answerIndex', 'explanation'],
+      },
+    },
+  },
+  required: ['questions'],
+};
 
 /** Find the JSON payload in a reply that may include prose or code fences. Returns parsed value or throws. */
 export function extractJson(text) {

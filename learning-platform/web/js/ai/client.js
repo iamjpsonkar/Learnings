@@ -8,7 +8,8 @@
 //     and requests carry no cookies or referrer.
 import { log, registerSecret, forgetSecrets } from '../core/log.js';
 import { PROVIDERS, AiError, normalizeConfig, buildRequest, extractText, modelsRequest, parseModels, httpError, looksLikeJsonModeRejection } from './providers.js';
-import { buildMcqPrompt, parseQuestions, LIMITS } from './prompt.js';
+import { buildMcqPrompt, parseQuestions, LIMITS, SYSTEM_PROMPT, MCQ_SCHEMA } from './prompt.js';
+import { openChromeSession, contextBudgetChars } from './chrome.js';
 import { seal, open } from './vault.js';
 
 const PREFS_KEY = 'learnings.ai.prefs.v1'; // provider, model, base URL (no secret) in localStorage
@@ -34,7 +35,7 @@ export function loadConfig(st = stores()) {
   const prefs = parse(read(st.local, PREFS_KEY)) || {};
   const provider = PROVIDERS[prefs.provider] ? prefs.provider : 'gemini';
   const preset = PROVIDERS[provider];
-  const cfg = { provider, model: prefs.model || preset.model, baseUrl: prefs.baseUrl || preset.baseUrl, key: '', remember: false, locked: false };
+  const cfg = { provider, model: prefs.model || preset.model, baseUrl: prefs.baseUrl || preset.baseUrl, key: '', remember: false, locked: false, fresh: !read(st.local, PREFS_KEY) };
   const binding = bindingFor(cfg);
   const sess = parse(read(st.session, SESSION_KEY));
   if (unlocked && unlocked.binding === binding) cfg.key = unlocked.key;
@@ -164,6 +165,10 @@ export async function listModels(rawCfg, deps = {}) {
 }
 
 export async function testConnection(rawCfg, deps = {}) {
+  if (rawCfg.provider === 'chrome') {
+    const session = await openChromeSession({ system: 'Reply with the JSON object {"ok":true} and nothing else.', api: deps.api, signal: deps.signal });
+    try { return (await session.run('ping', { signal: deps.signal, timeoutMs: 60000 })).length > 0; } finally { session.destroy(); }
+  }
   const text = await complete(rawCfg, { system: 'Reply with the JSON object {"ok":true} and nothing else.', user: 'ping', maxTokens: 20 }, deps);
   return text.length > 0;
 }
@@ -173,6 +178,7 @@ export async function testConnection(rawCfg, deps = {}) {
  * opts: { count, difficulty, kinds, sectionId }. Returns { questions, rejected }.
  */
 export async function generateQuestions(rawCfg, topic, opts, deps = {}) {
+  if (rawCfg.provider === 'chrome') return generateOnDevice(topic, opts, deps);
   const count = Math.max(LIMITS.minQuestions, Math.min(LIMITS.maxQuestions, opts.count || 5));
   const { system, user } = buildMcqPrompt(topic, { ...opts, count });
   const seen = new Set();
@@ -188,5 +194,41 @@ export async function generateQuestions(rawCfg, topic, opts, deps = {}) {
     log.info('ai.generated', { topic: topic.id, attempt: attempt + 1, requested: want, valid: r.questions.length, rejected: r.rejected.length });
   }
   if (!questions.length) throw new AiError('format', `The model did not return usable questions${rejected.length ? ` (${rejected[0]})` : ''}. Try again, or choose a different model.`);
+  return { questions, rejected };
+}
+
+/**
+ * On-device generation (Chrome built-in AI). Differences from cloud providers: nothing is sent anywhere, the model is small
+ * (so at most LIMITS.maxOnDeviceQuestions per quiz), and the lesson text is sized to the model's context window. Up to three
+ * attempts, each in a fresh session: a context overflow shrinks the lesson text; too few valid questions asks again.
+ */
+async function generateOnDevice(topic, opts, deps = {}) {
+  const count = Math.max(LIMITS.minQuestions, Math.min(LIMITS.maxOnDeviceQuestions, opts.count || 3));
+  const seen = new Set();
+  const questions = [];
+  const rejected = [];
+  let shrink = 1;
+  for (let attempt = 0; attempt < 3 && questions.length < Math.ceil(count * 0.6); attempt++) {
+    const session = await openChromeSession({ system: SYSTEM_PROMPT, api: deps.api, signal: deps.signal });
+    try {
+      const chars = Math.floor(contextBudgetChars(session.contextWindow, count) * shrink);
+      const { user } = buildMcqPrompt(topic, { ...opts, count, contextChars: chars });
+      const text = await session.run(user, { schema: MCQ_SCHEMA, signal: deps.signal, timeoutMs: deps.timeoutMs });
+      const r = parseQuestions(text, { count: count - questions.length, rng: deps.rng, startAt: questions.length + 1, seenPrompts: seen });
+      questions.push(...r.questions);
+      rejected.push(...r.rejected);
+      log.info('ai.generated_on_device', { topic: topic.id, attempt: attempt + 1, contextWindow: session.contextWindow, chars, valid: r.questions.length, rejected: r.rejected.length });
+    } catch (e) {
+      if (e instanceof AiError && e.overflow && attempt < 2) {
+        shrink *= e.requested && e.contextWindow ? Math.min(0.7, (e.contextWindow / e.requested) * 0.8) : 0.5;
+        log.info('ai.on_device_overflow_retry', { shrink: Number(shrink.toFixed(2)) });
+        continue;
+      }
+      throw e;
+    } finally {
+      session.destroy();
+    }
+  }
+  if (!questions.length) throw new AiError('format', `The on-device model did not produce usable questions${rejected.length ? ` (${rejected[0]})` : ''}. Try a single section of the lesson, fewer questions, or another provider.`);
   return { questions, rejected };
 }

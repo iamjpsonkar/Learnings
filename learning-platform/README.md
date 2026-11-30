@@ -16,7 +16,7 @@ A static, no-backend web app that turns the notes in this repository into a lear
 | **Learning map** | Pan/zoom prerequisite graph coloured by your progress; list view for keyboard and screen-reader use |
 | **Dashboard** | What to do next, due/overdue revisions, weak areas, quiz performance, mastery, activity |
 | **Flashcards** | Concepts, definitions, common mistakes and interview questions with Leitner-style spacing |
-| **AI quiz** (optional) | Generate fresh multiple-choice questions from any lesson with your own free or paid AI key: Gemini, Groq, OpenRouter, DeepSeek, OpenAI or a local Ollama. See [AI quiz](#ai-quiz-bring-your-own-key) |
+| **AI quiz** (optional) | Generate fresh multiple-choice questions from any lesson, either with **Chrome's built-in on-device AI (no key)** or with your own free or paid AI key: Gemini, Groq, OpenRouter, DeepSeek, OpenAI or a local Ollama. See [AI quiz](#ai-quiz-no-key-on-device-or-bring-your-own-key) |
 
 Lessons mark every section as **From the repo** or **Supplement**, so original material is never confused with background the platform added. Where the repo's notes contain errors, the lesson says so in a warning callout (see [docs/REPO-NOTES-ISSUES.md](docs/REPO-NOTES-ISSUES.md)).
 
@@ -61,11 +61,13 @@ It visits every topic and tab, drives quizzes, exercises, revision, practice, in
 
 The site is about 60 MB, mostly images that the notes already reference (only referenced images are copied; the 10,000 CNN training images and datasets are not published). The GitHub Pages limit is 1 GB. The workflow has not been run on GitHub from this checkout: the first run is the real test.
 
-## AI quiz (bring your own key)
+## AI quiz (no key on-device, or bring your own key)
 
-`#/ai-quiz` asks an AI model to write multiple-choice questions **from a lesson's text**, validates them, and runs them like a normal quiz. There is no server: your browser calls the provider directly with a key you supply. AI results are practice only; they never change mastery or the revision schedule.
+`#/ai-quiz` asks an AI model to write multiple-choice questions **from a lesson's text**, validates them, and runs them like a normal quiz. There is no server. You can use either Chrome's on-device model (no key) or a provider with a key you supply, called directly from your browser. AI results are practice only; they never change mastery or the revision schedule.
 
-| Provider | Cost (as researched 2026-11-30; verify before relying on it) |
+**No key: Chrome built-in AI (on-device).** Uses Chrome's [Prompt API](https://developer.chrome.com/docs/ai/prompt-api) (Gemini Nano) so the model runs on your computer and nothing is sent anywhere. Requirements from Chrome's documentation: desktop Chrome (the docs list 148+) on Windows, macOS, Linux or a Chromebook Plus; at least 22 GB of free disk space; a GPU with more than 4 GB of VRAM or 16 GB of RAM with 4+ cores; a one-time model download that must be started with a click (use the "Download model" button). It is a small model: up to 5 questions per quiz, simpler questions, and more of them get rejected by the validator. Output is English. If your browser reports it as unavailable, the page says so and you can pick another provider. The integration was tested against a mock of the documented API; it could not be run against the real model on the development machine, where Chrome reported the model as unavailable, so treat first-hand results on your hardware as the real test.
+
+| Provider (with a key) | Cost (as researched 2026-11-30; verify before relying on it) |
 |---|---|
 | Google Gemini | Has a free tier; limits are per project and shown in AI Studio. Default model `gemini-flash-latest` is Google's documented alias for the newest Flash model |
 | Groq | Free tier without a card, rate-limited |
@@ -76,9 +78,9 @@ The site is about 60 MB, mostly images that the notes already reference (only re
 
 ChatGPT (the app) and Gemini (the app) are not APIs: you need an API key from the provider's developer console. Browser access (CORS) was checked with unauthenticated preflight requests from the Pages origin for Gemini, DeepSeek, Groq, OpenRouter and OpenAI; Ollama must be configured to allow the site's origin.
 
-**How your key is protected**
+**How your key is protected (keyed providers)**
 
-- Sent only to the provider endpoint it was saved for: the saved key is bound to the provider and origin, and changing either clears the field. Requests carry the key in a header (never the URL), with no cookies, no referrer, caching off, and redirects refused.
+- With the on-device model there is no key and no network request at all. For keyed providers, the key is sent only to the provider endpoint it was saved for: the saved key is bound to the provider and origin, and changing either clears the field. Requests carry the key in a header (never the URL), with no cookies, no referrer, caching off, and redirects refused.
 - By default the key lives in `sessionStorage` for the current tab only. "Remember on this device" stores it **encrypted** (AES-256-GCM, key derived from your passphrase with PBKDF2-SHA-256, 600,000 iterations); the decrypted key is held in memory only and you unlock it per page load. Encryption matters here because all GitHub Pages sites under one user share an origin and therefore share `localStorage`.
 - Never written to progress, exports or backups; never logged (the logger scrubs it, and provider error text is masked); never rendered into the page. Resetting all progress removes it too.
 - A strict Content-Security-Policy (no inline or third-party scripts, no plugins) blocks the usual way a script-injection bug would steal a key. Model output is untrusted: it must pass the same validator as authored questions and is only shown through the escaping Markdown renderer.

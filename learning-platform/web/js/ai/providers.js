@@ -6,6 +6,8 @@
 // Gemini, DeepSeek, Groq, OpenRouter and OpenAI. Local servers such as Ollama must be configured to allow this site's origin.
 
 export const PROVIDERS = {
+  chrome: { label: 'Chrome built-in AI (no key, on-device)', kind: 'chrome', baseUrl: '', model: '', keyUrl: 'https://developer.chrome.com/docs/ai/prompt-api', keyRequired: false,
+    free: 'Free, needs no key, and nothing leaves your device. Needs a recent desktop Chrome (the docs list 148+), about 22 GB of free disk, and a capable GPU or 16 GB of RAM; the model downloads once. It is a small model: up to 5 questions per quiz, simpler questions, and more get rejected.' },
   gemini: { label: 'Google Gemini', kind: 'gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta', model: 'gemini-flash-latest', keyUrl: 'https://aistudio.google.com/apikey', keyRequired: true,
     free: 'Has a free tier (limits are per project; AI Studio shows yours). "gemini-flash-latest" is Google\'s alias for the newest Flash model.' },
   groq: { label: 'Groq', kind: 'openai', baseUrl: 'https://api.groq.com/openai/v1', model: '', keyUrl: 'https://console.groq.com/keys', keyRequired: true,
@@ -26,7 +28,7 @@ export class AiError extends Error {
   constructor(code, message, status) {
     super(message);
     this.name = 'AiError';
-    this.code = code; // config | network | timeout | auth | notfound | quota | badrequest | server | blocked | format | aborted
+    this.code = code; // config | unavailable | activation | network | timeout | auth | notfound | quota | badrequest | server | blocked | format | aborted
     this.status = status;
   }
 }
@@ -40,7 +42,7 @@ export function normalizeConfig(cfg) {
     provider: PROVIDERS[cfg.provider] ? cfg.provider : 'custom',
     kind: preset.kind,
     baseUrl: trimSlash(cfg.baseUrl || preset.baseUrl),
-    model: stripModelPrefix(cfg.model || preset.model),
+    model: preset.kind === 'chrome' ? 'built-in' : stripModelPrefix(cfg.model || preset.model),
     key: String(cfg.key || '').trim(),
     keyRequired: preset.keyRequired,
   };
@@ -48,6 +50,7 @@ export function normalizeConfig(cfg) {
 
 /** Throws AiError('config') when the configuration cannot work, with a message that says what to fix. */
 export function assertUsable(cfg) {
+  if (cfg.kind === 'chrome') return; // runs inside the browser: no URL, model name or key
   if (!cfg.baseUrl) throw new AiError('config', 'Enter the provider URL.');
   if (!/^https?:\/\//i.test(cfg.baseUrl)) throw new AiError('config', 'The provider URL must start with https:// (or http://localhost for a local server).');
   if (/^http:\/\//i.test(cfg.baseUrl) && !/^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:|\/|$)/i.test(cfg.baseUrl)) throw new AiError('config', 'Plain http:// is only allowed for localhost. Use https:// so your key is not sent unencrypted.');
@@ -57,6 +60,7 @@ export function assertUsable(cfg) {
 
 /** Build the fetch() arguments for a chat completion that should return JSON text. */
 export function buildRequest(cfg, { system, user, maxTokens = 3000, temperature = 0.4, jsonMode = true }) {
+  if (cfg.kind === 'chrome') throw new AiError('config', 'The on-device model is not called over HTTP.');
   assertUsable(cfg);
   if (cfg.kind === 'gemini') {
     return {
@@ -107,6 +111,7 @@ export function extractText(cfg, json) {
 }
 
 export function modelsRequest(cfg) {
+  if (cfg.kind === 'chrome') throw new AiError('config', 'The on-device model has no model list.');
   assertUsable({ ...cfg, model: cfg.model || 'x' });
   if (cfg.kind === 'gemini') return { url: `${trimSlash(cfg.baseUrl)}/models?pageSize=200`, init: { method: 'GET', headers: { 'x-goog-api-key': cfg.key } } };
   const headers = {};
