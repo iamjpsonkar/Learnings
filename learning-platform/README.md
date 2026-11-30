@@ -42,6 +42,7 @@ cd learning-platform
 node scripts/validate-content.mjs          # validate catalog + topics (add --strict to require all topics)
 node scripts/check-python-snippets.mjs content/topics/*.json   # execute every runnable Python sample in the lessons
 node --test tests/                          # unit tests (engine, markdown, store, search, content, demos, AI client and key protection)
+node scripts/gen-learnings-index.mjs --write   # refresh ../LEARNINGS.md, the index of every Markdown file in the repo (a test fails if it is stale)
 node scripts/stats.mjs --write              # refresh the numbers in the READMEs from the real content (a test fails if they drift)
 node scripts/build.mjs                      # builds ./dist (gitignored); add --lenient while editing topics to skip files that do not validate yet
 
@@ -110,7 +111,7 @@ learning-platform/
   content/topics/*.json    one authored file per topic (lesson, quiz, exercises, interview, flashcards)
   docs/CONTENT-SCHEMA.md   the content format and authoring rules
   docs/REPO-NOTES-ISSUES.md  mistakes found in the original notes while writing the lessons
-  scripts/                 build, validate, serve, check-dist, check-python-snippets, e2e-smoke
+  scripts/                 build, validate, serve, check-dist, check-python-snippets, gen-learnings-index, e2e-smoke
   web/                     the app: index.html, css/, js/ (core, lib, engine, ui, views)
   tests/                   node:test unit tests
 ```

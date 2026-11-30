@@ -8,6 +8,8 @@ This repository brings together practical code samples, implementation exercises
 
 **Interactive version:** https://iamjpsonkar.github.io/Learnings/ — lessons, simulators, quizzes, spaced revision and interview practice built from these notes ([details](#interactive-learning-platform)).
 
+**All notes in one place:** [LEARNINGS.md](LEARNINGS.md) lists every Markdown file in this repository, grouped by folder.
+
 ## Repository at a glance
 
 | Area | What you'll find |
@@ -127,6 +129,7 @@ This is a continuously evolving learning repository. Improvements are welcome:
 - Include setup and execution instructions for runnable projects.
 - Link to the official documentation or original learning resource.
 - Keep topic-specific material in the relevant directory.
+- After adding, renaming or retitling a Markdown note, run `node learning-platform/scripts/gen-learnings-index.mjs --write` to refresh [LEARNINGS.md](LEARNINGS.md) (a unit test fails if it is out of date).
 
 ## Disclaimer
 
