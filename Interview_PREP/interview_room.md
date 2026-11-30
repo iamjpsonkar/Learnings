@@ -35,7 +35,7 @@ I have tried my best to sort all those problems for you and ordered them as well
 | 8     | Find the duplicate number              |        [LeetCode](https://leetcode.com/problems/find-the-duplicate-number/) |
 | 9     | Largest number formed from an array              |   [LeetCode](https://leetcode.com/problems/largest-number/) , [InterviewBit](https://www.interviewbit.com/problems/largest-number/), [GFG](https://practice.geeksforgeeks.org/problems/largest-number-formed-from-an-array/0) |
 | 10     | Next Permutation               |   [LeetCode](https://leetcode.com/problems/next-permutation/)  , [InterviewBit](https://www.interviewbit.com/problems/next-permutation/)      |
-| 11     | Merge Overlapping Intervals              |   [LeetCode](https://leetcode.com/problems/merge-intervals/) , [InterviewBit](https://www.interviewbit.com/problems/merge-intervals/), [GFG](https://www.interviewbit.com/problems/merge-intervals/) |
+| 11     | Merge Overlapping Intervals              |   [LeetCode](https://leetcode.com/problems/merge-intervals/) , [InterviewBit](https://www.interviewbit.com/problems/merge-intervals/), [InterviewBit](https://www.interviewbit.com/problems/merge-intervals/) |
 | 12     | First Missing Positive               |   [LeetCode](https://leetcode.com/problems/first-missing-positive/)  , [InterviewBit](https://www.interviewbit.com/problems/first-missing-integer/)      |
 
 ### LinkedList
@@ -89,9 +89,9 @@ I have tried my best to sort all those problems for you and ordered them as well
 | 6      | Level Order Traversal in Spiral Form                    | [LeetCode](https://leetcode.com/problems/binary-tree-zigzag-level-order-traversal/) , [InterviewBit](https://www.interviewbit.com/problems/zigzag-level-order-traversal-bt/)                            |
 | 7      | Left and Right View of Binary Tree                      |   [LeetCode](https://leetcode.com/problems/binary-tree-right-side-view/)                                        |
 | 8      | Diameter of a Binary tree                               |  [LeetCode](https://leetcode.com/problems/diameter-of-binary-tree/)                                            |
-| 9      | Populating Next Right Pointers in Each Node             |   [LeetCode](https://leetcode.com/problems/populating-next-right-pointers-in-each-node/)  , [InterviewBit](https://leetcode.com/problems/populating-next-right-pointers-in-each-node/)                        |
+| 9      | Populating Next Right Pointers in Each Node             |   [LeetCode](https://leetcode.com/problems/populating-next-right-pointers-in-each-node/)  , [LeetCode](https://leetcode.com/problems/populating-next-right-pointers-in-each-node/)                        |
 | 10     | Check if a Binary Tree is Sum Tree                      |   [GFG](https://practice.geeksforgeeks.org/problems/sum-tree/1)                                            |
-| 11     | Check if a Binary Tree is Balanced                      | [LeetCode](https://leetcode.com/problems/balanced-binary-tree/)   , [InterviewBit](https://leetcode.com/problems/balanced-binary-tree/)                                               |
+| 11     | Check if a Binary Tree is Balanced                      | [LeetCode](https://leetcode.com/problems/balanced-binary-tree/)   , [LeetCode](https://leetcode.com/problems/balanced-binary-tree/)                                               |
 | 12     | Check if a Binary Tree is BST                           | [GFG](https://practice.geeksforgeeks.org/problems/check-for-bst/1)                                       |
 | 13     | Convert a given Binary Tree into its mirror Tree        |  [GFG](https://practice.geeksforgeeks.org/problems/mirror-tree/1)                                         |
 | 14     | Check if two Binary Tree are mirror image of each other |   [GFG](https://practice.geeksforgeeks.org/problems/check-mirror-in-n-ary-tree/0)                          |
@@ -113,7 +113,7 @@ I have tried my best to sort all those problems for you and ordered them as well
 | 1      | Insert a Node in BST          |      [LeetCode](https://leetcode.com/problems/insert-into-a-binary-search-tree/)                                    |
 | 2      | Delete a Node from BST        |                  [LeetCode](https://leetcode.com/problems/delete-node-in-a-bst/)                                                |
 | 3      | Lowest common ancestor in BST |   [LeetCode](https://leetcode.com/problems/lowest-common-ancestor-of-a-binary-search-tree/)                      |
-| 4      | Inorder Successor in BST      |  [LeetCode](https://practice.geeksforgeeks.org/problems/inorder-successor-in-bst/1)                             |
+| 4      | Inorder Successor in BST      |  [GFG](https://practice.geeksforgeeks.org/problems/inorder-successor-in-bst/1)                             |
 | 5      | Kth Smallest node in BST       |        [LeetCode](https://leetcode.com/problems/kth-smallest-element-in-a-bst/)                                       |
 
 ### Heap and Priority Queue
@@ -136,7 +136,7 @@ I have tried my best to sort all those problems for you and ordered them as well
 | 4     | Pow(x,n)             | [LeetCode](https://leetcode.com/problems/powx-n/) , [InterviewBit](https://www.interviewbit.com/problems/implement-power-function/) |
 | 5    | Sqrt(n)             | [LeetCode](https://leetcode.com/problems/sqrtx/) , [InterviewBit](https://www.interviewbit.com/problems/square-root-of-integer/)   |
 | 6    | Matrix Search             | [LeetCode](https://leetcode.com/problems/search-a-2d-matrix/) , [InterviewBit](https://www.interviewbit.com/problems/matrix-search/)   |
-| 6    | Median of Two Sorted Arrays             | [LeetCode](https://leetcode.com/problems/median-of-two-sorted-arrays/) , [InterviewBit](https://www.interviewbit.com/problems/median-of-array/)   |
+| 7    | Median of Two Sorted Arrays             | [LeetCode](https://leetcode.com/problems/median-of-two-sorted-arrays/) , [InterviewBit](https://www.interviewbit.com/problems/median-of-array/)   |
 
 
 ## Dynamic Programming

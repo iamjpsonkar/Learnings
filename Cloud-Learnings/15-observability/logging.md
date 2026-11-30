@@ -23,6 +23,9 @@ import time
 import traceback
 from typing import Any
 
+# Attributes every LogRecord has (instance attributes, not in the class __dict__)
+_STANDARD_ATTRS = frozenset(logging.makeLogRecord({}).__dict__)
+
 
 class StructuredLogHandler(logging.Handler):
     """
@@ -47,7 +50,7 @@ class StructuredLogHandler(logging.Handler):
         # Merge extra fields (e.g., request_id, user_id)
         if hasattr(record, "__dict__"):
             for key, val in record.__dict__.items():
-                if key not in logging.LogRecord.__dict__ and not key.startswith("_"):
+                if key not in _STANDARD_ATTRS and not key.startswith("_"):
                     log_entry[key] = val
 
         if record.exc_info:
@@ -91,7 +94,7 @@ import contextvars
 import uuid
 import logging
 from fastapi import FastAPI, Request, Response
-from fastapi.middleware.base import BaseHTTPMiddleware
+from starlette.middleware.base import BaseHTTPMiddleware
 
 # Thread-local storage for request context
 REQUEST_ID_VAR: contextvars.ContextVar[str] = contextvars.ContextVar(

@@ -19,6 +19,7 @@ plt.show()
 
 # Training the Hierarchical Clustering model on the dataset
 from sklearn.cluster import AgglomerativeClustering
+# NOTE: 'affinity' was renamed to 'metric' in scikit-learn 1.2 and removed in 1.4; this code needs an older scikit-learn
 hc = AgglomerativeClustering(n_clusters = 5, affinity = 'euclidean', linkage = 'ward')
 y_hc = hc.fit_predict(X)
 

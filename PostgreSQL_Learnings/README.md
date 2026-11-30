@@ -22,7 +22,7 @@ Start SQL Shell (psql)
 ## Commands
 
 ```bash
-\? : Quit
+\q : Quit
 \help : Help
 psql --help : Help
 \l : List all the databases
@@ -47,7 +47,7 @@ CREATE DATABASE test;
 
 ### Connecting to test database
 ```sql
-~ psql -h localhost -p 5432 -U postgre test
+~ psql -h localhost -p 5432 -U postgres test
 ~ \c dbname
 ```
 
@@ -109,9 +109,9 @@ CREATE DATABASE test;
 ### Table Creation
 
 <blockquote>
-CREATE TABLE table_name {
+CREATE TABLE table_name (
   Column_name + Data_type + Constraint if any,
-};
+);
 </blockquote>
 
 <br/>
@@ -145,8 +145,8 @@ test=# CREATE TABLE person(
 
 ## List Table of Connected Database
 
-- \b: To describe the tables of connected database
-- \b table_name: To know the details of the table_name
+- \d: To describe the tables of connected database
+- \d table_name: To know the details of the table_name
 
 <img src=".\Images\Table_Info.png" alt="Terminal snapshot for Table Infor"/>
 
@@ -236,7 +236,7 @@ SELECT DISTINCT country_of_birth FROM person;
 To apply conditions on the output of the "SELECT" command
 
 ```sql
-SELECT * FROM person WHERE gender = "Female";
+SELECT * FROM person WHERE gender = 'Female';
 ```
 <img src=".\Images\Where_clause.png"/>
 

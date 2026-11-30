@@ -80,7 +80,7 @@ spec:
       mountPath: /etc/config      # Each key becomes a file
     - name: nginx-config
       mountPath: /etc/nginx/nginx.conf
-      subPath: nginx.conf         # Mount single key as a file
+      subPath: nginx.conf         # Mount single key as a file (does NOT auto-update)
   volumes:
   - name: config-volume
     configMap:
@@ -90,7 +90,7 @@ spec:
       name: nginx-config
 ```
 
-> ConfigMap volume mounts update automatically when the ConfigMap changes (with ~1 minute delay). Environment variable injection does NOT update — requires Pod restart.
+> ConfigMap volume mounts update automatically when the ConfigMap changes (with ~1 minute delay). **subPath mounts do NOT update** when the ConfigMap changes (a restart is needed). Environment variable injection does NOT update either — requires Pod restart.
 
 ---
 

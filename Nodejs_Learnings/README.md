@@ -150,10 +150,9 @@ Types of data used in node.
 
 1. **string**
 2. **boolean**
-3. **integer**
-4. **float**
-5. **null**
-6. **undefined**
+3. **number** (JavaScript has a single number type for both integers and floats; large integers use **bigint**)
+4. **null**
+5. **undefined**
 
 ### Node.js OS
 
@@ -227,7 +226,7 @@ Types of data used in node.
                         </tr>
                         <tr>
                             <td>8.</td>
-                            <td>os.networkinterfaces()</td>
+                            <td>os.networkInterfaces()</td>
                             <td>This method returns a list of network
                                 interfaces.</td>
                         </tr>

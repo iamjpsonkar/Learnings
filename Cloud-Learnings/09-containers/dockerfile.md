@@ -202,14 +202,17 @@ The order of instructions determines cache efficiency. Put **infrequently changi
 ```dockerfile
 # WRONG — application code change busts pip install cache
 FROM python:3.12-slim
-COPY . .                        # ← busts cache on any file change
+# COPY . . busts the cache on any file change
+COPY . .
 RUN pip install -r requirements.txt
 
 # CORRECT — pip install only reruns when requirements.txt changes
 FROM python:3.12-slim
-COPY requirements.txt .         # ← only this file invalidates pip cache
+# only requirements.txt invalidates the pip cache
+COPY requirements.txt .
 RUN pip install -r requirements.txt
-COPY . .                        # ← copies rest of app after installing deps
+# copy the rest of the app after installing deps
+COPY . .
 ```
 
 ---

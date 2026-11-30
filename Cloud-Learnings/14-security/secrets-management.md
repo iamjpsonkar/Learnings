@@ -51,7 +51,8 @@ import boto3
 import json
 import logging
 import os
-from functools import lru_cache
+import threading
+import time
 
 logger = logging.getLogger(__name__)
 
@@ -59,19 +60,33 @@ region = os.environ.get("AWS_REGION", "us-east-1")
 sm = boto3.client("secretsmanager", region_name=region)
 
 
-@lru_cache(maxsize=None)
+# A plain @lru_cache(maxsize=None) would keep the first value for the life of the
+# process, so a rotated secret would never be picked up until restart.
+# Use a small TTL cache instead: entries expire and are re-fetched.
+CACHE_TTL_SECONDS = 300
+_cache: dict = {}  # (secret_name, version) -> (expires_at, value)
+_cache_lock = threading.Lock()
+
+
 def get_secret(secret_name: str, version: str = "AWSCURRENT") -> str:
-    """Retrieve and cache a secret string."""
+    """Retrieve a secret string, cached for CACHE_TTL_SECONDS."""
+    key = (secret_name, version)
+    now = time.monotonic()
+    with _cache_lock:
+        hit = _cache.get(key)
+        if hit and hit[0] > now:
+            return hit[1]
     logger.info("Fetching secret", extra={"secret_name": secret_name})
     response = sm.get_secret_value(
         SecretId=secret_name,
         VersionStage=version,
     )
     logger.info("Secret fetched", extra={"secret_name": secret_name})
+    with _cache_lock:
+        _cache[key] = (now + CACHE_TTL_SECONDS, response["SecretString"])
     return response["SecretString"]
 
 
-@lru_cache(maxsize=None)
 def get_secret_dict(secret_name: str) -> dict:
     """Retrieve a JSON-formatted secret as a dictionary."""
     return json.loads(get_secret(secret_name))

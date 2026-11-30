@@ -134,14 +134,14 @@ Long window   (30 days): SLO compliance — monthly reporting
 ) * 100
 
 # Current error budget remaining (availability SLO = 99.9%)
-(
-  1 - (
+1 - (
+  (
     sum(increase(http_requests_total{job="order-api",status_code=~"5.."}[30d]))
     /
     sum(increase(http_requests_total{job="order-api"}[30d]))
-  )
-) / 0.001   # 1 - SLO = 0.001 for 99.9%
-# Result: 1.0 = 100% of budget remaining, 0.0 = budget exhausted
+  ) / 0.001   # error_ratio / (1 - SLO); 0.001 for 99.9%
+)
+# Result: 1.0 = 100% of budget remaining (no errors), 0.0 = budget exhausted, negative = overspent
 ```
 
 ---

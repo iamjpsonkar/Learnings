@@ -51,7 +51,7 @@ These files are:
 As soon as our project is created, yo can verify your project and django in one go, using below commands
 <pre>
 cd first_project
-python manage.py startserver
+python manage.py runserver
 </pre>
 
 **Copy url and goto your browser to verify its working or not**
@@ -91,7 +91,7 @@ Add below lines inside first_project/urls.py
 ```python
 from first_app import views
 # in urlpatterns add below lines
-path('/',views.index,name='index'),
+path('',views.index,name='index'),
 ```
 **Save and rerun your server to get your app output**
 
@@ -99,7 +99,7 @@ In a django project, there can be multiple apps, to mange there routing we can d
 
 Copy first_project/urls.py to first_app/urls.py and replace all content of urlpatterns with
 ```python
-path('/',views.index,name='index')
+path('',views.index,name='index')
 ```
 Now, inside first_project/urls.py add below lines
 ```python
@@ -181,7 +181,7 @@ Now in first_project/first_project/settings.py, add below lines after the defina
 STATIC_DIR = os.path.join(BASE_DIR,"static")
 # scrolldown to STATIC_URL in settings.py
 # add below lines
-STATICFILES_DIR=[
+STATICFILES_DIRS=[
     STATIC_DIR,
     ]
 ```

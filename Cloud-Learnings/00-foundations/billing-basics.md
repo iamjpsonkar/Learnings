@@ -91,11 +91,10 @@ Savings Plans discount your bill automatically — no manual reservation managem
 
 All major providers offer a free tier for new accounts:
 
-**AWS Free Tier (12-month trial):**
-- EC2: 750 hours/month of `t2.micro` or `t3.micro`
-- S3: 5GB storage, 20,000 GET, 2,000 PUT
-- RDS: 750 hours/month `db.t2.micro` + 20GB storage
-- Lambda: 1 million requests/month (free forever)
+**AWS Free Tier (credit-based for new accounts):**
+- The older "12 months free" offer (e.g. 750 hours/month of `t2.micro`) is no longer what aws.amazon.com/free describes for new accounts. New accounts choose a **Free plan** (limited services; no charges unless you upgrade; the account closes after a set period or when credits run out) or a **Paid plan** (all services; pay beyond the credits). Both can receive sign-up credits.
+- Separately, some services have **always-free** monthly usage limits and some have **short-term trials**.
+- Amounts, durations and eligible services change, so check the current AWS Free Tier page before relying on any number.
 
 **AWS Always-Free (no expiry):**
 - Lambda: 1 million requests + 400,000 GB-seconds compute

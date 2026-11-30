@@ -225,7 +225,8 @@ StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=myapp
 Environment=ENV=production
-EnvironmentFile=-/etc/myapp/env   # - prefix = ignore if missing
+# - prefix = ignore if missing
+EnvironmentFile=-/etc/myapp/env
 NoNewPrivileges=true
 ProtectSystem=strict
 ReadWritePaths=/var/lib/myapp /var/log/myapp

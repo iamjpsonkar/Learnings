@@ -319,9 +319,9 @@ kubectl exec -it <pod> -n <ns> -c <container> -- sh
 kubectl cp <pod>:/path/to/file ./local-file -n <ns>
 kubectl cp ./local-file <pod>:/path/to/file -n <ns>
 
-# Run a temporary debug Pod
+# Run a temporary debug Pod (netshoot image has dig, curl, tcpdump, etc.)
 kubectl run debug \
-  --image=nicolaka/netshoot \    # Has dig, curl, tcpdump, etc.
+  --image=nicolaka/netshoot \
   --rm -it \
   --restart=Never \
   -n <ns> \

@@ -1,5 +1,6 @@
 from flask import jsonify, request
 from flask.views import MethodView
+from werkzeug.exceptions import HTTPException
 from models import User, db
 
 class UserView(MethodView):
@@ -27,6 +28,8 @@ class UserView(MethodView):
                 "message": "User fetched",
                 "user": user.to_dict()
             })
+        except HTTPException:  # keep get_or_404's 404 instead of returning 200
+            raise
         except Exception as err:
             return jsonify({
                 "message": "User fetch failed",

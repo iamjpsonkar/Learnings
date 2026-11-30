@@ -61,6 +61,14 @@ Access: `http://<any-node-ip>:30080`
 Provisions a cloud provider load balancer. The cloud controller manager creates the LB and routes traffic to NodePorts.
 
 ```yaml
+metadata:
+  name: my-app
+  annotations:                    # annotations belong under metadata, not spec
+    # AWS NLB
+    service.beta.kubernetes.io/aws-load-balancer-type: "nlb"
+    service.beta.kubernetes.io/aws-load-balancer-scheme: "internet-facing"
+    # GCP
+    cloud.google.com/load-balancer-type: "External"
 spec:
   type: LoadBalancer
   selector:
@@ -68,12 +76,6 @@ spec:
   ports:
   - port: 443
     targetPort: 8443
-  annotations:
-    # AWS NLB
-    service.beta.kubernetes.io/aws-load-balancer-type: "nlb"
-    service.beta.kubernetes.io/aws-load-balancer-scheme: "internet-facing"
-    # GCP
-    cloud.google.com/load-balancer-type: "External"
     # Azure
     service.beta.kubernetes.io/azure-load-balancer-internal: "true"
 ```

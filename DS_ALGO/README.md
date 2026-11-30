@@ -88,7 +88,7 @@ def merge(ar,low,mid,high):
     k=low
     i=j=0
     while i<len(left) and j<len(right):
-        if left[i]<right[j]:
+        if left[i]<=right[j]:
             ar[k]=left[i]
             i+=1
         else:
@@ -125,7 +125,7 @@ print(f"List after sorting {ar}")
 
 ### Quick Sort
 - **Mechanism**: Divides the array into two partitions and recursively sorts them.
-- **Complexity**: `O(n log n)` on average, O(n^2) in the worst case, O(n) for the best case (with good pivot selection).
+- **Complexity**: `O(n log n)` on average, O(n^2) in the worst case, O(n log n) for the best case (this simple version always partitions the whole array at every level; the 3-way partition variant reaches O(n) only when all elements are equal).
 - **Key Point**: Efficient on average, but can degrade in the worst case.
 
 ```python
@@ -159,8 +159,8 @@ print(f"List after sorting: {sorted_list}")
 ```python
 def heapify(ar, n, i):
     largest = i
-    left_child = 2**i
-    right_child = 2**i + 1
+    left_child = 2*i + 1
+    right_child = 2*i + 2
     
     if left_child<n and ar[left_child]>ar[largest]:
         largest = left_child
@@ -172,7 +172,7 @@ def heapify(ar, n, i):
         heapify(ar,n,largest)
 
 def heap_sort(arr):
-    n = len(ar)
+    n = len(arr)
     
     for i in range(n//2-1,-1,-1):
         heapify(arr,n,i)
@@ -216,7 +216,7 @@ def fib(n):
 
 ```python
 def fib(n):
-    memo = [None for _ in range(1000)]
+    memo = [None for _ in range(n+1)]
     def fib_fun(n):
         if not memo[n]:
             if n<2:
@@ -230,7 +230,9 @@ def fib(n):
 #### Using Tabulation
 ```python
 def fib(n):
-    DP = [None for _ in range(n)]
+    if n<2:
+        return n
+    DP = [None for _ in range(n+1)]
     DP[0]=0
     DP[1]=1
     for i in range(2,n+1):
@@ -255,7 +257,7 @@ def lcsMemorization(s1,s2,n,m):
         [None for _ in range(n+1)] for _ in range(m+1)
     ]
     def lcs(s1,s2,n,m):
-        if not memo[m][n]:
+        if memo[m][n] is None:
             if m == 0 or n == 0:
                 memo[m][n] = 0
             else:
@@ -379,19 +381,17 @@ def LISRecursion(ar,n,mx=None):
     else:
         if mx==None or ar[n-1]<mx:
             return max(1+LISRecursion(ar,n-1,ar[n-1]),LISRecursion(ar,n-1,mx))
-        return max(LISRecursion(ar,n-1,mx),LISRecursion(ar,n-1,ar[n-1]))
+        return LISRecursion(ar,n-1,mx)
 
 
 def LISDP(ar,n):
+    # DP[i] = length of the LIS ending at ar[i-1]
     DP = [1 for _ in range(n+1)]
-    DP[0] = 1
     for i in range(1,n+1,1):
-        for j in range(i-1,-1,-1):
-            if ar[i-1]>ar[j]:
+        for j in range(i-1,0,-1):
+            if ar[i-1]>ar[j-1]:
                 DP[i]=max(DP[i],1+DP[j])
-            else:
-                DP[i]=max(DP[i],DP[j])
-    return DP[n]
+    return max(DP[1:], default=0)
 
 ar = [10, 22, 9, 33, 21, 50, 41, 60]
 # 5 *i.e.* [10,22,33,50,60]
@@ -439,7 +439,7 @@ def maxSubarray(ar):
     c_sum = m_sum = ar[0]
     c_start=0
     st=end=0
-    for i in range(n):
+    for i in range(1,n):
         x=ar[i]
         if x>c_sum+x:
             c_sum=x
@@ -593,7 +593,7 @@ def maxProfitNaive(ar, st, nd):
     for i in range(st,nd-1):
         for j in range(i+1,nd):
             if ar[j]>ar[i]:
-                cur_profit = (ar[j]-ar[i]) + maxProftNaive(ar,st,i-1) + maxProftNaive(ar,j+1,nd)
+                cur_profit = (ar[j]-ar[i]) + maxProfitNaive(ar,st,i) + maxProfitNaive(ar,j+1,nd)
                 profit = max(profit, cur_profit)
     return profit
 
@@ -741,6 +741,8 @@ def maxCircularSubarraySum(ar):
     total = sum(ar)
     max_sum = maxSubarraySum(ar)
     min_sum = minSubarraySum(ar)
+    if max_sum < 0: # all elements negative: wrapping would give an empty subarray (sum 0)
+        return max_sum
     return max(max_sum, total-min_sum)
 
 ar = [5, -2, 3, 4]

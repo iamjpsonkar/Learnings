@@ -483,8 +483,8 @@ Common Traits in Well-Designed Systems:
     3. Fund Transfer
 - Non Functional Requirements
     1. Security of Data and Users
-    2. User-friendly UI
-    3. Fast and Efficient System
+    2. User-friendly UI: e.g. a new user completes signup in under 3 minutes without assistance, and key pages meet WCAG 2.1 AA
+    3. Fast and Efficient System: e.g. p95 API latency under 300 ms for balance and history, p95 fund transfer under 2 s, availability of at least 99.95% per month
 
 **Use Cases and User Stories**
 Below is the complete journey
@@ -659,6 +659,7 @@ You are tasked with designing the database for the e-commerce platform discussed
     6. **Aggregator**
     7. **COD Data**
     8. **Product Level COD DATA**
+    9. **OrderItem**
 - **Define Relationships**:
     - **User** relates with
         - **Order**: User A, placed an order with order_id as `ord0000001`
@@ -668,7 +669,7 @@ You are tasked with designing the database for the e-commerce platform discussed
         - **Product Level COD DATA**: Product P, has COD data such as product level cod charges
     - **Order** relates with
         - **User**: Order is placed by User
-        - **Product**: The order contains a list of product IDs, which were part of the order
+        - **OrderItem**: The order contains one OrderItem row per product that was part of the order (each row links the order to a product)
         - **Transaction**: Order payments are linked with a transaction
         - **COD Data**: If COD order, all details for COD order linked
     - **Transaction**: relates with
@@ -684,6 +685,9 @@ You are tasked with designing the database for the e-commerce platform discussed
         - **Order**: Order is linked to COD Data if a COD order were placed
     - **Product Level COD DATA**
         - **Product**: Product level COD Data
+    - **OrderItem**: relates with
+        - **Order**: Each OrderItem belongs to one order
+        - **Product**: Each OrderItem refers to one product
 - **Attributes and Data Types**:
     1. **User**
         - user_id: String
@@ -694,20 +698,19 @@ You are tasked with designing the database for the e-commerce platform discussed
     2. **Product**
         - product_id: String
         - product_name: String
-        - product_price: Float
+        - product_price: Decimal
         - prouct_cod_id: String
     3. **Order**
         - order_id: String
         - transaction_id: String
         - user_id: String
-        - amount: Float
+        - amount: Decimal
         - order_time: Datetime
-        - product_ids: String
     4. **Transaction**
         - transaction_id: String
         - order_id: String
         - user_id: String
-        - amount: Float
+        - amount: Decimal
         - is_cod: boolean
         - payment_mode_id: Integer
     5. **Payment Mode**
@@ -720,13 +723,20 @@ You are tasked with designing the database for the e-commerce platform discussed
         - is_active: boolean
     7. **COD Data**
         - cod_id: String
-        - cod_limit: Float
+        - cod_limit: Decimal
         - user_id: String
     8. **Product Level COD DATA**
         - prouct_cod_id: String
-        - cod_limit: Float
+        - cod_limit: Decimal
+    9. **OrderItem**
+        - order_id: String
+        - product_id: String
+        - quantity: Integer
+        - unit_price: Decimal
+        - (primary key: order_id + product_id)
+    - Money fields use `Decimal` (fixed-point) or integer minor units (e.g. paise/cents), never `Float`, to avoid binary rounding errors.
 - **Normalization**
-    - Already in Normalized form
+    - The original design stored `product_ids` as a delimited String on **Order**, which violates 1NF (non-atomic column). It is resolved by the **OrderItem** table (one row per order and product), so the model is in 1NF.
 ---
 
 ## **RESTful APIs (Representational State Transfer)**
@@ -875,7 +885,7 @@ Guaranteeing that the system and its resources are available when needed.
 - **Methods**:
     1. **Round Robin**: This method distributes traffic equally, ensuring a fair allocation of requests among servers.
     2. **Least Connections**: This method directs traffic to the server with the fewest active connections, optimizing resource usage.
-- **Importance**: Load balancing is essential for achieving both vertical and horizontal scalability, preventing bottlenecks and optimizing resource utilization.
+- **Importance**: Load balancing is essential for achieving horizontal scalability (vertical scaling, i.e. a bigger single machine, does not need a load balancer), preventing bottlenecks and optimizing resource utilization.
 
 **Load Balancing in Depth**:
 - **Load Balancing Algorithms**: Going beyond the basics, understanding the intricacies of load balancing algorithms is crucial. For example, Weighted Round Robin considers server capacity, ensuring that more powerful servers handle a larger share of the load. Least Connections, on the other hand, directs traffic to the server with the fewest active connections, optimizing resource utilization.

@@ -142,7 +142,7 @@ $$ X_{stand} = \frac{x- X_{mean}}{standard \ \ deviation(X)} $$
 - Normalisation
 : This will scale values to [0,1]
 
-$$ X_{norm} = \frac{x- X_{mean}}{max(X)-min(X)} $$
+$$ X_{norm} = \frac{x- min(X)}{max(X)-min(X)} $$
 
 ```python
 from sklearn.preprocessing import StandardScaler
@@ -215,7 +215,7 @@ plt.scatter(X_train, y_train, color='red')
 plt.plot(X_train, regressor.predict(X_train), color='blue')
 plt.title('Experience vs Salary')
 plt.xlabel('Years of Experience')
-plt.ylable('Salary')
+plt.ylabel('Salary')
 plt.show()
 ```
 
@@ -226,7 +226,7 @@ plt.scatter(X_test, y_test, color='red')
 plt.plot(X_test, y_pred, color='blue')
 plt.title('Experience vs Salary')
 plt.xlabel('Years of Experience')
-plt.ylable('Salary')
+plt.ylabel('Salary')
 plt.show()
 ```
 
@@ -805,7 +805,7 @@ $$ R^2 = 1 - \frac{SS_{res}}{SS_{tot}} $$
 
 ### Adjusted R<sup>2</sup>
 
-It is observed that, whenever you add a new independent variable in regression equation, SS<sub>res</sub> is either going to increase or be the same, So R<sup>2</sup> will always increase, hence this method will not help in case of adding a new variable in regression.
+It is observed that, whenever you add a new independent variable in regression equation, SS<sub>res</sub> is either going to decrease or be the same, So R<sup>2</sup> will always increase, hence this method will not help in case of adding a new variable in regression.
 Now, 
 
 $$ R^2_{adj} = 1 - (1-R^2) \frac{n-1}{n-p-1} $$
@@ -1401,7 +1401,7 @@ y = f(x)
 <br/>
 y = (x-5)<sup>2</sup>
 
-Now the resultant datapoints will be a hyperbola, and we can draw a line that will separate the Class A and Class B.
+Now the resultant datapoints will form a parabola, and we can draw a line that will separate the Class A and Class B.
 
 Next, we can reproject our new datapoints in older dimension.
 
@@ -1413,7 +1413,7 @@ But, **Maping to a High Dimension can be a highly compute-intensive**
 
 The Gaussian RBF Kernel
 
-$$ K\left ( \vec{x}, \vec{l^{i}} \right ) = e^{- \left ( \frac{\left \| \vec{x} -\vec{l^{i}} \right \|}{ 2\sigma ^{2}} \right )} $$
+$$ K\left ( \vec{x}, \vec{l^{i}} \right ) = e^{- \left ( \frac{\left \| \vec{x} -\vec{l^{i}} \right \|^{2}}{ 2\sigma ^{2}} \right )} $$
 
 $$ \vec{x} = Data \ Points $$
 
@@ -1435,7 +1435,7 @@ The above equation can predict for the **<span>&#8734;</span>** shape of data po
 
 1. The Gaussian RBF Kernel
 
-$$ K\left ( \vec{x}, \vec{l^{i}} \right ) = e^{- \left ( \frac{\left \| \vec{x} -\vec{l^{i}} \right \|}{ 2\sigma ^{2}} \right )} $$
+$$ K\left ( \vec{x}, \vec{l^{i}} \right ) = e^{- \left ( \frac{\left \| \vec{x} -\vec{l^{i}} \right \|^{2}}{ 2\sigma ^{2}} \right )} $$
 
 
 2. The Sigmoid Kernel
@@ -1647,13 +1647,13 @@ $$ P(Defected \mid M_{1}) = \frac{P(M_{1} \mid Defected) \cdot P(Defected)}{P(M_
 $$ P(Defected \mid M_{1}) = \frac{P(M_{1} \mid Defected) \cdot P(Defected)}{P(M_{1})} $$
 
 
-$$ P(Defected \mid M_{1}) = \frac{0.01 * 0.5}{0.4} $$
+$$ P(Defected \mid M_{1}) = \frac{0.01 * 0.5}{0.6} $$
 
-$$ P(Defected \mid M_{1}) = 0.0125 $$
+$$ P(Defected \mid M_{1}) \approx 0.00833 $$
 
-$$ P(Defected \mid M_{2}) = \frac{0.01 * 0.5}{0.6} $$
+$$ P(Defected \mid M_{2}) = \frac{0.01 * 0.5}{0.4} $$
 
-$$ P(Defected \mid M_{2}) = 0.075 $$
+$$ P(Defected \mid M_{2}) = 0.0125 $$
 
 ### Naive Bayes Classifier
 
@@ -2052,8 +2052,8 @@ X_test = sc.transform(X_test)
 ### Training the Random Forest Classification Model using Training Data
 
 ```python
-from sklearn.tree import DecisionTreeClassifier
-classifier = DecisionTreeClassifier(criterion = 'entropy', random_state = 0)
+from sklearn.ensemble import RandomForestClassifier
+classifier = RandomForestClassifier(n_estimators = 10, criterion = 'entropy', random_state = 0)
 classifier.fit(X_train,y_train)
 ```
 
@@ -2228,8 +2228,8 @@ y_pred_DT = classifier.predict(X_test)
 
 
 # Using Random Forest Classification
-from sklearn.tree import DecisionTreeClassifier
-classifier = DecisionTreeClassifier(criterion = 'entropy', random_state = 0)
+from sklearn.ensemble import RandomForestClassifier
+classifier = RandomForestClassifier(n_estimators = 10, criterion = 'entropy', random_state = 0)
 classifier.fit(X_train,y_train)
 y_pred_RF = classifier.predict(X_test)
 ```
@@ -2622,6 +2622,7 @@ print()
 ### Training the Hierarchical Clustering Model on Training Dataset
 ```python
 from sklearn.cluster import AgglomerativeClustering
+# NOTE: 'affinity' was renamed to 'metric' in scikit-learn 1.2 and removed in 1.4; this code needs an older scikit-learn
 hc = AgglomerativeClustering(n_clusters = 5, affinity = 'euclidean', linkage = 'ward')
 y_hc = hc.fit_predict(X)
 print(y_hc)
@@ -2686,7 +2687,7 @@ $$ Apriori \ Support \ for \ M_{1} = \frac{10}{100} = 10% $$
 <img src="./Association_Rule_Learning/Apriori_Algorithm/Apriori_Confidence.png"/>
 If out of 100 peoples, 40 watched Movie M<sub>2</sub>, and out of these 40, only 7 watched M<sub>1</sub> and M<sub>2</sub>
 
-$$ Apriori \ Confidence \ for \ M_{1} \rightarrow M_{2} = \frac{7}{40} = 17.5% $$
+$$ Apriori \ Confidence \ for \ M_{2} \rightarrow M_{1} = \frac{7}{40} = 17.5% $$
 
 
 ### Apriori Lift
@@ -2695,7 +2696,7 @@ Now suppose for a new population, if you directly recommend peoples to watch Mov
 
 This is known as Apriori Lift.
 
-$$ Apriori \ Lift \ for \ M_{1} \rightarrow M_{2} = \frac{17.5\%}{10\%} = 1.75% $$
+$$ Apriori \ Lift \ for \ M_{2} \rightarrow M_{1} = \frac{17.5\%}{10\%} = 1.75 $$
 
 **Steps for Apriori Algoritnms**
 
@@ -2773,7 +2774,7 @@ $$ S_{3} = \{ C,E,D \} $$
 $$ S_{4} = \{ A,E,B \} $$
 $$ S_{5} = \{ A,B \} $$
 
-On the basis of above 6 sets, we can see A and B are 100% times in the same set, So we can Reccomend A and B together.
+On the basis of above 5 sets, we can see A and B are 80% times (4 out of 5) in the same set, So we can Reccomend A and B together.
 
 In Eclat, we only have Support, **Eclat Support**
 
@@ -3231,7 +3232,7 @@ print(y)
 ### Encoding the Categorial Data
 ```python
 # LabelEncoder for gender
-from sklean.preprocessing import LabelEncoder
+from sklearn.preprocessing import LabelEncoder
 le = LabelEncoder()
 X[:, 2] = le.fit_transform(X[:, 2])
 
@@ -3536,7 +3537,7 @@ $$ L_{i} = -\log \left ( \frac {e^{f_{y_{i}}}}{\sum_{j}^{ }e^{f_{j}}} \right ) $
 
 Simplified Cross Entropy Function
 
-$$ H(p,q) = \sum_{x}^{} p(x) \log q(x) $$
+$$ H(p,q) = -\sum_{x}^{} p(x) \log q(x) $$
 
 Example of Applying Cross Enropy
 
@@ -3577,7 +3578,7 @@ training_set = train_datagen.flow_from_directory(
 # Preprocessing the Test set
 test_datagen = ImageDataGenerator(rescale = 1./255)
 
-test_set = train_datagen.flow_from_directory(
+test_set = test_datagen.flow_from_directory(
     './Datasets/dataset/test_set/',
     target_size = (64, 64),
     batch_size = 32,
@@ -3679,7 +3680,7 @@ result = cnn.predict(test_image)
 
 training_set.class_indices 
 
-if result[0][0] == 1:
+if result[0][0] > 0.5:
     prediction = 'Dog'
 else:
     prediction = 'Cat'
@@ -3705,7 +3706,7 @@ result = cnn.predict(test_image)
 
 training_set.class_indices 
 
-if result[0][0] == 1:
+if result[0][0] > 0.5:
     prediction = 'Dog'
 else:
     prediction = 'Cat'
@@ -3877,7 +3878,7 @@ Steps for LDA
 2. Compute the scatter matrices (in-between-class and within-class scatter matrix).
 3. Compute the eignvectors ( e<sub>1</sub> e<sub>2</sub> ..., e<sub>n</sub> ) and corresponding eignvalues ( &Lambda;<sub>1</sub> &Lambda;<sub>2</sub> ..., &Lambda;<sub>n</sub> ) for the scatter matrices.
 4. Sort the eignvectors by decreasing eignvalues and choose k eignvectors with the largest eignvalues to form a d*k dimensional matrix W (where every column represtents an eignvector).
-5. Use the d*k eignvector matrix to transform the samples onto the new subspace. This can be summarized by the matrix multiplication: Y = X*Y (where X is a n*d  dimensional matrix representing the n samples, and y are the transformed n*k dimensional samples in the new subspace).
+5. Use the d*k eignvector matrix to transform the samples onto the new subspace. This can be summarized by the matrix multiplication: Y = X*W (where X is a n*d  dimensional matrix representing the n samples, and y are the transformed n*k dimensional samples in the new subspace).
 
 
 

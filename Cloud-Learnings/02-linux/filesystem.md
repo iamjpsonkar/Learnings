@@ -94,7 +94,7 @@ Data that changes during normal operation.
 cat /proc/cpuinfo | grep "model name" | head -1
 cat /proc/meminfo | grep MemAvailable
 cat /proc/loadavg
-cat /proc/$(pgrep nginx)/cmdline | tr '\0' ' '
+cat /proc/$(pgrep -o nginx)/cmdline | tr '\0' ' '
 ```
 
 ---

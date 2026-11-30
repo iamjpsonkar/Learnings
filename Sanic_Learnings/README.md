@@ -146,7 +146,7 @@ It is important to note that Sanic will only take the time to read the message b
 Sanic assumes that delete will not have one unless you tell it that it does. To do this, we simply set
 ```python
 @app.delete("/", ignore_body=False)
-async delete_something(request: Request):
+async def delete_something(request: Request):
     await delete_something_using_request(request.body)
 ```
 If we do not set ignore_body=False, and we send a body with our DELETE requests, Sanic will raise a warning in the logs to let us know that part of the HTTP message was not consumed. 
@@ -192,11 +192,12 @@ When we make some changes to the existing endpoint, it leads to a higher chance 
 This is one of the compelling reasons to use CBVs.
 
 ```python
-from sanic import Blueprint, Request, HttpMethodView
+from sanic import Blueprint, Request
+from sanic.views import HTTPMethodView
 
 bp = Blueprint("MemberProfiles", url_prefix="/profile")
 
-class AllProfilesView(HttpMethodView):
+class AllProfilesView(HTTPMethodView):
 
     async def get(request: Request):
         """same as fetch_all_profiles() from before"""
@@ -204,7 +205,7 @@ class AllProfilesView(HttpMethodView):
     async def post(request: Request):
         """same as create_new_profile() from before"""
 
-class SingleProfileView(HttpMethodView):
+class SingleProfileView(HTTPMethodView):
 
     async def get(request: Request, username: str):
         """same as fetch_single_profile() from before"""
@@ -229,7 +230,7 @@ from sanic import Sanic
 
 app = Sanic.get_app()
 
-class SingleProfileView(HttpMethodView, attach=app, uri="/<username>"):
+class SingleProfileView(HTTPMethodView, attach=app, uri="/<username>"):
 
     async def get(request: Request, username: str):
         """same as fetch_single_profile() from before"""
@@ -252,7 +253,7 @@ async def do_something(request: Request):
   ...
 
 @app.post("/path/to/something")
-async def do_something(request: Request):
+async def do_something_post(request: Request):
   ...
 
 @app.options("/path/to/something")
@@ -290,7 +291,7 @@ def add_info_handlers(app: Sanic, _):
 ```python
 @app.get("/characters/<name>")
 async def profile(request: Request, name: str):
-  print text(f"Hello {name}")
+  return text(f"Hello {name}")
 
 @app.get("/messages/<message_id:int>")
 async def message_details(request: Request, message_id: int):

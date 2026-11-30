@@ -8,4 +8,4 @@ async def slow_operation():
     value = await get_value()
     print(">>", value)
     
-slow_operation()
+asyncio.run(slow_operation())

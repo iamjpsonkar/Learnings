@@ -19,10 +19,11 @@ class FormName(forms.Form):
     def clean(self):
         all_cleaned_data=super().clean()
         
-        email=all_cleaned_data['email']
-        vemail=all_cleaned_data['verify_email']
+        # .get(): a field that failed its own validation is missing from cleaned_data
+        email=all_cleaned_data.get('email')
+        vemail=all_cleaned_data.get('verify_email')
 
-        if email!=vemail:
+        if email and vemail and email!=vemail:
             raise forms.ValidationError("Email not matching!!!")
         
 class NewUserForm(forms.ModelForm):

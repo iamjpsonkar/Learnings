@@ -13,7 +13,7 @@ def enforce_performance_thresholds(environment, **_kwargs):
     stats = environment.stats.total
 
     if stats.fail_ratio > MAX_FAILURE_RATIO:
-        logging.error("Failure ratio exceeded 1%%")
+        logging.error("Failure ratio exceeded 1%")
         environment.process_exit_code = 1
     elif stats.avg_response_time > MAX_AVERAGE_RESPONSE_TIME:
         logging.error("Average response time exceeded 1000 ms")

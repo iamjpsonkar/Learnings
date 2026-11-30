@@ -15,7 +15,7 @@ def get(data_id):
 @app.route("/<int:data_id>", methods=["PUT"])
 def put(data_id):
     data = request.json
-    books[data_id].update(data)
+    books[data_id] = data  # PUT replaces the stored object (PATCH merges)
     return jsonify(books.get(data_id))
 
 @app.route("/<int:data_id>", methods=["PATCH"])

@@ -149,7 +149,7 @@ Below is the index.html
  - font-size: set the size of the text to the specified value
     ```css
     p {
-      font-size:2opx;
+      font-size:20px;
     }
     ```
 
@@ -309,7 +309,7 @@ Every color can be represented using a combination of Red, Green and Blue
   ```css
   /* red color*/
   p{
-    color:rgba(255, 0, 0, 0, 1);
+    color:rgba(255, 0, 0, 1);
   }
   ```
 
@@ -434,7 +434,7 @@ a:link{
 ### Selector: visited
 This will be applied to all the anchor elements which are already visited.
 ```css
-a:link{
+a:visited{
   color: #aa2222;
 }
 ```
@@ -449,11 +449,11 @@ a:hover{
 }
 ```
 
-### a: active
+### Selector: active
 This will be applied to all the anchor elements when the mouse pointer clicks them.
 ```css
-Selector:hover{
-  backgroud-color: #000000;
+a:active{
+  background-color: #000000;
   font-style:italic;
 }
 ```
@@ -710,7 +710,7 @@ h1::first-line{
 ### after
 ```css
 h1::after{
-  content="";
+  content: "";
   ...;
 }
 ```
@@ -718,7 +718,7 @@ h1::after{
 ### before
 ```css
 h1::before{
-  content="";
+  content: "";
   ...;
 }
 ```
@@ -1431,7 +1431,7 @@ For laying out elements in a full-fledged 2-dimensional grid. Perfect for page l
   grid-template-rows:1px 2px 3px ;
   grid-gap:1px;
   column-gap:1px;
-  row-gap;1px;
+  row-gap: 1px;
 }
 ```
 
@@ -1493,8 +1493,8 @@ In **grid-template-rows** and **grid-template-columns** instead of using **Npx**
 }
 
 .element--4{
-  grid-column: 2 / 5; /* This will move to the grid item from 2nd column to 5th column*/
-  grid-row: 1 / 3; /* This will move to the grid item from 1st row to 4rd row*/
+  grid-column: 2 / 5; /* This will move to the grid item from the 2nd column up to grid line 5 (spans columns 2-4) */
+  grid-row: 1 / 3; /* This will move to the grid item from the 1st row up to grid line 3 (spans rows 1-2) */
 }
 
 .element--4{
@@ -2068,7 +2068,7 @@ Select between the different sizes
 ### Best
 Where your design breaks
 
-> 1 rem = 1em =16px
+> 1 rem = the root (html) font size, 16px by default; 1 em = the font size of the parent element (or of the element itself when used outside font-size)
 
 > use vh, viewport height
 

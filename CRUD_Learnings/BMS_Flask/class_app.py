@@ -14,7 +14,7 @@ class Book(MethodView):
     
     def put(self,data_id):
         data = request.json
-        books[data_id].update(data)
+        books[data_id] = data  # PUT replaces the stored object (PATCH merges)
         return jsonify(books.get(data_id))
 
     def patch(self,data_id):

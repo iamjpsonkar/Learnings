@@ -7,7 +7,7 @@ db = SQLAlchemy()
 class Book(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     bookName = db.Column(db.String(20), unique=True, nullable=False)
-    authorName = db.Column(db.String(120), unique=True, nullable=False)
+    authorName = db.Column(db.String(120), nullable=False)  # an author can write many books, so not unique
     createdAt = db.Column(db.DateTime, default=datetime.utcnow)
     extra_data = db.Column(db.JSON)
 

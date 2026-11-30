@@ -42,8 +42,11 @@ dig api.example.com +short
 # Step 2: what resolver is being used?
 cat /etc/resolv.conf
 
-# Step 3: bypass local resolver — query authoritative directly
-dig @8.8.8.8 api.example.com       # Google public resolver
+# Step 3: bypass the local resolver — ask a specific resolver directly
+dig @8.8.8.8 api.example.com       # Google public resolver (recursive, NOT authoritative)
+# To query the authoritative server: find the zone's name servers, then ask one
+dig +short NS example.com
+# dig @<one-of-the-NS-above> api.example.com
 dig @169.254.169.253 api.example.com  # AWS VPC resolver (from EC2)
 
 # Step 4: trace the full resolution path

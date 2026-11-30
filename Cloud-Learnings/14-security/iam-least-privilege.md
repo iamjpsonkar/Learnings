@@ -22,10 +22,11 @@ The principle of least privilege grants only the minimum permissions needed to p
 
 ```bash
 # ─── Audit unused permissions ───────────────────────────────────
-# IAM Access Analyzer — finds unused permissions in roles
+# IAM Access Analyzer — an unused-access analyzer reports unused roles, keys and permissions.
+# (--type ACCOUNT is the external-access analyzer: it finds resources shared outside your account.)
 aws accessanalyzer create-analyzer \
-    --analyzer-name my-analyzer \
-    --type ACCOUNT
+    --analyzer-name my-unused-analyzer \
+    --type ACCOUNT_UNUSED_ACCESS
 
 # Generate access report for a role
 aws iam generate-service-last-accessed-details \

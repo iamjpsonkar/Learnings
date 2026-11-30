@@ -16,7 +16,7 @@ requests. Application authorization may run at a gateway/service layer.
 
 ## 2. Capacity estimation
 
-Assume 2 million requests/second globally, 20 regions, 10x busiest-to-average
+Assume 2 million requests/second globally, 20 regions, 3x busiest-to-average
 regional skew, 20 KB average combined request/response, and 100K long-lived
 connections in a large region.
 

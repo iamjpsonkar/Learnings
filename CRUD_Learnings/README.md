@@ -185,7 +185,7 @@ def get(data_id):
 @app.route("/<int:data_id>", methods=["PUT"])
 def put(data_id):
     data = request.json
-    books[data_id].update(data)
+    books[data_id] = data  # PUT replaces the stored object (PATCH merges)
     return jsonify(books.get(data_id))
 
 
@@ -214,7 +214,7 @@ def get(data_id):
 @app.route("/<int:data_id>", methods=["PUT"])
 def put(data_id):
     data = request.json
-    books[data_id].update(data)
+    books[data_id] = data  # PUT replaces the stored object (PATCH merges)
     return jsonify(books.get(data_id))
 
 @app.route("/<int:data_id>", methods=["PATCH"])
@@ -248,7 +248,7 @@ def get(data_id):
 @app.route("/<int:data_id>", methods=["PUT"])
 def put(data_id):
     data = request.json
-    books[data_id].update(data)
+    books[data_id] = data  # PUT replaces the stored object (PATCH merges)
     return jsonify(books.get(data_id))
 
 @app.route("/<int:data_id>", methods=["PATCH"])
@@ -334,7 +334,7 @@ class Book(MethodView):
     
     def put(self,data_id):
         data = request.json
-        books[data_id].update(data)
+        books[data_id] = data  # PUT replaces the stored object (PATCH merges)
         return jsonify(books.get(data_id))
 
     
@@ -363,7 +363,7 @@ class Book(MethodView):
     
     def put(self,data_id):
         data = request.json
-        books[data_id].update(data)
+        books[data_id] = data  # PUT replaces the stored object (PATCH merges)
         return jsonify(books.get(data_id))
 
     def patch(self,data_id):
@@ -397,7 +397,7 @@ class Book(MethodView):
     
     def put(self,data_id):
         data = request.json
-        books[data_id].update(data)
+        books[data_id] = data  # PUT replaces the stored object (PATCH merges)
         return jsonify(books.get(data_id))
 
     def patch(self,data_id):
@@ -451,9 +451,13 @@ class Books():
         except Exception as err:
             return self.bookError(str(err), book_id)
     
-    def update(self,book_id,updated_book_data):
+    def update(self,book_id,updated_book_data,partial=True):
         try:
-            self.books[book_id].update(updated_book_data)
+            book = self.books[book_id]  # raises KeyError if the book does not exist
+            if partial:
+                book.update(updated_book_data)  # PATCH: merge
+            else:
+                self.books[book_id] = updated_book_data  # PUT: replace
             return {"message": "Book Updated", "book": self.books.get(book_id)}
         except KeyError:
             return self.bookError("Book not found", book_id)
@@ -469,6 +473,8 @@ class Books():
         except Exception as err:
             return self.bookError(str(err), book_id)
 
+books = Books()
+
 class Book(MethodView):
     def post(self,book_id):
         book_data = request.json
@@ -479,7 +485,7 @@ class Book(MethodView):
     
     def put(self,book_id):
         updated_book_data = request.json
-        return jsonify(books.update(book_id=book_id,updated_book_data=updated_book_data))
+        return jsonify(books.update(book_id=book_id,updated_book_data=updated_book_data, partial=False))
 
     def patch(self,book_id):
         updated_book_data = request.json
@@ -491,7 +497,6 @@ class Book(MethodView):
 app.add_url_rule("/<int:book_id>",view_func=Book.as_view("Home"),methods=["GET","POST","PUT","PATCH","DELETE"])
 
 if __name__ == '__main__':
-    books = Books()
     app.run(debug=True)
 ```
 
@@ -499,7 +504,7 @@ if __name__ == '__main__':
 
 ### Install dependencies
 ```bash
-pip install Flask SQLAlchemy
+pip install Flask Flask-SQLAlchemy
 ```
 
 ### Configure SQLAlchemy
@@ -517,7 +522,7 @@ from datetime import datetime
 class Book(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     bookName = db.Column(db.String(20), unique=True, nullable=False)
-    authorName = db.Column(db.String(120), unique=True, nullable=False)
+    authorName = db.Column(db.String(120), nullable=False)  # an author can write many books, so not unique
     createdAt = db.Column(db.DateTime, default=datetime.utcnow)
     extra_data = db.Column(db.JSON)
 
@@ -544,6 +549,8 @@ if __name__ == '__main__':
 
 ### Update logic for CRUD according to DB
 ```python
+from werkzeug.exceptions import HTTPException
+
 class BookDB():
     def __init__(self):
         self.books = {}
@@ -573,17 +580,28 @@ class BookDB():
         try:
             book_data = Book.query.get_or_404(book_id)
             return self.bookSuccess("Book Fetched",book_data.to_dict())
+        except HTTPException:  # keep get_or_404's 404 instead of returning 200
+            raise
         except Exception as err:
             return self.bookError(str(err), book_id)
     
-    def update(self, book_id, updated_book_data):
+    def update(self, book_id, updated_book_data, partial=True):
         try:
             book_data = Book.query.get_or_404(book_id)
-            book_data.bookName = updated_book_data.get("bookname", book_data.bookName)
-            book_data.authorName = updated_book_data.get("authorname", book_data.authorName)
-            book_data.extra_data = updated_book_data.get("extra_data", book_data.extra_data)
+            if partial:
+                # PATCH: merge only the fields that were sent
+                book_data.bookName = updated_book_data.get("bookname", book_data.bookName)
+                book_data.authorName = updated_book_data.get("authorname", book_data.authorName)
+                book_data.extra_data = updated_book_data.get("extra_data", book_data.extra_data)
+            else:
+                # PUT: replace the whole object with the request body
+                book_data.bookName = updated_book_data["bookname"]
+                book_data.authorName = updated_book_data["authorname"]
+                book_data.extra_data = updated_book_data.get("extra_data")
             db.session.commit()
             return self.bookSuccess("Book Updated", book_data.to_dict())
+        except HTTPException:  # keep get_or_404's 404 instead of returning 200
+            raise
         except Exception as err:
             return self.bookError(str(err), book_id)
     
@@ -594,6 +612,8 @@ class BookDB():
             db.session.delete(deleted_book)
             db.session.commit()
             return self.bookSuccess("Book Deleted",deleted_book.to_dict())
+        except HTTPException:  # keep get_or_404's 404 instead of returning 200
+            raise
         except Exception as err:
             return self.bookError(str(err), book_id)
 ```
@@ -602,6 +622,7 @@ class BookDB():
 ```python
 from flask import Flask, request, jsonify
 from flask.views import MethodView
+from werkzeug.exceptions import HTTPException
 from flask_sqlalchemy import SQLAlchemy
 
 from datetime import datetime
@@ -613,7 +634,7 @@ db = SQLAlchemy(app)
 class Book(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     bookName = db.Column(db.String(20), unique=True, nullable=False)
-    authorName = db.Column(db.String(120), unique=True, nullable=False)
+    authorName = db.Column(db.String(120), nullable=False)  # an author can write many books, so not unique
     createdAt = db.Column(db.DateTime, default=datetime.utcnow)
     extra_data = db.Column(db.JSON)
 
@@ -658,17 +679,28 @@ class BookDB():
         try:
             book_data = Book.query.get_or_404(book_id)
             return self.bookSuccess("Book Fetched",book_data.to_dict())
+        except HTTPException:  # keep get_or_404's 404 instead of returning 200
+            raise
         except Exception as err:
             return self.bookError(str(err), book_id)
     
-    def update(self, book_id, updated_book_data):
+    def update(self, book_id, updated_book_data, partial=True):
         try:
             book_data = Book.query.get_or_404(book_id)
-            book_data.bookName = updated_book_data.get("bookname", book_data.bookName)
-            book_data.authorName = updated_book_data.get("authorname", book_data.authorName)
-            book_data.extra_data = updated_book_data.get("extra_data", book_data.extra_data)
+            if partial:
+                # PATCH: merge only the fields that were sent
+                book_data.bookName = updated_book_data.get("bookname", book_data.bookName)
+                book_data.authorName = updated_book_data.get("authorname", book_data.authorName)
+                book_data.extra_data = updated_book_data.get("extra_data", book_data.extra_data)
+            else:
+                # PUT: replace the whole object with the request body
+                book_data.bookName = updated_book_data["bookname"]
+                book_data.authorName = updated_book_data["authorname"]
+                book_data.extra_data = updated_book_data.get("extra_data")
             db.session.commit()
             return self.bookSuccess("Book Updated", book_data.to_dict())
+        except HTTPException:  # keep get_or_404's 404 instead of returning 200
+            raise
         except Exception as err:
             return self.bookError(str(err), book_id)
     
@@ -679,8 +711,12 @@ class BookDB():
             db.session.delete(deleted_book)
             db.session.commit()
             return self.bookSuccess("Book Deleted",deleted_book.to_dict())
+        except HTTPException:  # keep get_or_404's 404 instead of returning 200
+            raise
         except Exception as err:
             return self.bookError(str(err), book_id)
+
+books = BookDB()
 
 class BookView(MethodView):
     def post(self,book_id):
@@ -692,7 +728,7 @@ class BookView(MethodView):
     
     def put(self,book_id):
         updated_book_data = request.json
-        return jsonify(books.update(book_id=book_id,updated_book_data=updated_book_data))
+        return jsonify(books.update(book_id=book_id,updated_book_data=updated_book_data, partial=False))
 
     def patch(self,book_id):
         updated_book_data = request.json
@@ -710,8 +746,6 @@ if __name__ == '__main__':
 
     with app.app_context():
         db.create_all()
-    
-    books = BookDB()
 
     app.run(debug=True)
 ```
@@ -729,7 +763,7 @@ db = SQLAlchemy()
 class Book(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     bookName = db.Column(db.String(20), unique=True, nullable=False)
-    authorName = db.Column(db.String(120), unique=True, nullable=False)
+    authorName = db.Column(db.String(120), nullable=False)  # an author can write many books, so not unique
     createdAt = db.Column(db.DateTime, default=datetime.utcnow)
     extra_data = db.Column(db.JSON)
 
@@ -751,6 +785,7 @@ class Book(db.Model):
 # controllers.py
 from flask import request, jsonify
 from flask.views import MethodView
+from werkzeug.exceptions import HTTPException
 from models import Book, db
 
 class BookDB():
@@ -782,17 +817,28 @@ class BookDB():
         try:
             book_data = Book.query.get_or_404(book_id)
             return self.bookSuccess("Book Fetched", book_data.to_dict())
+        except HTTPException:  # keep get_or_404's 404 instead of returning 200
+            raise
         except Exception as err:
             return self.bookError(str(err), book_id)
 
-    def update(self, book_id, updated_book_data):
+    def update(self, book_id, updated_book_data, partial=True):
         try:
             book_data = Book.query.get_or_404(book_id)
-            book_data.bookName = updated_book_data.get("bookname", book_data.bookName)
-            book_data.authorName = updated_book_data.get("authorname", book_data.authorName)
-            book_data.extra_data = updated_book_data.get("extra_data", book_data.extra_data)
+            if partial:
+                # PATCH: merge only the fields that were sent
+                book_data.bookName = updated_book_data.get("bookname", book_data.bookName)
+                book_data.authorName = updated_book_data.get("authorname", book_data.authorName)
+                book_data.extra_data = updated_book_data.get("extra_data", book_data.extra_data)
+            else:
+                # PUT: replace the whole object with the request body
+                book_data.bookName = updated_book_data["bookname"]
+                book_data.authorName = updated_book_data["authorname"]
+                book_data.extra_data = updated_book_data.get("extra_data")
             db.session.commit()
             return self.bookSuccess("Book Updated", book_data.to_dict())
+        except HTTPException:  # keep get_or_404's 404 instead of returning 200
+            raise
         except Exception as err:
             return self.bookError(str(err), book_id)
 
@@ -802,6 +848,8 @@ class BookDB():
             db.session.delete(deleted_book)
             db.session.commit()
             return self.bookSuccess("Book Deleted", deleted_book.to_dict())
+        except HTTPException:  # keep get_or_404's 404 instead of returning 200
+            raise
         except Exception as err:
             return self.bookError(str(err), book_id)
 
@@ -818,7 +866,7 @@ class BookView(MethodView):
 
     def put(self, book_id):
         updated_book_data = request.json
-        return jsonify(self.books.update(book_id=book_id, updated_book_data=updated_book_data))
+        return jsonify(self.books.update(book_id=book_id, updated_book_data=updated_book_data, partial=False))
 
     def patch(self, book_id):
         updated_book_data = request.json
@@ -862,11 +910,15 @@ if __name__ == '__main__':
 ```python
 from flask import Flask, request, jsonify, session
 
-app = Flask(__name__)
-app.secret_key = "my_secret_key"
+import os
+from werkzeug.security import generate_password_hash, check_password_hash
 
+app = Flask(__name__)
+app.secret_key = os.environ.get("FLASK_SECRET_KEY", "dev-only-insecure-key")  # secret from the environment; the fallback is for LOCAL DEV ONLY, never deploy with it
+
+# store password hashes, never plaintext passwords
 sample_users = {
-    f"user_{i}":f"password_{i}" for i in range(10)
+    f"user_{i}": generate_password_hash(f"password_{i}") for i in range(10)
 }
 
 @app.route("/login", methods=["POST"])
@@ -881,8 +933,10 @@ def login():
         return jsonify({
             "message":"Failed, Only post request allowed"
         })
-    data = request.json
-    if sample_users[data.get("username")] == data.get("password"):
+    data = request.get_json(silent=True) or {}  # bad/missing JSON body -> 401 instead of a 500
+    # .get(): an unknown username gives a 401 instead of a KeyError/500; the password is checked against the stored hash
+    password_hash = sample_users.get(str(data.get("username", "")))
+    if password_hash and check_password_hash(password_hash, str(data.get("password", ""))):
         session['username'] = data.get("username")
         return jsonify({
             "message":"login successful"
@@ -890,7 +944,7 @@ def login():
     else:
         return jsonify({
             "message":"login failed"
-        })
+        }), 401  # a failed login must not return 200
 
 @app.route("/logout")
 def logout():
@@ -919,13 +973,14 @@ from flask_jwt_extended import JWTManager, create_access_token, jwt_required, ge
 from datetime import timedelta
 
 app = Flask(__name__)
-app.config["JWT_SECRET_KEY"] ='jwt_secret_key'
+app.config["JWT_SECRET_KEY"] = os.environ.get("JWT_SECRET_KEY", "dev-only-insecure-jwt-key")  # secret from the environment; the fallback is for LOCAL DEV ONLY, never deploy with it
 app.config['JWT_ACCESS_TOKEN_EXPIRES'] = timedelta(minutes=1)
 
 jwt = JWTManager(app)
 
+# store password hashes, never plaintext passwords
 sample_users = {
-    f"user_{i}":f"password_{i}" for i in range(10)
+    f"user_{i}": generate_password_hash(f"password_{i}") for i in range(10)
 }
 
 
@@ -942,14 +997,16 @@ def login():
         return jsonify({
             "message":"Failed, Only post request allowed"
         })
-    data = request.json
-    if sample_users[data.get("username")] == data.get("password"):
+    data = request.get_json(silent=True) or {}  # bad/missing JSON body -> 401 instead of a 500
+    # .get(): an unknown username gives a 401 instead of a KeyError/500; the password is checked against the stored hash
+    password_hash = sample_users.get(str(data.get("username", "")))
+    if password_hash and check_password_hash(password_hash, str(data.get("password", ""))):
         access_token = create_access_token(identity=data.get("username"))
         return jsonify({'access_token': access_token})
     else:
         return jsonify({
             "message":"login failed"
-        })
+        }), 401  # a failed login must not return 200
 
 @app.route("/")
 @jwt_required()
@@ -978,14 +1035,15 @@ from flask_jwt_extended import JWTManager, jwt_required, get_jwt_identity, creat
 from datetime import timedelta
 
 app = Flask(__name__)
-app.secret_key = "secret_key"
-app.config["JWT_SECRET_KEY"] = "jwt_secret_key"
+app.secret_key = os.environ.get("FLASK_SECRET_KEY", "dev-only-insecure-key")  # secret from the environment; the fallback is for LOCAL DEV ONLY, never deploy with it
+app.config["JWT_SECRET_KEY"] = os.environ.get("JWT_SECRET_KEY", "dev-only-insecure-jwt-key")  # secret from the environment; the fallback is for LOCAL DEV ONLY, never deploy with it
 app.config["JWT_ACCESS_TOKEN_EXPIRES"] = timedelta(minutes=1)
 
 jwt = JWTManager(app)
 
+# store password hashes, never plaintext passwords
 sample_users = {
-    f"user_{i}":f"password_{i}" for i in range(10)
+    f"user_{i}": generate_password_hash(f"password_{i}") for i in range(10)
 }
 
 sample_role = {
@@ -994,14 +1052,16 @@ sample_role = {
 
 @app.route("/login",methods=["POST"])
 def login():
-    data = request.json
-    if sample_users[data.get("username")] == data.get("password"):
+    data = request.get_json(silent=True) or {}  # bad/missing JSON body -> 401 instead of a 500
+    # .get(): an unknown username gives a 401 instead of a KeyError/500; the password is checked against the stored hash
+    password_hash = sample_users.get(str(data.get("username", "")))
+    if password_hash and check_password_hash(password_hash, str(data.get("password", ""))):
         access_token = create_access_token(identity=data.get("username"))
         return jsonify({'access_token': access_token})
     else:
         return jsonify({
             "message":"login failed"
-        })
+        }), 401  # a failed login must not return 200
 
 @app.route("/", methods=["GET"])
 @jwt_required()
@@ -1039,14 +1099,15 @@ from flask_jwt_extended import JWTManager, jwt_required, get_jwt_identity, creat
 from datetime import timedelta
 
 app = Flask(__name__)
-app.secret_key = "secret_key"
-app.config["JWT_SECRET_KEY"] = "jwt_secret_key"
+app.secret_key = os.environ.get("FLASK_SECRET_KEY", "dev-only-insecure-key")  # secret from the environment; the fallback is for LOCAL DEV ONLY, never deploy with it
+app.config["JWT_SECRET_KEY"] = os.environ.get("JWT_SECRET_KEY", "dev-only-insecure-jwt-key")  # secret from the environment; the fallback is for LOCAL DEV ONLY, never deploy with it
 app.config["JWT_ACCESS_TOKEN_EXPIRES"] = timedelta(minutes=1)
 
 jwt = JWTManager(app)
 
+# store password hashes, never plaintext passwords
 sample_users = {
-    f"user_{i}":f"password_{i}" for i in range(10)
+    f"user_{i}": generate_password_hash(f"password_{i}") for i in range(10)
 }
 
 sample_access = {
@@ -1055,14 +1116,16 @@ sample_access = {
 
 @app.route("/login",methods=["POST"])
 def login():
-    data = request.json
-    if sample_users[data.get("username")] == data.get("password"):
+    data = request.get_json(silent=True) or {}  # bad/missing JSON body -> 401 instead of a 500
+    # .get(): an unknown username gives a 401 instead of a KeyError/500; the password is checked against the stored hash
+    password_hash = sample_users.get(str(data.get("username", "")))
+    if password_hash and check_password_hash(password_hash, str(data.get("password", ""))):
         access_token = create_access_token(identity=data.get("username"))
         return jsonify({'access_token': access_token})
     else:
         return jsonify({
             "message":"login failed"
-        })
+        }), 401  # a failed login must not return 200
 
 @app.route("/", methods=["GET"])
 @jwt_required()

@@ -23,14 +23,13 @@ Source code   →   Build system   →   Artifacts   →   Deployment   →   Ru
 
 ## SLSA Framework (Supply-chain Levels for Software Artifacts)
 
-SLSA defines four levels of build integrity guarantees:
+SLSA v1.0 defines a Build track with levels 0 to 3 (Build L0 means no SLSA). The older v0.1 spec had levels 1 to 4; v1.0 has no Level 4.
 
 | Level | Requirements | Threat mitigated |
 |-------|-------------|-----------------|
-| **SLSA 1** | Build process documented; SBOM generated | Accidental mistakes |
-| **SLSA 2** | Hosted build service; signed provenance | Tampered build steps |
-| **SLSA 3** | Hardened build platform; isolated builds | Compromised build host |
-| **SLSA 4** | Two-party review; hermetic builds | Insider threats |
+| **Build L1** | Provenance exists showing how the package was built | Mistakes, missing documentation |
+| **Build L2** | Hosted build platform that generates and signs the provenance | Tampering after the build |
+| **Build L3** | Hardened build platform; provenance can't be forged by the build's own steps | Tampering during the build |
 
 ---
 

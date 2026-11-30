@@ -254,7 +254,7 @@ scp -p file.txt ubuntu@server:/tmp/
 scp -l 1024 large-file.tar.gz ubuntu@server:/tmp/
 ```
 
-> **Note:** SCP is deprecated in OpenSSH 9.0+ in favour of SFTP. Use `rsync` for large transfers.
+> **Note:** The legacy SCP/RCP protocol is deprecated; since OpenSSH 9.0 the `scp` command uses the SFTP protocol by default (the `scp` command itself still works). Use `rsync` for large transfers.
 
 ---
 

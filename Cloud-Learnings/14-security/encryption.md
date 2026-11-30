@@ -121,8 +121,11 @@ def encrypt(plaintext: bytes) -> bytes:
         ciphertext = aesgcm.encrypt(nonce, plaintext, None)
         logger.info("Data encrypted successfully")
     finally:
-        # Zero out plaintext DEK from memory
-        plaintext_dek = b"\x00" * len(plaintext_dek)
+        # NOTE: this only drops our reference; it does NOT wipe memory. Python bytes are
+        # immutable, so the original buffer stays until garbage-collected (and may be copied).
+        # Minimise the key's lifetime; for best-effort wiping, hold it in a bytearray and
+        # zero it in place (e.g. buf[:] = bytes(len(buf))).
+        del plaintext_dek
 
     dek_len = struct.pack(">H", len(encrypted_dek))
     return dek_len + encrypted_dek + nonce + ciphertext
@@ -145,7 +148,8 @@ def decrypt(blob: bytes) -> bytes:
         logger.info("Data decrypted successfully")
         return plaintext
     finally:
-        plaintext_dek = b"\x00" * len(plaintext_dek)
+        # Only drops the reference; bytes are immutable and are not wiped (see encrypt())
+        del plaintext_dek
 ```
 
 ### KMS Key Policy (Least Privilege)

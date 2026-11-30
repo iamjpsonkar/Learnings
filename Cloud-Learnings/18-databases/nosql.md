@@ -273,7 +273,7 @@ db.products.find({ category: "electronics", price_cents: { $lte: 10000 } })
 | **Schema** | Schemaless | Schemaless | Strict schema |
 | **Queries** | By PK only (GSI for more) | Rich queries, aggregations | Full SQL + JOINs |
 | **Scale** | Infinite (horizontal) | Horizontal (sharding) | Vertical (read replicas) |
-| **Transactions** | Up to 25 items | Multi-document ACID | Full ACID |
+| **Transactions** | Up to 100 items | Multi-document ACID | Full ACID |
 | **Ops overhead** | Zero (serverless) | Moderate (Atlas) | High (self-managed) |
 | **Cost model** | Per request | Instance + storage | Instance + storage |
 | **Best for** | High-scale, simple lookups | Flexible documents, search | Complex queries, reporting |

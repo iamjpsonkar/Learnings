@@ -1,6 +1,7 @@
 # controllers.py
 from flask import request, jsonify
 from flask.views import MethodView
+from werkzeug.exceptions import HTTPException
 from models import Book, db
 
 class BookDB():
@@ -32,17 +33,28 @@ class BookDB():
         try:
             book_data = Book.query.get_or_404(book_id)
             return self.bookSuccess("Book Fetched", book_data.to_dict())
+        except HTTPException:  # keep get_or_404's 404 instead of returning 200
+            raise
         except Exception as err:
             return self.bookError(str(err), book_id)
 
-    def update(self, book_id, updated_book_data):
+    def update(self, book_id, updated_book_data, partial=True):
         try:
             book_data = Book.query.get_or_404(book_id)
-            book_data.bookName = updated_book_data.get("bookname", book_data.bookName)
-            book_data.authorName = updated_book_data.get("authorname", book_data.authorName)
-            book_data.extra_data = updated_book_data.get("extra_data", book_data.extra_data)
+            if partial:
+                # PATCH: merge only the fields that were sent
+                book_data.bookName = updated_book_data.get("bookname", book_data.bookName)
+                book_data.authorName = updated_book_data.get("authorname", book_data.authorName)
+                book_data.extra_data = updated_book_data.get("extra_data", book_data.extra_data)
+            else:
+                # PUT: replace the whole object with the request body
+                book_data.bookName = updated_book_data["bookname"]
+                book_data.authorName = updated_book_data["authorname"]
+                book_data.extra_data = updated_book_data.get("extra_data")
             db.session.commit()
             return self.bookSuccess("Book Updated", book_data.to_dict())
+        except HTTPException:  # keep get_or_404's 404 instead of returning 200
+            raise
         except Exception as err:
             return self.bookError(str(err), book_id)
 
@@ -52,6 +64,8 @@ class BookDB():
             db.session.delete(deleted_book)
             db.session.commit()
             return self.bookSuccess("Book Deleted", deleted_book.to_dict())
+        except HTTPException:  # keep get_or_404's 404 instead of returning 200
+            raise
         except Exception as err:
             return self.bookError(str(err), book_id)
 
@@ -68,7 +82,7 @@ class BookView(MethodView):
 
     def put(self, book_id):
         updated_book_data = request.json
-        return jsonify(self.books.update(book_id=book_id, updated_book_data=updated_book_data))
+        return jsonify(self.books.update(book_id=book_id, updated_book_data=updated_book_data, partial=False))
 
     def patch(self, book_id):
         updated_book_data = request.json

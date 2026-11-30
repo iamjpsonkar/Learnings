@@ -83,8 +83,9 @@ groups:
           /
           sum(rate(http_requests_total{job="order-api"}[3d]))
 
-      # ── Page alert: fast burn (consumes 5% of 30d budget in 1h) ────────────
+      # ── Page alert: fast burn (consumes 2% of 30d budget in 1h) ────────────
       # Burn rate > 14.4x for 2min in both 1h and 5m windows
+      # Arithmetic: 14.4 x 1h / 720h (30d) = 0.02 = 2% of the budget per hour
       - alert: OrderAPIBudgetBurnFast
         expr: |
           job:slo_error_ratio:1h{job="order-api"} > (14.4 * 0.001)
@@ -98,11 +99,12 @@ groups:
           summary: "Order API burning error budget at 14.4x rate (page)"
           description: |
             Current 1h error ratio: {{ $value | humanizePercentage }}.
-            At this rate, 30-day error budget exhausted in ~2 hours.
+            At this rate, 30-day error budget exhausted in ~50 hours (720h / 14.4).
           runbook: "https://wiki.my-app.com/runbooks/error-budget-burn"
 
-      # ── Ticket alert: slow burn (consumes 10% of 30d budget in 6h) ─────────
+      # ── Ticket alert: slow burn (consumes 5% of 30d budget in 6h) ─────────
       # Burn rate > 6x for 15min in both 6h and 1h windows
+      # Arithmetic: 6 x 6h / 720h (30d) = 36/720 = 0.05 = 5% of the budget
       - alert: OrderAPIBudgetBurnSlow
         expr: |
           job:slo_error_ratio:6h{job="order-api"} > (6 * 0.001)

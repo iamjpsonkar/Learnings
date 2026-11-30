@@ -53,8 +53,11 @@ Here's a breakdown of how decorators work:
 Overall, decorators provide a powerful way to enhance the behavior of functions in a flexible and reusable manner, promoting clean and modular code design.
 
 ```python
+from functools import wraps
+
 def repeat(num_times):
     def decorator_repeat(func):
+        @wraps(func)
         def wrapper(*args, **kwargs):
             for _ in range(num_times):
                 result = func(*args, **kwargs)
@@ -103,13 +106,15 @@ LIMIT 1 OFFSET 1;
 ### Using Common Table Expression (CTE) along with the ROW_NUMBER
 ```sql
 WITH RankedStudents AS (
-    SELECT name, marks, ROW_NUMBER() OVER (ORDER BY marks DESC) AS rank
+    SELECT name, marks, ROW_NUMBER() OVER (ORDER BY marks DESC) AS rnk
     FROM students
 )
 SELECT name
 FROM RankedStudents
-WHERE rank = 2;
+WHERE rnk = 2;
 ```
+
+> **Note on ties**: the nested query returns every student having the 2nd highest *distinct* mark. `LIMIT 1 OFFSET 1` and `ROW_NUMBER()` return the 2nd *row*, so if two students share the top mark they return the other top scorer (or one arbitrary tied row). To match the nested query, use `DENSE_RANK()` instead of `ROW_NUMBER()` in the CTE (this returns all students tied at 2nd place).
 
 ## List 10 uncommon linux commands.
 

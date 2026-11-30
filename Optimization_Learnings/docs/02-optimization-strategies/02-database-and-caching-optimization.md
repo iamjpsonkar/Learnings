@@ -79,6 +79,10 @@ Run the deterministic TTL example:
 python optimization_examples/ttl_cache.py
 ```
 
+The example evicts expired entries (on access and with a periodic sweep) but has
+no maximum size, so keys that stay live within the TTL are not bounded. Add a
+max-entries limit before using this pattern with unbounded key cardinality.
+
 ## Cache patterns
 
 - **Cache-aside:** Read cache, load on miss, then populate.

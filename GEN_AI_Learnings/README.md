@@ -146,8 +146,8 @@ Generative AI refers to a class of artificial intelligence models designed to ge
 
    **Use cases:** Image generation, data reconstruction, anomaly detection.
 
-3. **Transformers (GPT, BERT)**  
-   Transformers are models primarily used for natural language processing (NLP) tasks. Generative models like GPT (Generative Pre-trained Transformer) are designed to generate coherent text based on input prompts. GPT models are pre-trained on large datasets and fine-tuned for tasks like text completion, language translation, and conversation.
+3. **Transformers (e.g., GPT)**  
+   Transformers are models primarily used for natural language processing (NLP) tasks. Generative models like GPT (Generative Pre-trained Transformer) are designed to generate coherent text based on input prompts. GPT models are pre-trained on large datasets and fine-tuned for tasks like text completion, language translation, and conversation. (Note: BERT is also a Transformer, but it is an encoder-only model used for understanding tasks such as classification and search, not a generative model.)
 
    **Use cases:** Text generation, content creation, chatbots, code generation.
 
@@ -250,7 +250,7 @@ Generative AI encompasses several types of models, each with unique characterist
 
 **Example**:
 
-In 2023, DALL·E 2, an image generation model from OpenAI, gained attention for producing detailed images from textual descriptions. It combines deep learning techniques like transformers with generative concepts like VAEs and GANs.
+In 2023, DALL·E 2, an image generation model from OpenAI, gained attention for producing detailed images from textual descriptions. It combines deep learning techniques like transformers (text encoding with CLIP embeddings) with a diffusion-based image decoder.
 
 
 ## Neural Networks and Deep Learning Foundations
@@ -265,11 +265,11 @@ Generative AI is built on the foundation of neural networks, specifically deep l
 
 - **Convolutional Neural Networks (CNNs)**: A type of neural network particularly well-suited for image processing tasks. CNNs are essential in generative models like GANs because they allow for complex feature extraction from image data.
 
-- **Recurrent Neural Networks (RNNs)**: RNNs are specialized for handling sequential data like text, time series, or speech. They can retain information from previous steps to influence future predictions, making them ideal for text generation models like GPT.
+- **Recurrent Neural Networks (RNNs)**: RNNs are specialized for handling sequential data like text, time series, or speech. They can retain information from previous steps to influence future predictions, making them a classic choice for text generation (modern language models like GPT are built on Transformers instead).
 
 **Example**:
 
-CNNs are used extensively in image generation models such as StyleGAN, which generates hyper-realistic images. RNNs, or more advanced variants like transformers, power language models like GPT-3, which can write convincing essays or code.
+CNNs are used extensively in image generation models such as StyleGAN, which generates hyper-realistic images. Transformers power language models like GPT-3, which can write convincing essays or code.
 
 ## Variational Autoencoders (VAEs)
 
@@ -406,7 +406,7 @@ Understanding how AI models, especially complex ones like GANs and transformers,
 
 Training large generative AI models, such as GPT-3 or DALL·E, requires substantial computational power, leading to significant energy consumption and environmental impact.
 
-**Example**: Training a large-scale language model can have a carbon footprint equivalent to that of multiple cars over their lifetime.
+**Example**: Training large-scale language models can consume significant energy, and the resulting carbon footprint depends on the hardware, training duration, and energy sources used.
 
 ### Ethical Guidelines:
 Ethical frameworks and guidelines are being developed to address these concerns. Leading AI organizations emphasize transparency, fairness, accountability, and minimizing harm when developing and deploying generative AI systems.

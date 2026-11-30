@@ -106,15 +106,16 @@ Implements the CRI. Kubernetes delegates all container operations to the runtime
 ```
 Pending → Running → Succeeded
                  └→ Failed
-         (CrashLoopBackOff if container keeps failing)
 ```
+
+`CrashLoopBackOff` is not a phase: it is a container status that `kubectl` may show (for example in `kubectl get pods`) when a container keeps failing to start.
 
 | Phase | Meaning |
 |-------|---------|
-| Pending | Scheduled but containers not yet started (image pull, init containers) |
-| Running | At least one container is running |
-| Succeeded | All containers exited with code 0 (Jobs) |
-| Failed | At least one container exited non-zero |
+| Pending | Accepted by the cluster but containers not yet set up and ready (waiting to be scheduled, pulling images, init containers) |
+| Running | Bound to a node, all containers created; at least one is running or starting/restarting |
+| Succeeded | All containers terminated successfully and will not be restarted (Jobs) |
+| Failed | All containers terminated and at least one terminated in failure (non-zero exit or killed by the system) |
 | Unknown | Node communication lost |
 
 ### Container States

@@ -101,9 +101,9 @@ def downgrade():
 
 ```bash
 $ alembic upgrade head
-INFO  [alembic.context] Context class PostgresqlContext.
-INFO  [alembic.context] Will assume transactional DDL.
-INFO  [alembic.context] Running upgrade None -> 1975ea83b712
+INFO  [alembic.runtime.migration] Context impl PostgresqlImpl.
+INFO  [alembic.runtime.migration] Will assume transactional DDL.
+INFO  [alembic.runtime.migration] Running upgrade None -> 1975ea83b712
 ```
 
 ## Revision Identifier
@@ -139,8 +139,8 @@ To know the current executed migration, use below one
 
 ```bash
 alembic current
-INFO  [alembic.context] Context class PostgresqlContext.
-INFO  [alembic.context] Will assume transactional DDL.
+INFO  [alembic.runtime.migration] Context impl PostgresqlImpl.
+INFO  [alembic.runtime.migration] Will assume transactional DDL.
 Current revision for postgresql://scott:XXXXX@localhost/test: 1975ea83b712 -> ae1027a6acf (head), Add 
 ```
 
@@ -187,8 +187,8 @@ Path: /path/to/yourproject/alembic/versions/1975ea83b712_add_account_table.py
  You can downgrade migration, using below command
  ```bash
  alembic downgrade base
-INFO  [alembic.context] Context class PostgresqlContext.
-INFO  [alembic.context] Will assume transactional DDL.
-INFO  [alembic.context] Running downgrade ae1027a6acf -> 1975ea83b712
-INFO  [alembic.context] Running downgrade 1975ea83b712 -> None
+INFO  [alembic.runtime.migration] Context impl PostgresqlImpl.
+INFO  [alembic.runtime.migration] Will assume transactional DDL.
+INFO  [alembic.runtime.migration] Running downgrade ae1027a6acf -> 1975ea83b712
+INFO  [alembic.runtime.migration] Running downgrade 1975ea83b712 -> None
 ```

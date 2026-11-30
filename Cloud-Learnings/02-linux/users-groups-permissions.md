@@ -179,7 +179,7 @@ sudo chown -R ubuntu:ubuntu /home/ubuntu/.ssh
 
 ## umask — Default Permissions
 
-`umask` defines which permissions are subtracted from the default when creating new files and directories.
+`umask` defines which permission bits are cleared from the default when creating new files and directories.
 
 ```bash
 umask              # view current umask (commonly 022 or 027)
@@ -189,7 +189,8 @@ umask 022          # set umask for current session
 **Calculation:**
 - New files default: `666` (rw-rw-rw-)
 - New directories default: `777` (rwxrwxrwx)
-- Subtract umask: `666 - 022 = 644`, `777 - 022 = 755`
+- Clear the umask bits (`mode & ~umask`): `666 & ~022 = 644`, `777 & ~022 = 755`
+- It is a bit mask, not subtraction: with `umask 033`, files get `666 & ~033 = 644` (not `633`) and directories `777 & ~033 = 744`
 
 | umask | New files | New directories | Suitable for |
 |-------|----------|-----------------|-------------|

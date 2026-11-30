@@ -93,7 +93,7 @@ DATE=`date`                      # works but avoid — harder to nest
 DATE=$(date)                     # preferred
 
 # When to always quote:
-rm -rf "$TMPDIR"                 # if TMPDIR is empty, unquoted → rm -rf !
+rm -rf "$TMPDIR"                 # unquoted, a value with spaces/globs word-splits into several paths (empty = no-op, but still validate it)
 cp "$SOURCE_FILE" "$DEST_DIR/"   # files with spaces in names
 ```
 
@@ -166,7 +166,7 @@ for i in {1..5}; do
     echo "Attempt $i"
 done
 
-for i in $(seq 1 10 2); do   # seq: 1 3 5 7 9 (start step stop)
+for i in $(seq 1 2 10); do   # seq: 1 3 5 7 9 (first step last)
     echo "$i"
 done
 
@@ -179,7 +179,7 @@ while [[ "$RETRIES" -lt "$MAX" ]]; do
         break
     fi
     ((RETRIES++))
-    sleep $((RETRIES * 2))    # exponential backoff: 2 4 6 8 10s
+    sleep $((2 ** RETRIES))   # exponential backoff: 2 4 8 16 32s
     echo "Retry $RETRIES/$MAX"
 done
 
