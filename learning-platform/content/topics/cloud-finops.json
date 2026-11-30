@@ -1,0 +1,1109 @@
+{
+ "id": "cloud-finops",
+ "summary": "How to see, allocate, shrink and commit cloud spend: tagging, budgets, rightsizing, savings plans, storage lifecycle and unit economics, with the arithmetic worked out.",
+ "minutes": 45,
+ "tags": [
+  "finops",
+  "cost optimization",
+  "savings plans",
+  "rightsizing",
+  "tagging",
+  "unit economics"
+ ],
+ "sources": [
+  {
+   "path": "Cloud-Learnings/17-finops/README.md",
+   "note": "Lifecycle (Inform, Optimize, Operate) and the five principles"
+  },
+  {
+   "path": "Cloud-Learnings/17-finops/cost-visibility.md",
+   "note": "Tagging, Cost Explorer, anomaly detection, budgets"
+  },
+  {
+   "path": "Cloud-Learnings/17-finops/rightsizing.md",
+   "note": "Compute Optimizer, idle detection, VPA, rightsizing workflow"
+  },
+  {
+   "path": "Cloud-Learnings/17-finops/reserved-savings.md",
+   "note": "Savings Plans, RIs, CUDs, Spot, decision framework"
+  },
+  {
+   "path": "Cloud-Learnings/17-finops/storage-optimization.md",
+   "note": "S3 lifecycle, EBS, snapshots, log retention"
+  },
+  {
+   "path": "Cloud-Learnings/17-finops/kubernetes-costs.md",
+   "note": "Kubecost, requests tuning, consolidation"
+  },
+  {
+   "path": "Cloud-Learnings/17-finops/finops-culture.md",
+   "note": "Unit economics, showback vs chargeback, maturity model"
+  }
+ ],
+ "recap": {
+  "summary": "FinOps makes cloud cost visible, owned and optimised in a loop. First tag and measure, then remove waste (rightsizing, storage lifecycle), then commit only to the stable baseline, and judge success by cost per unit of business value, not the total bill.",
+  "keyPoints": [
+   "Inform, Optimize, Operate is a loop: you cannot optimise what you cannot allocate to a team.",
+   "Cost allocation tags only appear in billing after you activate them, and only for usage after activation.",
+   "Rightsize before you commit: a discount on an oversized instance still wastes money.",
+   "A commitment pays off only if utilisation stays above (1 - discount); below that you lose money versus on-demand.",
+   "Commit to the floor of your steady usage, not the average or the peak.",
+   "Storage and log costs grow silently; lifecycle rules and retention fix them once.",
+   "Unit cost (cost per order, per user) shows efficiency; a rising total with a falling unit cost can be healthy.",
+   "Showback builds awareness; chargeback needs clear ownership first."
+  ],
+  "definitions": [
+   {
+    "term": "FinOps",
+    "meaning": "The practice of bringing financial accountability to cloud spend by aligning engineering, finance and business."
+   },
+   {
+    "term": "Rightsizing",
+    "meaning": "Matching a resource's size to the capacity its workload actually uses."
+   },
+   {
+    "term": "Savings Plan / Reserved Instance",
+    "meaning": "A discount in exchange for committing to a usage level (Savings Plan) or a specific resource (RI) for 1 or 3 years."
+   },
+   {
+    "term": "Showback",
+    "meaning": "Reporting cost per team without moving money between budgets."
+   },
+   {
+    "term": "Chargeback",
+    "meaning": "Deducting cloud cost from the owning team's budget."
+   },
+   {
+    "term": "Unit economics",
+    "meaning": "Cost expressed per unit of business value, such as cost per order."
+   }
+  ]
+ },
+ "sections": [
+  {
+   "id": "intro",
+   "kind": "intro",
+   "title": "What is FinOps?",
+   "level": "beginner",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "In a data centre you buy servers once. In the cloud you rent by the second, so **any engineer can change the bill with one command**. **FinOps** (Financial Operations) is the habit of making that spend visible, owned and deliberate.\n\nThe repo describes a three-phase loop: **Inform** (tag resources, build dashboards, show teams their cost), **Optimize** (rightsize, commit, use Spot) and **Operate** (budgets, anomaly detection, unit economics)."
+    },
+    {
+     "t": "diagram",
+     "title": "The FinOps loop",
+     "direction": "LR",
+     "nodes": [
+      {
+       "id": "inform",
+       "label": "Inform",
+       "detail": "Tag, allocate and show cost per team and service. Without this nothing else is targeted.",
+       "group": "inform"
+      },
+      {
+       "id": "optimize",
+       "label": "Optimize",
+       "detail": "Remove waste (rightsizing, idle resources, storage lifecycle) and then commit to the stable baseline.",
+       "group": "optimize"
+      },
+      {
+       "id": "operate",
+       "label": "Operate",
+       "detail": "Budgets, alerts, anomaly detection and unit-cost targets keep the gains.",
+       "group": "operate"
+      },
+      {
+       "id": "tags",
+       "label": "Tagging",
+       "detail": "team, service, environment and cost-center tags make allocation possible.",
+       "group": "inform"
+      },
+      {
+       "id": "rs",
+       "label": "Rightsizing",
+       "detail": "Shrink over-provisioned compute, databases and pods based on measured use.",
+       "group": "optimize"
+      },
+      {
+       "id": "commit",
+       "label": "Commitments",
+       "detail": "Savings Plans, RIs and committed use discounts for the steady floor.",
+       "group": "optimize"
+      },
+      {
+       "id": "unit",
+       "label": "Unit cost",
+       "detail": "Cost per order or per user: the metric that shows efficiency as you grow.",
+       "group": "operate"
+      }
+     ],
+     "edges": [
+      [
+       "inform",
+       "optimize",
+       "reveals waste"
+      ],
+      [
+       "optimize",
+       "operate",
+       "locks in"
+      ],
+      [
+       "operate",
+       "inform",
+       "feeds back"
+      ],
+      [
+       "tags",
+       "inform"
+      ],
+      [
+       "rs",
+       "optimize"
+      ],
+      [
+       "commit",
+       "optimize"
+      ],
+      [
+       "unit",
+       "operate"
+      ]
+     ],
+     "caption": "Repo lifecycle: Inform, Optimize, Operate."
+    },
+    {
+     "t": "md",
+     "text": "The repo lists five principles: teams need visibility; everyone is responsible; centralise the practice but decentralise decisions; trade-offs are business decisions (sometimes spending more is right); and unit economics matter more than total spend."
+    }
+   ]
+  },
+  {
+   "id": "why",
+   "kind": "why",
+   "title": "Why cost needs an owner",
+   "level": "beginner",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Cloud cost is **variable, decentralised and delayed**: many people create resources, nobody sees the invoice until month end, and idle resources bill exactly like busy ones.\n\nThe repo claims over-provisioning typically wastes 30-50% of spend in organisations with no FinOps practice. Treat that as the repo's rule of thumb, not a guarantee. Even a smaller figure is large: at a $100,000 monthly bill, 30% waste is **$30,000 a month, $360,000 a year**."
+    },
+    {
+     "t": "callout",
+     "tone": "note",
+     "title": "Prices change",
+     "text": "Every dollar figure in this lesson is either an illustrative number or a price quoted by the repo notes. Cloud prices, discount levels and programs change: check the provider's current pricing pages before deciding anything."
+    }
+   ]
+  },
+  {
+   "id": "visibility",
+   "kind": "concepts",
+   "title": "Step 1: See the cost (tags and budgets)",
+   "level": "beginner",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "A **tag** is a key-value label on a resource, for example `team=backend`. Cost tools group the bill by tag, so tags are how a $48,000 bill becomes 'backend $20,000, data $18,000, untagged $10,000'. The repo's required set is `team`, `service`, `environment` and `cost-center`."
+    },
+    {
+     "t": "code",
+     "lang": "yaml",
+     "caption": "The repo's required and optional tag taxonomy",
+     "file": "Cloud-Learnings/17-finops/cost-visibility.md",
+     "code": "# Recommended tags for all cloud resources\nrequired_tags:\n  team: \"backend | frontend | data | platform | security\"\n  service: \"order-api | payment-api | inventory | user-service\"\n  environment: \"production | staging | development\"\n  cost-center: \"CC-1042 | CC-2001 | CC-3005\"\n\noptional_tags:\n  project: \"project-name (for cross-team initiatives)\"\n  managed-by: \"terraform | helm | manual\"\n  created-by: \"github-actions | deployment-pipeline\"\n  expires: \"YYYY-MM-DD (for ephemeral resources)\""
+    },
+    {
+     "t": "callout",
+     "tone": "warn",
+     "title": "Activate the tag, or billing will not group by it",
+     "text": "On AWS a tag must be activated as a **cost allocation tag** (the repo shows `aws ce update-cost-allocation-tags-status`) before it appears in cost reports. Do this early: usage from before activation is not retroactively grouped by that tag (verify in current AWS docs for your account)."
+    },
+    {
+     "t": "md",
+     "text": "Visibility has three tools in the repo: **Cost Explorer** queries (daily cost by service, monthly cost by `team` tag, a forecast), **budgets** (alerts at 80% actual and 100% forecasted in the repo example) and **anomaly detection** (the repo creates a monitor and a daily subscription with a $50 threshold)."
+    },
+    {
+     "t": "reveal",
+     "prompt": "Half of last month's $48,000 bill shows as 'no tag'. Name two causes and the control that prevents each.",
+     "hint": "Think about who creates resources and when tags are applied.",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "1. **Resources created by hand or by scripts that never set tags.** Prevent with tags applied in IaC modules by default and a compliance rule (the repo uses an AWS Config `REQUIRED_TAGS` rule).\n2. **Tags that exist but were never activated for cost allocation**, or inconsistent keys such as `Team` versus `team`. Prevent by activating the keys and fixing a single spelling in the taxonomy.\n\nUntagged spend is the first thing to hunt, because you cannot assign it to an owner."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "rightsizing",
+   "kind": "how",
+   "title": "Step 2: Rightsize before anything else",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "**Rightsizing** means picking a size that fits measured demand. The repo's workflow is deliberately cautious: measure for at least two weeks, test the smaller size in staging, apply with a rollback window, and write it down."
+    },
+    {
+     "t": "stepper",
+     "title": "The repo's rightsizing workflow",
+     "diagram": {
+      "direction": "LR",
+      "nodes": [
+       {
+        "id": "base",
+        "label": "Baseline",
+        "detail": "Collect CPU, memory, network and disk I/O for at least 2 weeks.",
+        "group": "measure"
+       },
+       {
+        "id": "analyze",
+        "label": "Analyze",
+        "detail": "Repo rule of thumb: P95 CPU under 20% or P95 memory under 40% marks a candidate.",
+        "group": "measure"
+       },
+       {
+        "id": "test",
+        "label": "Test",
+        "detail": "Downsize in staging and run a load test at P95 traffic against the SLO.",
+        "group": "change"
+       },
+       {
+        "id": "apply",
+        "label": "Apply",
+        "detail": "Blue/green rollout, watch for 24 hours, keep a 7-day rollback window.",
+        "group": "change"
+       },
+       {
+        "id": "doc",
+        "label": "Document",
+        "detail": "Update the Terraform definitions so the change is not reverted later.",
+        "group": "keep"
+       }
+      ],
+      "edges": [
+       [
+        "base",
+        "analyze"
+       ],
+       [
+        "analyze",
+        "test"
+       ],
+       [
+        "test",
+        "apply"
+       ],
+       [
+        "apply",
+        "doc"
+       ]
+      ]
+     },
+     "steps": [
+      {
+       "title": "Baseline",
+       "text": "Two weeks minimum so weekly cycles (weekday peaks, weekend lows) are included.",
+       "highlight": [
+        "base"
+       ]
+      },
+      {
+       "title": "Analyze",
+       "text": "Look at P95, not the average: an average of 10% CPU can hide a daily spike to 90%. Ask whether the service has known traffic spikes.",
+       "highlight": [
+        "analyze"
+       ]
+      },
+      {
+       "title": "Test",
+       "text": "Prove the smaller size meets the SLO in staging under realistic load before touching production.",
+       "highlight": [
+        "test"
+       ]
+      },
+      {
+       "title": "Apply",
+       "text": "Roll out with blue/green and watch for 24 hours, keeping the old size available for 7 days.",
+       "highlight": [
+        "apply"
+       ]
+      },
+      {
+       "title": "Document",
+       "text": "Record the new size in Terraform and record the saving so the effort is visible.",
+       "highlight": [
+        "doc"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "md",
+     "text": "Tools help you find candidates: **AWS Compute Optimizer** (EC2, RDS, Lambda recommendations), **idle detection** scripts (the repo flags instances under 5% average CPU over 14 days) and, in Kubernetes, the **Vertical Pod Autoscaler in recommendation-only mode** (`updateMode: \"Off\"`). Kubernetes schedules by *requests*, not usage, so oversized requests waste node capacity even when pods are idle."
+    },
+    {
+     "t": "callout",
+     "tone": "tip",
+     "text": "Low CPU does not always mean oversized. A memory-bound cache or a service with a rare but critical spike can look idle on CPU. The repo's own rule checks CPU and memory and asks about traffic spikes."
+    }
+   ]
+  },
+  {
+   "id": "commitments",
+   "kind": "concepts",
+   "title": "Step 3: Commit to the steady floor",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "After waste is removed, trade flexibility for price. You promise to use a certain amount for 1 or 3 years and the provider discounts it. The repo's comparison table (percentages are the repo's approximate figures; **check current provider pages**) shows the trade-off: more lock-in, bigger discount."
+    },
+    {
+     "t": "compare",
+     "title": "Commitment options (approximate discounts quoted in the repo)",
+     "columns": [
+      "Savings Plan (Compute)",
+      "Savings Plan (EC2 Instance)",
+      "Reserved Instance (Standard)",
+      "Spot"
+     ],
+     "rows": [
+      {
+       "label": "Discount",
+       "cells": [
+        "about 66%",
+        "about 72%",
+        "about 72%",
+        "up to about 90%"
+       ]
+      },
+      {
+       "label": "Flexibility",
+       "cells": [
+        "Any EC2, Lambda and Fargate, any region",
+        "Locked to instance family and region",
+        "Locked to instance type and AZ",
+        "None: can be interrupted"
+       ]
+      },
+      {
+       "label": "Risk",
+       "cells": [
+        "Paying for unused commitment",
+        "Same, plus family lock-in",
+        "Same, plus size lock-in",
+        "Workload must tolerate interruption"
+       ]
+      },
+      {
+       "label": "Best for",
+       "cells": [
+        "Most steady workloads that change shape",
+        "Stable workload on one family",
+        "Very stable, specific instances",
+        "Batch, CI workers, ML training"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "md",
+     "text": "The repo's decision framework: **rightsize first**, find the stable baseline (14 days minimum, 60 recommended), commit only to the **floor (about the p10 of usage)**, pick the type, then choose payment (No Upfront is lowest risk) and term (start with 1 year when unsure)."
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "caption": "Break-even utilisation of a commitment. Discounts here are illustrative, not provider prices.",
+     "code": "def cost_per_used_hour(discount, utilisation):\n    \"\"\"Relative cost of one *used* hour, where on-demand = 1.0.\n    You pay (1 - discount) for every committed hour, used or not.\"\"\"\n    return (1 - discount) / utilisation\n\nfor util in (1.0, 0.8, 0.7, 0.6):\n    c = cost_per_used_hour(0.30, util)\n    verdict = 'saves' if c < 1 else 'break-even' if abs(c - 1) < 1e-9 else 'LOSES'\n    print(f'discount 30%, utilisation {util:.0%}: {c:.3f}x on-demand ({verdict})')\n\n# Break-even utilisation is exactly (1 - discount): 70% for a 30% discount."
+    },
+    {
+     "t": "reveal",
+     "prompt": "Your usage swings between 40 and 100 instances over a month. Where do you commit, and what happens to a commitment of 100?",
+     "hint": "Use the floor rule and the break-even formula.",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "Commit near the **floor, about 40 instances' worth**, because those hours are used every hour. Cover the swing with on-demand or Spot. A commitment of 100 is used only when load peaks; with a 30% discount you need 70% utilisation to break even, and average use of, say, 60 of 100 is 60%, so you would pay more per used hour than on-demand (about 1.167x, from 0.7 / 0.6)."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "storage",
+   "kind": "example",
+   "title": "Step 4: Tame storage and logs",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Storage waste is silent: logs retained forever, snapshots of deleted volumes, unattached disks, old container images. The repo gives these fixes: **S3 lifecycle rules** that move data to cheaper classes and expire it, **Intelligent-Tiering** for unknown access patterns, gp2 to gp3 for EBS, **retention policies** on log groups, and **ECR lifecycle policies**."
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "caption": "Monthly cost of 10,000 GB at the example prices quoted in the repo notes (check current pricing)",
+     "code": "prices = {  # USD per GB-month, from storage-optimization.md\n    'S3 Standard': 0.023,\n    'S3 Standard-IA': 0.0125,\n    'S3 Glacier Instant': 0.004,\n}\ngb = 10_000\nfor name, p in prices.items():\n    print(f'{name:20s} ${gb * p:8.2f}/month')\n\n# CloudWatch Logs ingest at the repo's quoted $0.50 per GB\ningest_gb_per_day = 200\nprint('Log ingest per 30 days:', ingest_gb_per_day * 30 * 0.50)"
+    },
+    {
+     "t": "md",
+     "text": "That is $230 versus $125 versus $40 a month for the same 10,000 GB, and 200 GB of logs a day costs 6,000 GB x $0.50 = **$3,000 a month** just to ingest, before storage. Retrieval fees and minimum storage durations apply to the colder classes, so tier by *access pattern*, not just by age."
+    },
+    {
+     "t": "callout",
+     "tone": "warn",
+     "title": "Repo note error: a comment after a line-continuation backslash breaks the command",
+     "text": "In `storage-optimization.md`, the `aws logs create-export-task` example has `--from $(($(date +%s) - 7776000))000 \\   # 90 days ago`. In bash a backslash followed by spaces does not continue the line, so the command is cut there and the following `--to ...` lines run as separate commands. I reproduced this behaviour with a small bash test. The same pattern appears in the Spot example in `reserved-savings.md` (`--instance-types ... \\   # Multiple families`). Move the comment to its own line above the command."
+    }
+   ]
+  },
+  {
+   "id": "culture",
+   "kind": "advanced",
+   "title": "Step 5: Operate with unit economics and showback",
+   "level": "advanced",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Total spend is a vanity metric: it rises when the business grows. **Unit economics** divides cost by a business output. If infrastructure cost is $12,000 for 150,000 orders, that is $0.08 per order. If next month costs $15,000 for 300,000 orders, spend rose 25% but unit cost fell to $0.05, a 37.5% improvement."
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "caption": "Unit cost and the change in it, using the numbers above",
+     "code": "def unit_cost(total_cost, units):\n    return total_cost / units if units else 0.0\n\nbefore = unit_cost(12_000, 150_000)\nafter = unit_cost(15_000, 300_000)\nprint(f'before ${before:.2f}/order, after ${after:.2f}/order')\nprint(f'total spend change: {15_000 / 12_000 - 1:+.1%}')\nprint(f'unit cost change:  {after / before - 1:+.1%}')"
+    },
+    {
+     "t": "compare",
+     "title": "Showback versus chargeback",
+     "columns": [
+      "Showback",
+      "Chargeback",
+      "Hybrid"
+     ],
+     "rows": [
+      {
+       "label": "How it works",
+       "cells": [
+        "Report cost per team, no internal billing",
+        "Deduct cloud cost from the team's budget",
+        "Showback plus manual chargeback for big overruns"
+       ]
+      },
+      {
+       "label": "When",
+       "cells": [
+        "Starting out",
+        "Mature orgs with clear ownership",
+        "Most common in practice (repo)"
+       ]
+      },
+      {
+       "label": "Prerequisite",
+       "cells": [
+        "Reasonable tagging",
+        "Near-complete, trusted allocation",
+        "Trusted allocation for large items"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "expand",
+     "title": "Kubernetes cost levers in the repo",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "- **Kubecost** allocates cluster cost by namespace, team label and deployment.\n- **Request tuning** with VPA recommendations, plus `ResourceQuota` to cap what a team can request.\n- **Consolidation**: Karpenter can drain and remove underutilised nodes. The repo uses `consolidationPolicy: WhenUnderutilized`; Karpenter has changed its disruption settings across versions, so check the current Karpenter docs before copying it.\n- **Spot nodes** for fault-tolerant pods, with taints and tolerations so regular pods do not land there."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "mistakes",
+   "kind": "mistakes",
+   "title": "Common mistakes",
+   "level": "intermediate",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "The recurring failures are committing before cleaning up, committing to the peak instead of the floor, tagging too late, and judging success by the total bill. The interactive list covers each."
+    }
+   ]
+  },
+  {
+   "id": "best-practices",
+   "kind": "best-practices",
+   "title": "Best practices",
+   "level": "intermediate",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "- Enforce tags at creation (IaC defaults plus a compliance rule) rather than chasing them later.\n- Order the work: visibility, then rightsizing and cleanup, then commitments, then Spot.\n- Review commitment **utilisation** and **coverage** every month; low utilisation is wasted money.\n- Alert on budgets *and* anomalies; a forecast alert fires before the month ends.\n- Make unit cost a team metric next to latency and error rate.\n- Prefer reversible changes: staging test, rollback window, Terraform updated."
+    }
+   ]
+  },
+  {
+   "id": "related",
+   "kind": "related",
+   "title": "Related topics",
+   "level": "beginner",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Multi-cloud choices change cost shape (egress charges, duplicated tooling); see *Multi-Cloud Architecture*. Cost-aware design starts from the provider basics in *Cloud Foundations*."
+    }
+   ]
+  }
+ ],
+ "mistakes": [
+  {
+   "id": "m1",
+   "title": "Buying commitments before rightsizing",
+   "wrong": "Savings Plans first, because discounts are the biggest lever.",
+   "why": "A 30% discount on an instance twice as big as needed still pays for capacity nobody uses, and the commitment locks the waste in for 1 to 3 years.",
+   "fix": "Rightsize and delete idle resources first, then commit to the measured floor."
+  },
+  {
+   "id": "m2",
+   "title": "Committing to the average or the peak",
+   "wrong": "Our usage averages 60 instances, so commit to 60.",
+   "why": "Hours below your commitment are paid for anyway. Utilisation below (1 - discount) makes the commitment more expensive than on-demand.",
+   "fix": "Commit to the floor (the repo says about p10), and cover the rest with on-demand or Spot."
+  },
+  {
+   "id": "m3",
+   "title": "Treating tags as optional or retroactive",
+   "wrong": "We will tag everything before the first cost review.",
+   "why": "Cost allocation tags need activating and are not applied to past usage, so months of spend stay unattributed.",
+   "fix": "Define the taxonomy, enforce it in IaC and a compliance rule, and activate the keys on day one."
+  },
+  {
+   "id": "m4",
+   "title": "Judging success by the total bill",
+   "wrong": "The bill went up 25%, so FinOps failed.",
+   "why": "If orders doubled, cost per order fell. The total mixes growth with efficiency.",
+   "fix": "Track a unit cost (per order, user, event) alongside the total."
+  },
+  {
+   "id": "m5",
+   "title": "Rightsizing on averages and skipping tests",
+   "wrong": "Average CPU is 8%, so halve the instance in production.",
+   "why": "Averages hide spikes and memory limits; a downsized service can breach its SLO at peak.",
+   "fix": "Use P95 over at least two weeks, test at P95 traffic in staging, and keep a rollback window."
+  }
+ ],
+ "quiz": [
+  {
+   "id": "q1",
+   "type": "tf",
+   "kind": "concept",
+   "difficulty": 1,
+   "prompt": "In the repo's lifecycle, tagging and dashboards belong to the Inform phase.",
+   "answer": true,
+   "explain": "Inform is about visibility: tagging, dashboards and showback. Optimize covers rightsizing and commitments; Operate covers budgets, anomaly detection and unit economics.",
+   "hint": "Which phase has to come before you can target waste?"
+  },
+  {
+   "id": "q2",
+   "type": "mcq",
+   "kind": "concept",
+   "difficulty": 1,
+   "prompt": "Why does the repo recommend rightsizing before buying Savings Plans?",
+   "options": [
+    "Savings Plans cannot be bought on small instances",
+    "Rightsizing is required by the provider before any commitment",
+    "Savings Plans only apply to resources under 20% CPU",
+    "A discount on an oversized resource still wastes money, and the commitment locks that size in"
+   ],
+   "answer": 3,
+   "explain": "Commitments multiply whatever you already run. Oversized capacity stays oversized for the term.",
+   "wrong": {
+    "0": "Plans apply to many sizes; there is no such rule.",
+    "1": "No provider requires rightsizing first; it is just sound ordering.",
+    "2": "Plans have no CPU condition."
+   },
+   "hint": "What do you lock in when you commit?"
+  },
+  {
+   "id": "q3",
+   "type": "mcq",
+   "kind": "scenario",
+   "difficulty": 2,
+   "prompt": "A team has a 30% discount commitment but uses only 60% of what it committed. How does the cost of each used hour compare with on-demand?",
+   "options": [
+    "30% cheaper",
+    "Equal to on-demand",
+    "About 16.7% more expensive (0.7 / 0.6 = 1.167x)",
+    "40% more expensive"
+   ],
+   "answer": 2,
+   "explain": "They pay 0.7 of on-demand for every committed hour but only use 0.6 of them, so each used hour costs 0.7 / 0.6, about 1.167 times on-demand.",
+   "wrong": {
+    "0": "That would be true only at 100% utilisation.",
+    "1": "Break-even would need 70% utilisation, not 60%.",
+    "3": "That confuses the 40% unused share with a price increase; the correct ratio is 0.7 / 0.6."
+   },
+   "hint": "Divide what you pay per committed hour by the share of it you use."
+  },
+  {
+   "id": "q4",
+   "type": "multi",
+   "kind": "concept",
+   "difficulty": 2,
+   "prompt": "Which are good candidates for Spot instances? Select all that apply.",
+   "options": [
+    "Batch data processing that can be retried",
+    "A single-instance primary database",
+    "CI build workers",
+    "A stateless web tier that is the only capacity for a payment API"
+   ],
+   "answer": [
+    0,
+    2
+   ],
+   "explain": "Spot capacity can be interrupted, so use it for retryable, fault-tolerant work such as batch jobs and CI workers.",
+   "wrong": {
+    "1": "Interruption would take the database down.",
+    "3": "A sole capacity source for a critical API cannot tolerate interruption."
+   },
+   "hint": "What happens when the instance disappears with short notice?"
+  },
+  {
+   "id": "q5",
+   "type": "short",
+   "kind": "concept",
+   "difficulty": 2,
+   "prompt": "Name the metric the repo says matters more than total cloud spend.",
+   "accept": [
+    "unit economics",
+    "unit cost",
+    "cost per order",
+    "cost per unit",
+    "cost-per-order"
+   ],
+   "modelAnswer": "Unit economics: cost per business unit such as cost per order or per active user.",
+   "explain": "Unit cost separates growth from efficiency.",
+   "hint": "Total spend rises with growth. What divides it by output?"
+  },
+  {
+   "id": "q6",
+   "type": "mcq",
+   "kind": "debug",
+   "difficulty": 3,
+   "prompt": "This command (adapted from the repo) was meant to create a Spot node group. It fails with a missing-argument error and then a 'command not found'. Why?",
+   "code": {
+    "lang": "bash",
+    "code": "aws eks create-nodegroup \\\n    --cluster-name my-cluster \\\n    --nodegroup-name spot-workers \\\n    --capacity-type SPOT \\\n    --instance-types t3.large m5.large \\   # multiple families\n    --scaling-config minSize=0,maxSize=20,desiredSize=5"
+   },
+   "options": [
+    "SPOT is not a valid capacity type",
+    "minSize cannot be 0",
+    "A comment after the continuation backslash ends the command early, so the next line runs on its own",
+    "Instance types must be one per line"
+   ],
+   "answer": 2,
+   "explain": "A backslash must be the last character on the line. With trailing spaces and a comment it only escapes the space, the command ends at the newline, and the --scaling-config line runs as a separate command. Put the comment on its own line.",
+   "wrong": {
+    "0": "SPOT is a valid capacity type for managed node groups.",
+    "1": "A minimum of 0 is allowed for node groups that scale down to zero.",
+    "3": "The CLI takes several values after --instance-types."
+   },
+   "hint": "Look at the characters after the last backslash."
+  },
+  {
+   "id": "q7",
+   "type": "tf",
+   "kind": "concept",
+   "difficulty": 1,
+   "prompt": "On AWS, a resource tag automatically appears in Cost Explorer reports as soon as you add it to the resource.",
+   "answer": false,
+   "explain": "Tags must be activated as cost allocation tags first, and they apply to usage from activation onward.",
+   "hint": "The repo has a command called update-cost-allocation-tags-status."
+  },
+  {
+   "id": "q8",
+   "type": "mcq",
+   "kind": "scenario",
+   "difficulty": 3,
+   "prompt": "Orders doubled from 150,000 to 300,000 while infrastructure cost rose from $12,000 to $15,000. What happened to cost per order?",
+   "options": [
+    "Rose 25%",
+    "Fell from $0.08 to $0.05, a 37.5% reduction",
+    "Stayed at $0.08",
+    "Fell by 50%"
+   ],
+   "answer": 1,
+   "explain": "12,000 / 150,000 = 0.08 and 15,000 / 300,000 = 0.05; 0.05 / 0.08 - 1 = -37.5%.",
+   "wrong": {
+    "0": "25% is the rise in total spend, not unit cost.",
+    "2": "That ignores that orders doubled.",
+    "3": "A 50% fall would need total cost to stay flat as orders doubled."
+   },
+   "hint": "Compute both unit costs, then the ratio."
+  },
+  {
+   "id": "q9",
+   "type": "mcq",
+   "kind": "concept",
+   "difficulty": 2,
+   "prompt": "A team is just starting FinOps and tagging is patchy. Which allocation model fits best?",
+   "options": [
+    "Chargeback with automatic budget deductions",
+    "No reporting until tags are perfect",
+    "Per-engineer billing",
+    "Showback"
+   ],
+   "answer": 3,
+   "explain": "Showback builds awareness without the friction of moving money, and it exposes tagging gaps.",
+   "wrong": {
+    "0": "Chargeback on unreliable allocation is unfair and causes disputes.",
+    "1": "Reports are how you find the tag gaps.",
+    "2": "Not a model in the repo and impractical."
+   },
+   "hint": "Which model needs the least trust in the data?"
+  }
+ ],
+ "exercises": [
+  {
+   "id": "e1",
+   "title": "Find the break-even utilisation",
+   "difficulty": 1,
+   "kind": "code",
+   "objective": "Compute whether a commitment beats on-demand.",
+   "concepts": [
+    "commitments",
+    "utilisation"
+   ],
+   "statement": "A commitment gives a 40% discount. Write `breakeven(discount)` returning the minimum utilisation at which the commitment is no worse than on-demand, and print it for 40%. Then say what the cost per used hour is at 50% utilisation.",
+   "starter": {
+    "lang": "python",
+    "code": "def breakeven(discount):\n    pass\n\nprint(breakeven(0.40))"
+   },
+   "hints": [
+    "You pay (1 - discount) for every committed hour.",
+    "Break-even is where cost per used hour equals 1.0.",
+    "cost per used hour = (1 - discount) / utilisation"
+   ],
+   "expected": "Break-even is 0.6 (60%). At 50% utilisation each used hour costs 0.6 / 0.5 = 1.2x on-demand.",
+   "checklist": [
+    "Function returns 1 - discount",
+    "I stated 60% for a 40% discount",
+    "I computed 1.2x at 50% utilisation"
+   ],
+   "solution": [
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "def breakeven(discount):\n    return 1 - discount\n\nprint(round(breakeven(0.40), 2))   # 0.6\nprint(round((1 - 0.40) / 0.50, 2))  # 1.2"
+    }
+   ],
+   "explanation": "Cost per used hour is (1 - d) / u. Setting it equal to 1 gives u = 1 - d. Below that utilisation the commitment loses to on-demand.",
+   "extra": "Plot cost per used hour for utilisation 10% to 100% and mark where it crosses 1.0."
+  },
+  {
+   "id": "e2",
+   "title": "Allocate a bill with untagged spend",
+   "difficulty": 2,
+   "kind": "implementation",
+   "objective": "Group costs by tag and surface untagged spend.",
+   "concepts": [
+    "tagging",
+    "cost allocation"
+   ],
+   "statement": "You have line items as `(team_tag_or_None, cost)`. Write `by_team(items)` returning a dict of totals, with missing tags grouped as `'untagged'`, and `untagged_share(items)` returning the untagged fraction of total cost.",
+   "starter": {
+    "lang": "python",
+    "code": "items = [('backend', 20000.0), ('data', 18000.0), (None, 10000.0)]\n\ndef by_team(items):\n    pass\n\ndef untagged_share(items):\n    pass\n\nprint(by_team(items), untagged_share(items))"
+   },
+   "hints": [
+    "A dict with a default of 0.0 helps.",
+    "Replace None with 'untagged' when grouping.",
+    "Share = untagged total / grand total."
+   ],
+   "expected": "`{'backend': 20000.0, 'data': 18000.0, 'untagged': 10000.0}` and about 0.2083.",
+   "checklist": [
+    "Missing tags land in 'untagged'",
+    "Totals add up to 48000",
+    "Share is 10000 / 48000"
+   ],
+   "solution": [
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "from collections import defaultdict\n\nitems = [('backend', 20000.0), ('data', 18000.0), (None, 10000.0)]\n\ndef by_team(items):\n    totals = defaultdict(float)\n    for team, cost in items:\n        totals[team or 'untagged'] += cost\n    return dict(totals)\n\ndef untagged_share(items):\n    total = sum(c for _, c in items)\n    return sum(c for t, c in items if not t) / total if total else 0.0\n\nprint(by_team(items), round(untagged_share(items), 4))"
+    }
+   ],
+   "explanation": "Grouping by tag is what Cost Explorer does with a TAG group-by; the 'untagged' bucket is the number to drive to zero.",
+   "extra": "Treat empty strings and inconsistent case (`Team` versus `team`) as untagged or normalise them."
+  },
+  {
+   "id": "e3",
+   "title": "Plan a cost cut without breaking the SLO",
+   "difficulty": 3,
+   "kind": "scenario",
+   "objective": "Sequence FinOps actions and justify each.",
+   "concepts": [
+    "rightsizing",
+    "commitments",
+    "storage lifecycle"
+   ],
+   "statement": "Your monthly bill is $60,000. A review shows: 15 oversized production instances, a log group with no retention ingesting 200 GB a day, 10,000 GB of logs in S3 Standard, and steady compute that never drops below 40 instances. Propose the order of actions, what you measure before each, and which one you do last. Which tool or rule from this lesson supports each step?",
+   "hints": [
+    "Remove waste before committing.",
+    "Use P95 over two weeks for compute decisions.",
+    "Commitment size comes from the floor, after rightsizing changes the floor."
+   ],
+   "expected": "Order: (1) tag and allocate, (2) set log retention and S3 lifecycle (low risk), (3) rightsize with staging tests, (4) re-measure the floor and commit to it, (5) set budgets, anomaly alerts and a unit-cost target.",
+   "checklist": [
+    "Rightsizing happens before commitments",
+    "I re-measured the floor after rightsizing",
+    "Each step names its evidence and rollback",
+    "I included an ongoing control (budget, anomaly or unit cost)"
+   ],
+   "solution": [
+    {
+     "t": "md",
+     "text": "1. **Inform:** confirm the four required tags and who owns each item.\n2. **Quick, low-risk wins:** retention on the log group (ingest is $0.50 per GB at the repo's price, so 200 GB a day is $3,000 a month; retention limits *storage*, so also ask why 200 GB a day is produced), and S3 lifecycle on the log bucket.\n3. **Rightsize** the 15 instances: two weeks of P95 CPU and memory, staging load test at P95, blue/green, 7-day rollback.\n4. **Commit last:** after rightsizing the floor may be lower than 40 instances. Re-measure, commit to the new floor, start with a 1-year term.\n5. **Operate:** budget alerts (actual and forecasted), anomaly monitor, cost per unit tracked monthly."
+    }
+   ],
+   "explanation": "Rightsizing changes what you need, so it must precede commitments. Retention does not reduce ingestion cost, which is why the ingest volume itself must be examined.",
+   "extra": "Estimate the commitment saving at a 30% discount if the floor falls from 40 to 30 instances at an on-demand price of $0.10 per hour (730 hours a month): 30 x 0.10 x 730 x 0.30 = $657 a month."
+  }
+ ],
+ "interview": [
+  {
+   "id": "i1",
+   "level": 1,
+   "type": "conceptual",
+   "question": "What is FinOps and why do engineers need to care about it?",
+   "hint": "Think about who creates cloud costs.",
+   "answer": "FinOps is the practice of making cloud spend visible, owned and deliberate by aligning engineering, finance and business. Engineers create the cost (instance sizes, retention, architecture), so they need visibility and ownership. The loop is **Inform** (tags, dashboards), **Optimize** (rightsizing, commitments) and **Operate** (budgets, anomalies, unit cost).",
+   "keyPoints": [
+    "Cost is created by engineering decisions",
+    "Inform, Optimize, Operate loop",
+    "Visibility first",
+    "Trade-offs are business decisions"
+   ],
+   "commonWrong": [
+    {
+     "answer": "FinOps means cutting the cloud bill as far as possible.",
+     "why": "The goal is value per dollar; sometimes spending more is the right trade-off."
+    }
+   ],
+   "followups": [
+    {
+     "q": "Give one case where spending more is right.",
+     "a": "Adding capacity or a multi-AZ database to protect revenue during a peak; the extra cost is cheaper than the outage."
+    }
+   ]
+  },
+  {
+   "id": "i2",
+   "level": 2,
+   "type": "conceptual",
+   "question": "Savings Plans versus Reserved Instances versus Spot: how do you choose?",
+   "hint": "Flexibility, risk and interruption.",
+   "answer": "Savings Plans trade a spend commitment for a discount across a family of usage, and the Compute type is the most flexible. Reserved Instances lock to a specific type and AZ for a similar or slightly larger discount. Spot is the deepest discount but can be interrupted, so it fits retryable work. Check current discounts and terms in the provider docs. A sound mix is commitments for the stable floor, on-demand for the variable part, Spot for fault-tolerant work.",
+   "keyPoints": [
+    "Commit to the floor",
+    "More lock-in means more discount",
+    "Spot needs interruption tolerance",
+    "Check current terms"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Always take the biggest discount available.",
+     "why": "A deep discount with low utilisation costs more than on-demand."
+    }
+   ],
+   "followups": [
+    {
+     "q": "How do you know a commitment was a mistake?",
+     "a": "Utilisation reports show commitment going unused; below (1 - discount) you pay more per used hour than on-demand."
+    },
+    {
+     "q": "What is the risk of a 3-year term?",
+     "a": "Architecture, instance generation or the workload may change; the repo suggests 3 years only for workloads you are confident will run 3+ years."
+    }
+   ]
+  },
+  {
+   "id": "i3",
+   "level": 2,
+   "type": "scenario",
+   "question": "The bill rose 40% this month. Walk me through the investigation.",
+   "hint": "Narrow from service to team to resource.",
+   "answer": "1. Group cost by service and by day to find *when* and *which service*.\n2. Group by `team` and `service` tags to find the owner (and check how much is untagged).\n3. Drill to the resource or usage type (new instances, data transfer, log ingest, NAT).\n4. Compare with deploys and traffic; check whether unit cost moved too.\n5. Fix or accept, then add a budget or anomaly alert so it is caught sooner.",
+   "keyPoints": [
+    "Time, service, owner, resource",
+    "Tags enable ownership",
+    "Compare with traffic and deploys",
+    "Add a detective control"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Rightsize everything immediately.",
+     "why": "That treats symptoms without knowing the cause and risks outages."
+    }
+   ],
+   "followups": [
+    {
+     "q": "What if the growth is legitimate?",
+     "a": "Check unit cost: if cost per order fell or held, the increase is growth, not waste."
+    }
+   ]
+  },
+  {
+   "id": "i4",
+   "level": 3,
+   "type": "scenario",
+   "question": "Design a rightsizing programme for 200 production services that avoids reliability regressions.",
+   "hint": "Data window, risk, testing, rollback.",
+   "answer": "Use at least 2 weeks of P95 CPU, memory and I/O, with caveats for known peaks. Rank by saving and risk; start with non-critical and idle resources. Test in staging at P95 traffic against the SLO, roll out with blue/green, watch for 24 hours, keep a 7-day rollback, and update Terraform. In Kubernetes, use VPA in recommendation mode and tune requests per service owner. Track savings and any SLO breaches.",
+   "keyPoints": [
+    "P95 not average",
+    "Staging load test",
+    "Rollback window",
+    "Owner-led changes",
+    "IaC updated"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Apply the tool's recommendation fleet-wide automatically.",
+     "why": "Recommendations are inputs; spikes, memory limits and licensing are not always visible to the tool."
+    }
+   ],
+   "followups": [
+    {
+     "q": "Why is VPA in Off mode useful?",
+     "a": "It produces recommendations without restarting pods, so owners can review and apply them deliberately."
+    }
+   ]
+  },
+  {
+   "id": "i5",
+   "level": 1,
+   "type": "debugging",
+   "question": "Tags exist on all your instances but Cost Explorer still shows the spend as untagged. What do you check?",
+   "hint": "Is the tag known to billing?",
+   "answer": "Check that the tag keys are **activated as cost allocation tags**; until then billing does not group by them. Also check spelling and case consistency (`Team` versus `team`), and that tags were on the resource when the usage occurred, since activation is not retroactive. Finally check resource types that do not support tags.",
+   "keyPoints": [
+    "Activate cost allocation tags",
+    "Consistent keys",
+    "Not retroactive",
+    "Some resources cannot be tagged"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Cost Explorer is just slow, wait a week.",
+     "why": "Without activation the tag will never appear, however long you wait."
+    }
+   ],
+   "followups": [
+    {
+     "q": "How do you stop new untagged resources?",
+     "a": "Tags in IaC modules by default plus a compliance rule such as the AWS Config required-tags rule the repo shows."
+    }
+   ]
+  },
+  {
+   "id": "i6",
+   "level": 3,
+   "type": "conceptual",
+   "question": "How would you decide how much to commit when usage varies daily and is growing?",
+   "hint": "Floor, break-even, and staged purchases.",
+   "answer": "Use 60 days of hourly usage, take the floor (about the p10, per the repo), and check the break-even: with discount d you need utilisation above 1 - d. Buy in stages (for example quarterly) so you do not commit to growth that may not arrive, and start with 1-year terms. Re-check utilisation and coverage monthly.",
+   "keyPoints": [
+    "Floor, not average",
+    "Break-even is 1 - discount",
+    "Stage purchases",
+    "Monitor utilisation and coverage"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Commit to forecast peak growth to get the maximum discount.",
+     "why": "Unused commitment costs more than on-demand if utilisation falls below break-even."
+    }
+   ],
+   "followups": []
+  }
+ ],
+ "flashcards": [
+  {
+   "id": "f1",
+   "kind": "definition",
+   "front": "FinOps",
+   "back": "Financial accountability for cloud spend: engineering, finance and business make cost visible, owned and optimised."
+  },
+  {
+   "id": "f2",
+   "kind": "concept",
+   "front": "The FinOps lifecycle (repo)",
+   "back": "Inform (tag, dashboards, showback), Optimize (rightsize, commit, Spot), Operate (budgets, anomaly detection, unit economics)."
+  },
+  {
+   "id": "f3",
+   "kind": "concept",
+   "front": "Break-even utilisation of a commitment",
+   "back": "1 - discount. A 30% discount needs 70% utilisation; below it each used hour costs more than on-demand."
+  },
+  {
+   "id": "f4",
+   "kind": "concept",
+   "front": "Where to commit?",
+   "back": "To the stable floor of usage (repo: about p10), after rightsizing. Cover the rest with on-demand or Spot."
+  },
+  {
+   "id": "f5",
+   "kind": "concept",
+   "front": "Repo rightsizing rule of thumb",
+   "back": "P95 CPU under 20% or P95 memory under 40% over at least 2 weeks marks a downsize candidate; test in staging first."
+  },
+  {
+   "id": "f6",
+   "kind": "definition",
+   "front": "Cost allocation tag (AWS)",
+   "back": "A tag you have activated for billing so costs can be grouped by it. Activation is not retroactive."
+  },
+  {
+   "id": "f7",
+   "kind": "definition",
+   "front": "Showback vs chargeback",
+   "back": "Showback reports cost per team; chargeback deducts it from the team's budget."
+  },
+  {
+   "id": "f8",
+   "kind": "concept",
+   "front": "Why unit economics?",
+   "back": "Total spend rises with growth. Cost per order or per user shows whether you are getting more efficient."
+  },
+  {
+   "id": "f9",
+   "kind": "concept",
+   "front": "Why use Spot only for fault-tolerant work?",
+   "back": "Spot capacity can be interrupted, so it suits retryable batch jobs, CI workers and ML training."
+  },
+  {
+   "id": "f10",
+   "kind": "concept",
+   "front": "Bash trap in the repo's examples",
+   "back": "A comment after a continuation backslash (`\\   # note`) ends the command early. Put comments on their own line."
+  }
+ ]
+}

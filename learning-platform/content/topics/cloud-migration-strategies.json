@@ -1,0 +1,1148 @@
+{
+ "id": "cloud-migration-strategies",
+ "summary": "Decide what to move and how: discovery, the 6Rs, TCO and wave planning, then rehost, replatform, refactor, data migration and a safe cutover, with the arithmetic checked.",
+ "minutes": 50,
+ "tags": [
+  "cloud migration",
+  "6Rs",
+  "rehost",
+  "replatform",
+  "refactor",
+  "data migration",
+  "cutover"
+ ],
+ "sources": [
+  {
+   "path": "Cloud-Learnings/20-migration/README.md",
+   "note": "The 6Rs and the migration factory"
+  },
+  {
+   "path": "Cloud-Learnings/20-migration/assessment.md",
+   "note": "Discovery, 6Rs classifier, TCO model, readiness, wave planning"
+  },
+  {
+   "path": "Cloud-Learnings/20-migration/lift-and-shift.md",
+   "note": "AWS MGN, VM import, network cutover checklist"
+  },
+  {
+   "path": "Cloud-Learnings/20-migration/replatform.md",
+   "note": "Containerisation, DMS to RDS, PaaS patterns, decision guide"
+  },
+  {
+   "path": "Cloud-Learnings/20-migration/refactor.md",
+   "note": "Strangler fig, decomposition, database decomposition, readiness checklist"
+  },
+  {
+   "path": "Cloud-Learnings/20-migration/data-migration.md",
+   "note": "DMS, cutover procedure, Snow family, validation"
+  }
+ ],
+ "recap": {
+  "summary": "Migration is a portfolio decision, not one technique. Discover what you have, assign each application one of six strategies, plan waves from easy to hard, and move data with a rehearsed cutover and validation, keeping a rollback path.",
+  "keyPoints": [
+   "The 6Rs are Retire, Retain, Rehost, Replatform, Repurchase and Refactor; most portfolios use several.",
+   "Discovery (inventory, dependencies, owners, SLAs) comes before choosing a strategy.",
+   "A classifier is a heuristic: it proposes a strategy, humans decide edge cases.",
+   "Wave 1 should prove the process with low-risk, low-dependency apps; retired apps are not migrated.",
+   "Strangler fig moves one route at a time behind a facade, avoiding a big-bang rewrite.",
+   "For databases use full load plus change data capture, stop writes, wait for lag, validate, then switch.",
+   "Estimate transfer time from size and bandwidth; ship physical devices when the network is too slow.",
+   "Lower DNS TTL ahead of cutover and keep the source running as a rollback option."
+  ],
+  "definitions": [
+   {
+    "term": "6Rs",
+    "meaning": "Six migration strategies: Retire, Retain, Rehost, Replatform, Repurchase, Refactor."
+   },
+   {
+    "term": "Rehost",
+    "meaning": "Lift and shift: move a workload with no change to its design."
+   },
+   {
+    "term": "Strangler fig",
+    "meaning": "Incrementally route features from a monolith to new services behind a facade until the monolith is gone."
+   },
+   {
+    "term": "CDC",
+    "meaning": "Change data capture: streaming ongoing changes from the source database after the initial full load."
+   },
+   {
+    "term": "Cutover",
+    "meaning": "The moment production traffic switches from the old environment to the new one."
+   },
+   {
+    "term": "Wave",
+    "meaning": "A batch of applications migrated together, planned from low risk to high risk."
+   }
+  ]
+ },
+ "sections": [
+  {
+   "id": "intro",
+   "kind": "intro",
+   "title": "Migration is a portfolio problem",
+   "level": "beginner",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Cloud migration means moving workloads from on-premises, or from one cloud, to another environment. The repo's key idea is that you do **not** pick one technique for everything. You apply the **6Rs** framework to each application, because a billing system from 2008 and a stateless API need different treatment."
+    },
+    {
+     "t": "md",
+     "text": "| Strategy | What it means | Effort | Best when |\n|---|---|---|---|\n| **Retire** | Decommission the app | None | End-of-life apps |\n| **Retain** | Keep it where it is for now | None | Not ready to migrate |\n| **Rehost** | Move with no changes (lift and shift) | Low | Legacy apps, quick wins |\n| **Replatform** | Small optimisations, no redesign | Medium | Managed DB, containers |\n| **Repurchase** | Replace with SaaS | Medium | Commodity software |\n| **Refactor** | Redesign for cloud-native | High | Strategic, long-term |"
+    }
+   ]
+  },
+  {
+   "id": "why",
+   "kind": "why",
+   "title": "Why a plan beats a rush",
+   "level": "beginner",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Migrations fail in predictable ways: an undiscovered dependency (a batch job nobody remembered calls the database), the wrong strategy (refactoring something that should have been retired), the wrong order (the hardest system first), and no rollback when cutover goes badly.\n\nEach part of the repo's approach answers one of these: discovery finds dependencies, the 6Rs match effort to value, wave planning orders the work, and rehearsed cutover with validation limits damage."
+    }
+   ]
+  },
+  {
+   "id": "factory",
+   "kind": "concepts",
+   "title": "The migration factory",
+   "level": "beginner",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "diagram",
+     "title": "Migration factory stages (repo)",
+     "direction": "LR",
+     "nodes": [
+      {
+       "id": "discover",
+       "label": "Discover",
+       "detail": "Inventory servers, applications and their dependencies; gather cost data for a TCO.",
+       "group": "plan"
+      },
+      {
+       "id": "assess",
+       "label": "Assess",
+       "detail": "Map each application to a 6R strategy and compare costs.",
+       "group": "plan"
+      },
+      {
+       "id": "planw",
+       "label": "Plan",
+       "detail": "Group applications into waves, easiest and least dependent first.",
+       "group": "plan"
+      },
+      {
+       "id": "migrate",
+       "label": "Migrate",
+       "detail": "Execute and test each wave with a rehearsed cutover.",
+       "group": "do"
+      },
+      {
+       "id": "optimize",
+       "label": "Optimize",
+       "detail": "Right-size, add autoscaling and managed services once workloads are stable.",
+       "group": "run"
+      },
+      {
+       "id": "operate",
+       "label": "Operate",
+       "detail": "Hand off to business-as-usual operations with monitoring and runbooks.",
+       "group": "run"
+      }
+     ],
+     "edges": [
+      [
+       "discover",
+       "assess"
+      ],
+      [
+       "assess",
+       "planw"
+      ],
+      [
+       "planw",
+       "migrate"
+      ],
+      [
+       "migrate",
+       "optimize"
+      ],
+      [
+       "optimize",
+       "operate"
+      ]
+     ],
+     "caption": "Repo: Discover, Assess, Plan, Migrate, Optimize, Operate."
+    },
+    {
+     "t": "compare",
+     "title": "The three strategies that actually move code",
+     "columns": [
+      "Rehost",
+      "Replatform",
+      "Refactor"
+     ],
+     "rows": [
+      {
+       "label": "Change made",
+       "cells": [
+        "None: same OS, same app",
+        "Swap pieces for managed ones (RDS, containers)",
+        "Redesign into services and events"
+       ]
+      },
+      {
+       "label": "Effort",
+       "cells": [
+        "Low",
+        "Medium",
+        "High"
+       ]
+      },
+      {
+       "label": "Typical tool (repo)",
+       "cells": [
+        "AWS MGN, VM Import",
+        "DMS to RDS, ECS Fargate, EventBridge + Lambda",
+        "Strangler fig behind API Gateway, EventBridge"
+       ]
+      },
+      {
+       "label": "Benefit",
+       "cells": [
+        "Fast, low risk exit from the data centre",
+        "Less operations work, same code",
+        "Independent scaling and deployment"
+       ]
+      },
+      {
+       "label": "Risk",
+       "cells": [
+        "Carries old inefficiency and cost to the cloud",
+        "Config and compatibility surprises",
+        "Longest, most complex, needs strong engineering"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "assessment",
+   "kind": "how",
+   "title": "Assess: discovery and choosing an R",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Assessment answers three questions: **what do you have, what should you do with it, can you afford it.** Discovery uses automated tools (the repo uses AWS Application Discovery Service agents, with 2+ weeks of data) plus a questionnaire: owners, tier, criticality, dependencies, hard-coded IPs, local filesystem use, Windows-specific features, licences, SLA, RPO and RTO."
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "caption": "A simplified version of the repo's 6Rs heuristic. It proposes; a human decides edge cases.",
+     "code": "from dataclasses import dataclass\n\n@dataclass\nclass App:\n    name: str\n    business_value: int        # 1-5\n    technical_complexity: int  # 1-5\n    cloud_compatibility: int   # 1-5\n    end_of_life: bool\n    has_saas_replacement: bool\n    strategic_importance: bool\n\ndef strategy(a):\n    if a.end_of_life:\n        return 'Retire'\n    if a.has_saas_replacement and not a.strategic_importance:\n        return 'Repurchase'\n    if a.cloud_compatibility >= 4:\n        return 'Rehost' if a.technical_complexity <= 2 else 'Replatform'\n    if a.business_value >= 4 and a.strategic_importance:\n        return 'Refactor'\n    if a.technical_complexity >= 4 or a.cloud_compatibility <= 2:\n        return 'Retain'\n    return 'Replatform'\n\nportfolio = [\n    App('legacy-billing', 5, 4, 2, False, False, True),\n    App('old-reporting', 2, 3, 3, True, False, False),\n    App('hr-system', 3, 2, 3, False, True, False),\n    App('order-api', 5, 3, 4, False, False, True),\n    App('inventory-svc', 4, 2, 4, False, False, False),\n]\nfor a in portfolio:\n    print(f'{a.name:15s} -> {strategy(a)}')"
+    },
+    {
+     "t": "reveal",
+     "prompt": "In the portfolio above, why is legacy-billing a Refactor rather than a Retain, even though it is complex and has low cloud compatibility?",
+     "hint": "Check the order of the rules.",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "The Refactor rule (business value at least 4 and strategically important) is checked **before** the Retain rule (complexity at least 4 or compatibility at most 2). legacy-billing has value 5 and is strategic, so it is refactored. Rule order encodes priorities, which is why the repo says to override the heuristic with human judgment: an organisation may reasonably retain it until it has the skills to refactor."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "tco",
+   "kind": "code",
+   "title": "Can you afford it? TCO and waves",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "A **TCO** (total cost of ownership) model compares annual on-premises cost with annual cloud cost, plus a one-time migration cost. The repo's example: on-premises costs total $870,000 a year, cloud base costs total $310,000 a year, a 35% commitment discount is applied, and the migration costs $200,000 once."
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "caption": "The repo's example numbers, worked step by step",
+     "code": "on_prem = [120_000, 30_000, 80_000, 40_000, 150_000, 25_000, 350_000, 60_000, 15_000]\ncloud_base = [180_000, 20_000, 60_000, 15_000, 25_000, 10_000]\ndiscount = 0.35\none_time = 200_000\n\non_prem_annual = sum(on_prem)\ncloud_annual = sum(cloud_base) * (1 - discount)\nsavings = on_prem_annual - cloud_annual\npayback_months = one_time / savings * 12\nthree_year = savings * 3 - one_time\n\nprint(on_prem_annual, cloud_annual, savings)\nprint(round(payback_months, 1), three_year)"
+    },
+    {
+     "t": "callout",
+     "tone": "note",
+     "title": "Read the model critically",
+     "text": "The result (savings of $668,500 a year, payback in 3.6 months) is only as good as its inputs. The repo's model applies the 35% discount to the whole cloud bill, including support and network, which commitments do not normally discount, and it has no line for running both environments in parallel, training, or the staff time to migrate. Treat it as a template, add those lines, and check current pricing."
+    },
+    {
+     "t": "md",
+     "text": "**Wave planning** then orders the applications. The repo's heuristic: wave 1 has low complexity and no dependencies (prove the model); wave 2 medium complexity and few dependencies; wave 3 high-value apps; wave 4 complex interdependencies, after the rest. Retired apps are skipped."
+    },
+    {
+     "t": "callout",
+     "tone": "warn",
+     "title": "Repo note error: plan_waves schedules apps marked Retain",
+     "text": "In `assessment.md`, `plan_waves` skips only `Retire`. I ran it on the repo's own sample: `legacy-erp`, whose strategy is `Retain`, is placed in Wave 4 and would be scheduled for migration. Skip `Retain` as well (or put it in its own bucket) if you reuse the function."
+    }
+   ]
+  },
+  {
+   "id": "execute",
+   "kind": "how",
+   "title": "Executing each strategy",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "tabs",
+     "tabs": [
+      {
+       "label": "Rehost",
+       "blocks": [
+        {
+         "t": "md",
+         "text": "The repo's tool is **AWS Application Migration Service (MGN)**: an agent on the source server replicates disks continuously (over TCP 443) to a small replication server and staging volumes, then you launch a **test instance** alongside the source, validate, and schedule a **cutover**. The repo says cutover typically takes under an hour of downtime. **VM Import/Export** handles exported VM images. After the move, the repo suggests: week 1, monitoring agent, tags and flow logs; month 1, right-size and replace static credentials with IAM roles; quarter 1, autoscaling and managed services."
+        }
+       ]
+      },
+      {
+       "label": "Replatform",
+       "blocks": [
+        {
+         "t": "md",
+         "text": "Keep the code, change the platform: self-managed MySQL or PostgreSQL to **RDS** (using DMS), app servers to **containers on ECS Fargate**, cron jobs to **EventBridge plus Lambda** (jobs under 15 minutes) or AWS Batch, and static files to **S3 plus CloudFront**. The repo's containerisation steps: match the base image to the source OS, install only runtime dependencies, run as non-root, copy a built artifact and **externalise all configuration** (environment variables, mounted config or SSM)."
+        }
+       ]
+      },
+      {
+       "label": "Refactor",
+       "blocks": [
+        {
+         "t": "md",
+         "text": "Use the **strangler fig**: put a facade (API Gateway in the repo) in front of the monolith, route one extracted feature at a time to a new service, and retire the monolith when nothing routes to it. Extraction steps: pick a bounded context, build the service, deploy it behind a feature flag, verify parity, shift traffic gradually (0%, 1%, 10%, 100%), then remove the code from the monolith. Each service should own its data store, which is the hardest part."
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "t": "diagram",
+     "title": "Strangler fig routing",
+     "direction": "TB",
+     "nodes": [
+      {
+       "id": "client",
+       "label": "Client",
+       "detail": "Callers never change; they talk to the facade.",
+       "group": "edge"
+      },
+      {
+       "id": "facade",
+       "label": "Facade (API Gateway)",
+       "detail": "Routes by path: extracted routes go to new services, everything else to the monolith.",
+       "group": "edge"
+      },
+      {
+       "id": "orders",
+       "label": "Orders service",
+       "detail": "The first extracted capability, owning its own data.",
+       "group": "new"
+      },
+      {
+       "id": "users",
+       "label": "Users service",
+       "detail": "A later extraction.",
+       "group": "new"
+      },
+      {
+       "id": "mono",
+       "label": "Monolith (shrinking)",
+       "detail": "Handles every route not yet extracted; retired when empty.",
+       "group": "old"
+      }
+     ],
+     "edges": [
+      [
+       "client",
+       "facade"
+      ],
+      [
+       "facade",
+       "orders",
+       "/orders"
+      ],
+      [
+       "facade",
+       "users",
+       "/users"
+      ],
+      [
+       "facade",
+       "mono",
+       "/* (the rest)"
+      ]
+     ]
+    },
+    {
+     "t": "reveal",
+     "prompt": "The repo's rehost cutover checklist sets DNS TTL to 60 s a day before, then writes the cutover record with TTL 300, and says to keep the source for 48 hours as a rollback. What is the tension?",
+     "hint": "How fast can clients return to the old address?",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "After cutover, a rollback means pointing DNS back to the old IP. Clients that cached the new record for up to 300 seconds keep using the new target for up to 5 minutes, instead of 1 minute at TTL 60. Keeping TTL at 60 until the rollback window ends makes rollback faster, at the cost of slightly more DNS queries. Raise it only after you have decommissioned the source. This is reasoning on top of the repo's checklist, not something the repo states."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "data",
+   "kind": "example",
+   "title": "Moving data and cutting over",
+   "level": "advanced",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Data is the hard part: it is large and it keeps changing. The repo's database approach is **AWS DMS** with a **full load plus change data capture (CDC)**. The initial copy runs while the app is live; CDC streams new changes so the target stays within seconds. For a different engine (Oracle to PostgreSQL) you convert the schema first with the AWS Schema Conversion Tool."
+    },
+    {
+     "t": "stepper",
+     "title": "Database cutover with DMS",
+     "diagram": {
+      "direction": "LR",
+      "nodes": [
+       {
+        "id": "sync",
+        "label": "Full load + CDC",
+        "detail": "Target is loaded and then follows the source continuously.",
+        "group": "prep"
+       },
+       {
+        "id": "freeze",
+        "label": "Stop writes",
+        "detail": "Maintenance mode or traffic drain on the source.",
+        "group": "cut"
+       },
+       {
+        "id": "drain",
+        "label": "Lag to zero",
+        "detail": "Wait until replication has caught up.",
+        "group": "cut"
+       },
+       {
+        "id": "validate",
+        "label": "Validate",
+        "detail": "Compare row counts and checksums.",
+        "group": "cut"
+       },
+       {
+        "id": "switch",
+        "label": "Switch app",
+        "detail": "Update connection strings, deploy, check health.",
+        "group": "cut"
+       },
+       {
+        "id": "hold",
+        "label": "Hold rollback",
+        "detail": "Keep the source for a validation period, 24 hours in the repo.",
+        "group": "after"
+       }
+      ],
+      "edges": [
+       [
+        "sync",
+        "freeze"
+       ],
+       [
+        "freeze",
+        "drain"
+       ],
+       [
+        "drain",
+        "validate"
+       ],
+       [
+        "validate",
+        "switch"
+       ],
+       [
+        "switch",
+        "hold"
+       ]
+      ]
+     },
+     "steps": [
+      {
+       "title": "Run until CDC latency is small",
+       "text": "The repo waits for CDC latency under 5 seconds before starting the cutover.",
+       "highlight": [
+        "sync"
+       ]
+      },
+      {
+       "title": "Stop writes",
+       "text": "Freezing writes bounds the amount of data that can still be in flight.",
+       "highlight": [
+        "freeze"
+       ]
+      },
+      {
+       "title": "Wait for lag",
+       "text": "Poll the task statistics until replication has caught up with the frozen source.",
+       "highlight": [
+        "drain"
+       ]
+      },
+      {
+       "title": "Validate",
+       "text": "Row counts per table, plus checksums for object data. Never assume completeness.",
+       "highlight": [
+        "validate"
+       ]
+      },
+      {
+       "title": "Switch the application",
+       "text": "Point connection strings at the new database, deploy, and verify the health endpoint.",
+       "highlight": [
+        "switch"
+       ]
+      },
+      {
+       "title": "Hold the rollback option",
+       "text": "Keep the source (and a paused DMS task, 24 hours in the repo) before decommissioning.",
+       "highlight": [
+        "hold"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "callout",
+     "tone": "warn",
+     "title": "Repo note inconsistency: the cutover waits for lag of 5 seconds, but says lag = 0",
+     "text": "In `data-migration.md` the cutover comment says 'Wait for replication to catch up (lag = 0)' but the loop exits when `LAG -le 5`. With writes frozen, you want the lag to reach zero before stopping the task, and the row-count check afterwards is what catches any gap. Also, `[ \"$LAG\" -le 5 ]` errors if the statistic is not a number yet (for example when the task has not reported it), so guard for that."
+    }
+   ]
+  },
+  {
+   "id": "transfer",
+   "kind": "code",
+   "title": "Bulk data: network or a truck?",
+   "level": "advanced",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "For file and object data, compare the time on the wire with the alternatives. At 70% usable bandwidth, 5 TB over 1 Gbps takes 0.7 days, but 50 TB over 100 Mbps takes 69.4 days, which is why the repo moves to **Snow Family** devices (physical appliances you load and ship) above roughly 10 TB on a typical corporate WAN. Device capacities and which products are offered change, so check current AWS docs."
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "caption": "The repo's estimator with the unit-count rounding fixed (ceil instead of int + 1)",
+     "code": "import math\n\ndef transfer_days(size_tb, mbps, utilisation=0.7):\n    size_mb = size_tb * 1024 * 1024\n    return size_mb / (mbps * utilisation / 8) / 86400\n\nfor size_tb, mbps in [(5, 1000), (50, 100), (300, 1000)]:\n    print(f'{size_tb} TB @ {mbps} Mbps: {transfer_days(size_tb, mbps):.1f} days')\n\ndef devices_needed(size_tb, usable_tb=80):\n    return math.ceil(size_tb / usable_tb)\n\nprint(devices_needed(300), devices_needed(160))   # 4 and 2"
+    },
+    {
+     "t": "callout",
+     "tone": "warn",
+     "title": "Repo note error: device count and Snowmobile threshold",
+     "text": "The repo's `estimate_transfer_method` computes units as `int(data_size_tb / 80) + 1`. I ran it for 160 TB: that gives 3 devices when exactly 2 hold 160 TB (use `math.ceil`). The final branch is labelled 'Snowmobile (exabyte-scale, for 100+ PB)' but triggers for anything above 500 TB (600 TB returns it), so the label and the threshold disagree."
+    }
+   ]
+  },
+  {
+   "id": "mistakes",
+   "kind": "mistakes",
+   "title": "Common mistakes",
+   "level": "intermediate",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Common failures: lifting and shifting everything by default, skipping discovery, trusting a TCO with missing lines, and cutting over without validation or a rollback. The interactive list expands each."
+    }
+   ]
+  },
+  {
+   "id": "best-practices",
+   "kind": "best-practices",
+   "title": "Best practices",
+   "level": "advanced",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "- Start with a pilot wave of low-risk apps to prove the tooling and the team.\n- Reduce DNS TTL (the repo uses 60 s, 24 hours before cutover) so you can switch and roll back quickly.\n- Keep the source running for a rollback period (the repo uses 24-48 hours).\n- Do not put secrets on command lines. The repo's examples pass access keys and a vCenter password inline; use IAM roles or a secrets store and keep them out of shell history.\n- Rehearse the cutover and time it, as in disaster recovery drills.\n- Rightsize after the move, using measured data."
+    },
+    {
+     "t": "expand",
+     "title": "Secrets in the repo's example commands",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "Three examples put credentials in the command: the Discovery Agent install (`-k ACCESS_KEY -s SECRET_KEY` in `assessment.md`), the Windows MGN installer (`--aws-access-key-id ... --aws-secret-access-key ...` in `lift-and-shift.md`) and a vCenter password (`\"vcCenterPassword\": \"SECRET\"` in `assessment.md`). They are placeholders, but real values on a command line can land in shell history and process listings. Use short-lived credentials, a dedicated least-privilege role for the tool, and a secrets store, then delete the credentials after the migration."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "related",
+   "kind": "related",
+   "title": "Related topics",
+   "level": "beginner",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Cutover and rollback share ideas with failover in *Disaster Recovery and Resilience*, and post-migration savings are covered in *FinOps*. Choosing to move between providers raises extra questions in *Multi-Cloud Architecture*."
+    }
+   ]
+  }
+ ],
+ "mistakes": [
+  {
+   "id": "m1",
+   "title": "Rehosting everything by default",
+   "wrong": "Lift and shift is fastest, so use it for the whole portfolio.",
+   "why": "Some apps should be retired, retained or repurchased, and rehosting oversized servers carries their cost and operational burden into the cloud.",
+   "fix": "Classify each app with the 6Rs; rehost where it fits, then optimise."
+  },
+  {
+   "id": "m2",
+   "title": "Migrating before mapping dependencies",
+   "wrong": "We know our apps; discovery is a formality.",
+   "why": "Hidden network and data dependencies break after the move, usually at cutover.",
+   "fix": "Collect 2+ weeks of connection data and review dependencies with owners before planning waves."
+  },
+  {
+   "id": "m3",
+   "title": "Trusting a TCO with missing costs",
+   "wrong": "The model shows a 3.6-month payback, so we are done.",
+   "why": "Dual running, training, migration labour and discount assumptions change the answer.",
+   "fix": "Add the missing lines, test the assumptions and check current prices."
+  },
+  {
+   "id": "m4",
+   "title": "Big-bang rewrite instead of strangler fig",
+   "wrong": "We will rewrite the monolith and switch on a date.",
+   "why": "A long rewrite delivers no value until the end and the switch is a single huge risk.",
+   "fix": "Extract one capability at a time behind a facade with feature flags and gradual traffic."
+  },
+  {
+   "id": "m5",
+   "title": "Cutting over without validating data or a rollback",
+   "wrong": "Replication is running, so the data must match.",
+   "why": "Lag, unsupported types or excluded tables can leave gaps; once writes go to the new system, rolling back is hard.",
+   "fix": "Freeze writes, wait for lag, validate counts and checksums, and keep the source for a rollback period."
+  }
+ ],
+ "quiz": [
+  {
+   "id": "q1",
+   "type": "tf",
+   "kind": "concept",
+   "difficulty": 1,
+   "prompt": "Rehost (lift and shift) moves a workload to the cloud with no change to its design.",
+   "answer": true,
+   "explain": "That is the definition: same OS and application, new location.",
+   "hint": "What does the 're' in rehost refer to?"
+  },
+  {
+   "id": "q2",
+   "type": "mcq",
+   "kind": "concept",
+   "difficulty": 1,
+   "prompt": "Which strategy fits a commodity HR system for which a good SaaS product exists and the system is not strategic?",
+   "options": [
+    "Refactor",
+    "Retain",
+    "Rehost",
+    "Repurchase"
+   ],
+   "answer": 3,
+   "explain": "Repurchase replaces the application with SaaS, the repo's choice for commodity software.",
+   "wrong": {
+    "0": "Refactoring an HR system is high effort with little strategic payoff.",
+    "1": "Retain defers the decision, but a SaaS replacement exists.",
+    "2": "Rehosting would keep running software you could stop operating."
+   },
+   "hint": "Which R means buy instead of move?"
+  },
+  {
+   "id": "q3",
+   "type": "mcq",
+   "kind": "concept",
+   "difficulty": 2,
+   "prompt": "What does the strangler fig pattern do?",
+   "options": [
+    "Routes features one at a time from the monolith to new services behind a facade",
+    "Rewrites the whole monolith offline and switches over on one date",
+    "Shuts down the monolith first, then rebuilds it in the cloud",
+    "Replicates the monolith database to every service"
+   ],
+   "answer": 0,
+   "explain": "A facade routes extracted features to new services while everything else still reaches the monolith, until nothing is left.",
+   "wrong": {
+    "1": "That is the big-bang rewrite the pattern avoids.",
+    "2": "The monolith keeps serving while services are extracted.",
+    "3": "Services should own their data; sharing one database defeats decomposition."
+   },
+   "hint": "Think of the tree being gradually replaced."
+  },
+  {
+   "id": "q4",
+   "type": "multi",
+   "kind": "scenario",
+   "difficulty": 2,
+   "prompt": "You are planning wave 1. Which applications are good candidates? Select all that apply.",
+   "options": [
+    "A static website with no dependencies",
+    "A batch reporting job with complexity 2 and no dependencies",
+    "The core order system with five dependencies",
+    "A legacy ERP marked Retain"
+   ],
+   "answer": [
+    0,
+    1
+   ],
+   "explain": "Wave 1 proves the process with low complexity and no dependencies. Critical, interdependent systems come later, and Retain apps are not migrated now.",
+   "wrong": {
+    "2": "High dependency count makes it a later wave.",
+    "3": "Retain means leave it in place for now."
+   },
+   "hint": "The first wave should be boring on purpose."
+  },
+  {
+   "id": "q5",
+   "type": "short",
+   "kind": "concept",
+   "difficulty": 2,
+   "prompt": "In a DMS migration, what does CDC stand for and what does it do?",
+   "accept": [
+    "change data capture",
+    "change-data-capture"
+   ],
+   "modelAnswer": "Change data capture: after the initial full load it streams ongoing source changes to the target so the two stay in sync until cutover.",
+   "explain": "CDC is what makes near-zero-downtime database migration possible.",
+   "hint": "It captures changes that happen after the first copy."
+  },
+  {
+   "id": "q6",
+   "type": "mcq",
+   "kind": "scenario",
+   "difficulty": 3,
+   "prompt": "50 TB must move over a 100 Mbps link at 70% usable bandwidth (1 TB = 1,048,576 MB, Mbps / 8 = MB/s). Roughly how long does the network transfer take?",
+   "options": [
+    "About 7 days",
+    "About 69 days",
+    "About 700 days",
+    "About 2 days"
+   ],
+   "answer": 1,
+   "explain": "52,428,800 MB divided by 8.75 MB/s is 5,991,863 s, about 69.4 days, so a physical transfer device is worth considering.",
+   "wrong": {
+    "0": "That would need roughly ten times the bandwidth.",
+    "2": "That is ten times too slow; check the unit conversion.",
+    "3": "That would need roughly 35 times the bandwidth."
+   },
+   "hint": "70 Mbps usable is 8.75 MB/s."
+  },
+  {
+   "id": "q7",
+   "type": "mcq",
+   "kind": "debug",
+   "difficulty": 3,
+   "prompt": "This code is meant to count the Snowball devices needed for a given size at 80 TB each. For 160 TB it returns 3. What is the bug?",
+   "code": {
+    "lang": "python",
+    "code": "def devices(size_tb):\n    return int(size_tb / 80) + 1\n\nprint(devices(160))   # 3, but 2 devices hold 160 TB"
+   },
+   "options": [
+    "80 should be 100",
+    "int() should be round()",
+    "The result should be size_tb // 80 with no adjustment",
+    "It over-counts exact multiples; use math.ceil(size_tb / 80)"
+   ],
+   "answer": 3,
+   "explain": "int(x) + 1 adds a device even when the size is an exact multiple. Ceiling division gives the minimum count: 2 for 160 TB and 4 for 300 TB.",
+   "wrong": {
+    "0": "The 80 TB figure is the example capacity used by the repo.",
+    "1": "round() would under-count, for example 90 TB would round to 1.",
+    "2": "Floor division under-counts any size that is not an exact multiple."
+   },
+   "hint": "Try an exact multiple of 80."
+  },
+  {
+   "id": "q8",
+   "type": "tf",
+   "kind": "concept",
+   "difficulty": 2,
+   "prompt": "Because the repo's 6Rs classifier is code, its output should be applied automatically without review.",
+   "answer": false,
+   "explain": "The repo labels it a heuristic and says to override it with human judgment for edge cases.",
+   "hint": "Check the docstring."
+  },
+  {
+   "id": "q9",
+   "type": "mcq",
+   "kind": "scenario",
+   "difficulty": 3,
+   "prompt": "During a database cutover the DMS lag shows 4 seconds and the script proceeds because it only waits for 5 or less. Writes are frozen. What is the best next move?",
+   "options": [
+    "Stop the task immediately; 4 seconds is fine",
+    "Skip validation because DMS verified the data",
+    "Unfreeze writes to let replication catch up",
+    "Wait for lag to reach zero, then validate counts before switching"
+   ],
+   "answer": 3,
+   "explain": "With writes frozen the remaining changes should drain to zero, and a validation step confirms completeness before the application switches.",
+   "wrong": {
+    "0": "Stopping early may leave up to 4 seconds of changes behind.",
+    "1": "Validation is how you confirm DMS did what you expected.",
+    "2": "New writes on the old source would reopen the gap."
+   },
+   "hint": "What does zero lag with writes frozen guarantee?"
+  }
+ ],
+ "exercises": [
+  {
+   "id": "e1",
+   "title": "Classify a small portfolio",
+   "difficulty": 1,
+   "kind": "concept",
+   "objective": "Apply the 6Rs to realistic applications.",
+   "concepts": [
+    "6Rs",
+    "assessment"
+   ],
+   "statement": "Assign a strategy and one-line reason to each: (a) a 2012 intranet wiki, vendor stopped support, rarely used; (b) a stateless REST API, containerisable, low complexity; (c) a licensed mail server, a SaaS equivalent exists, not strategic; (d) a mainframe batch system, complex, high risk, no skills in-house yet.",
+   "hints": [
+    "Ask first: is it still needed?",
+    "Is there a SaaS replacement and is it strategic?",
+    "Use Retain for things you are not ready to move."
+   ],
+   "expected": "(a) Retire, (b) Rehost or Replatform (containers), (c) Repurchase, (d) Retain.",
+   "checklist": [
+    "Each answer names a R",
+    "Reasons mention need, fit or readiness",
+    "I did not choose Refactor without strategic value"
+   ],
+   "solution": [
+    {
+     "t": "md",
+     "text": "(a) **Retire**: unsupported and rarely used. (b) **Replatform** to containers (or Rehost if you want the least change). (c) **Repurchase**: use the SaaS equivalent. (d) **Retain**: too complex and risky now; revisit when skills and a plan exist."
+    }
+   ],
+   "explanation": "The repo's decision order is: still needed, SaaS available, cloud compatibility, strategic value, then complexity.",
+   "extra": "Change (b) to 'owned by a strategic product team' and discuss whether Refactor becomes right."
+  },
+  {
+   "id": "e2",
+   "title": "Fix the wave planner",
+   "difficulty": 2,
+   "kind": "debug",
+   "objective": "Find and fix a logic flaw in a planning helper.",
+   "concepts": [
+    "wave planning",
+    "debugging"
+   ],
+   "statement": "This planner puts a Retain app into a wave. Fix it so only apps that will actually move are scheduled, and show the result for the sample.",
+   "starter": {
+    "lang": "python",
+    "code": "apps = [\n    ('static-website', 'Rehost', 2, 1, []),\n    ('batch-reports', 'Replatform', 2, 2, []),\n    ('auth-service', 'Replatform', 4, 3, ['user-db']),\n    ('legacy-erp', 'Retain', 3, 5, ['billing', 'hr']),\n]\n\ndef plan(apps):\n    waves = {1: [], 2: [], 3: [], 4: []}\n    for name, strategy, value, complexity, deps in apps:\n        if strategy == 'Retire':\n            continue\n        if complexity <= 2 and not deps:\n            waves[1].append(name)\n        elif complexity <= 3 and len(deps) <= 2:\n            waves[2].append(name)\n        elif value >= 4 and complexity <= 4:\n            waves[3].append(name)\n        else:\n            waves[4].append(name)\n    return waves\n\nprint(plan(apps))"
+   },
+   "hints": [
+    "Which strategies mean the app will not be migrated?",
+    "A tuple membership test is enough.",
+    "Retire and Retain should both be skipped."
+   ],
+   "expected": "legacy-erp no longer appears in any wave.",
+   "checklist": [
+    "Retain apps skipped",
+    "Others keep the same waves",
+    "I can say why Retain is not a wave"
+   ],
+   "solution": [
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "apps = [\n    ('static-website', 'Rehost', 2, 1, []),\n    ('batch-reports', 'Replatform', 2, 2, []),\n    ('auth-service', 'Replatform', 4, 3, ['user-db']),\n    ('legacy-erp', 'Retain', 3, 5, ['billing', 'hr']),\n]\n\ndef plan(apps):\n    waves = {1: [], 2: [], 3: [], 4: []}\n    for name, strategy, value, complexity, deps in apps:\n        if strategy in ('Retire', 'Retain'):\n            continue\n        if complexity <= 2 and not deps:\n            waves[1].append(name)\n        elif complexity <= 3 and len(deps) <= 2:\n            waves[2].append(name)\n        elif value >= 4 and complexity <= 4:\n            waves[3].append(name)\n        else:\n            waves[4].append(name)\n    return waves\n\nprint(plan(apps))"
+    }
+   ],
+   "explanation": "Retire means decommission and Retain means leave in place, so neither belongs in a migration wave.",
+   "extra": "Add a rule that an app is never placed in an earlier wave than any app it depends on."
+  },
+  {
+   "id": "e3",
+   "title": "Plan the cutover of a customer database",
+   "difficulty": 3,
+   "kind": "design",
+   "objective": "Design a safe database cutover with validation and rollback.",
+   "concepts": [
+    "DMS",
+    "CDC",
+    "cutover",
+    "rollback"
+   ],
+   "statement": "Move a 2 TB Oracle database used by an order API to PostgreSQL on RDS with at most 30 minutes of downtime. Write the plan: tools, schema step, sync method, the exact cutover sequence, validation, rollback and what you would rehearse. Say which checks you would automate.",
+   "hints": [
+    "Different engines need a schema conversion step first.",
+    "Use full load plus CDC so downtime is only the cutover.",
+    "Decide in advance how to roll back once writes go to the new database."
+   ],
+   "expected": "A numbered plan: convert schema (SCT), full load plus CDC, rehearse in staging, freeze writes, drain lag, validate counts and checksums, switch connection strings, verify health, hold the source for a rollback window.",
+   "checklist": [
+    "Schema conversion before data",
+    "CDC used so cutover is short",
+    "Validation is explicit and automated",
+    "Rollback is defined and time-limited",
+    "A rehearsal with timing is included"
+   ],
+   "solution": [
+    {
+     "t": "md",
+     "text": "1. **Schema:** convert with the Schema Conversion Tool, review manual fixes, apply to RDS.\n2. **Sync:** DMS full load plus CDC; monitor lag and per-table statistics and validation errors.\n3. **Rehearse** the whole cutover in staging and time it; the downtime budget is 30 minutes.\n4. **Cutover:** reduce DNS TTL beforehand; freeze writes; wait for lag zero; stop the task; run automated row counts per table (and checksums for critical tables); switch connection strings and deploy; check the health endpoint.\n5. **Rollback:** keep Oracle untouched for 24 hours; if a serious problem appears, point the app back (accepting that writes made on PostgreSQL after cutover need reverse replication or manual reconciliation, so decide the point of no return in advance).\n6. **After:** decommission Oracle only after the validation period."
+    }
+   ],
+   "explanation": "CDC shrinks downtime to the freeze-drain-validate-switch window. A rollback plan must consider data written after the switch.",
+   "extra": "How would you reverse-replicate PostgreSQL changes back to Oracle for a safer rollback, and what would it cost?"
+  }
+ ],
+ "interview": [
+  {
+   "id": "i1",
+   "level": 1,
+   "type": "conceptual",
+   "question": "Explain the 6Rs of cloud migration.",
+   "hint": "Two of them involve not moving the app.",
+   "answer": "**Retire** (decommission), **Retain** (keep for now), **Rehost** (lift and shift), **Replatform** (small optimisations like a managed DB), **Repurchase** (SaaS) and **Refactor** (re-architect for cloud-native). Choose per application by need, value, complexity and cloud compatibility, not one for all.",
+   "keyPoints": [
+    "Six strategies",
+    "Retire and Retain do not move",
+    "Rehost is lowest effort",
+    "Refactor is highest effort and value",
+    "Chosen per application"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Cloud migration means lift and shift.",
+     "why": "Rehost is one of six options."
+    }
+   ],
+   "followups": [
+    {
+     "q": "When is Retain right?",
+     "a": "When the app is too complex, risky or regulated to move now, or the team is not ready."
+    }
+   ]
+  },
+  {
+   "id": "i2",
+   "level": 2,
+   "type": "scenario",
+   "question": "A company wants to leave its data centre in 9 months with 300 servers. How would you approach it?",
+   "hint": "Discovery, strategies, waves, tooling.",
+   "answer": "Run automated discovery for 2+ weeks and fill gaps with owner questionnaires; map dependencies. Classify with the 6Rs and make a TCO with realistic lines. Plan waves starting with low-risk apps to prove the tooling. For most servers under time pressure choose Rehost with MGN, then optimise after exit; retire dead apps first to shrink scope. Rehearse cutovers, reduce DNS TTL, keep rollback windows, and track progress by wave.",
+   "keyPoints": [
+    "Discovery and dependencies",
+    "6R per app",
+    "Retire first to reduce scope",
+    "Rehost for speed then optimise",
+    "Wave plan with a pilot"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Refactor everything for cloud-native first.",
+     "why": "It cannot meet a 9-month deadline; refactor strategically after the exit."
+    }
+   ],
+   "followups": [
+    {
+     "q": "What is the biggest schedule risk?",
+     "a": "Undiscovered dependencies and data migration time."
+    },
+    {
+     "q": "How do you de-risk the first wave?",
+     "a": "Pick low-complexity apps with no dependencies and treat the wave as a rehearsal of the process."
+    }
+   ]
+  },
+  {
+   "id": "i3",
+   "level": 3,
+   "type": "scenario",
+   "question": "How would you decompose a monolith with a shared database using the strangler fig?",
+   "hint": "Facade, one capability at a time, data ownership.",
+   "answer": "Put a facade (gateway) in front. Choose a bounded context, build the service, deploy it behind a feature flag, compare behaviour with the monolith, and shift traffic gradually. The hardest part is data: assign table ownership, have the service own its store, and use events or APIs instead of cross-service joins. Use a saga with compensating actions for multi-service transactions. Remove the old code once traffic is 100% and stable.",
+   "keyPoints": [
+    "Facade routing",
+    "Feature flag and gradual traffic",
+    "Data ownership per service",
+    "Events or sagas, not shared tables",
+    "Delete code after cutover"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Split the services first and keep sharing one database.",
+     "why": "A shared database couples the services and removes independent deployment."
+    }
+   ],
+   "followups": [
+    {
+     "q": "How do you keep data consistent during the move?",
+     "a": "Dual-write or CDC for a limited period with reconciliation, then cut reads and writes to the service."
+    }
+   ]
+  },
+  {
+   "id": "i4",
+   "level": 2,
+   "type": "debugging",
+   "question": "After a rehost, the application works but the cloud bill is far higher than the TCO predicted. Why might that be, and what do you do?",
+   "hint": "What did the rehost keep?",
+   "answer": "Rehosted servers keep their old sizes and always-on pattern, and the TCO may have assumed discounts, rightsizing or managed services that were not yet in place. Do the post-rehost optimisation: rightsize from measured data, apply commitments to the stable floor, add autoscaling, migrate suitable parts to managed services, and fix the TCO assumptions.",
+   "keyPoints": [
+    "Rehost carries over oversizing",
+    "Discounts need commitments and time",
+    "Optimise after the move",
+    "Revisit TCO assumptions"
+   ],
+   "commonWrong": [
+    {
+     "answer": "The cloud is simply more expensive.",
+     "why": "Often the cost is configuration and assumptions, which are fixable."
+    }
+   ],
+   "followups": []
+  },
+  {
+   "id": "i5",
+   "level": 3,
+   "type": "coding",
+   "question": "Estimate how long it takes to move 120 TB over a 500 Mbps link, and when you would choose a physical device.",
+   "hint": "Mind units and the usable fraction.",
+   "answer": "At 70% usable, 350 Mbps = 43.75 MB/s. 120 TB = 125,829,120 MB (binary units), so 125,829,120 / 43.75 = 2,876,093 s, about 33.3 days. That is likely over a typical deadline, so use several physical transfer devices (check current device capacity; with 80 TB devices, ceil(120/80) = 2), or add bandwidth. Also consider ongoing changes and the shipping time.",
+   "keyPoints": [
+    "Convert units carefully",
+    "Use a utilisation factor",
+    "Compare against the deadline",
+    "Use ceil for device count",
+    "Plan for delta sync"
+   ],
+   "commonWrong": [
+    {
+     "answer": "120 TB at 500 Mbps takes about 2 days.",
+     "why": "That treats Mbps as MB/s and ignores the 70% factor."
+    }
+   ],
+   "followups": [
+    {
+     "q": "How do you handle data that changes during the transfer?",
+     "a": "Bulk-copy the baseline, then run an incremental sync or CDC for the delta before cutover."
+    }
+   ]
+  },
+  {
+   "id": "i6",
+   "level": 1,
+   "type": "conceptual",
+   "question": "Why is discovery important before choosing a migration strategy?",
+   "hint": "What can you not see from a server list?",
+   "answer": "A server list does not show who depends on what, who owns it, or which hidden constraints apply (hard-coded IPs, local filesystem, licences, SLA). Discovery with connection data and questionnaires finds these, so the strategy and wave order are right.",
+   "keyPoints": [
+    "Dependencies",
+    "Owners and SLAs",
+    "Hidden constraints",
+    "Drives strategy and waves"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Discovery is only for inventory counts.",
+     "why": "Its main value is dependencies and constraints."
+    }
+   ],
+   "followups": [
+    {
+     "q": "How long should automated discovery run?",
+     "a": "The repo suggests 2+ weeks so periodic jobs and monthly cycles appear."
+    }
+   ]
+  }
+ ],
+ "flashcards": [
+  {
+   "id": "f1",
+   "kind": "definition",
+   "front": "The 6Rs",
+   "back": "Retire, Retain, Rehost, Replatform, Repurchase, Refactor."
+  },
+  {
+   "id": "f2",
+   "kind": "concept",
+   "front": "Rehost vs Replatform vs Refactor",
+   "back": "Rehost: no change. Replatform: swap in managed pieces, keep design. Refactor: redesign for cloud-native."
+  },
+  {
+   "id": "f3",
+   "kind": "definition",
+   "front": "Strangler fig pattern",
+   "back": "Route features gradually from a monolith to new services behind a facade until the monolith can be retired."
+  },
+  {
+   "id": "f4",
+   "kind": "definition",
+   "front": "CDC",
+   "back": "Change data capture: streaming changes after the initial full load so source and target stay in sync."
+  },
+  {
+   "id": "f5",
+   "kind": "concept",
+   "front": "Order of a database cutover",
+   "back": "Full load and CDC, freeze writes, drain lag to zero, validate, switch application, hold source for rollback."
+  },
+  {
+   "id": "f6",
+   "kind": "concept",
+   "front": "What should wave 1 contain?",
+   "back": "Low-complexity apps with no dependencies, to prove the process and tooling."
+  },
+  {
+   "id": "f7",
+   "kind": "concept",
+   "front": "Network transfer time formula",
+   "back": "size in MB / (bandwidth in Mbps x utilisation / 8) seconds. 50 TB at 100 Mbps and 70% is about 69.4 days."
+  },
+  {
+   "id": "f8",
+   "kind": "concept",
+   "front": "Why lower DNS TTL before cutover?",
+   "back": "So clients switch (and can switch back) quickly; the repo sets 60 seconds 24 hours ahead."
+  },
+  {
+   "id": "f9",
+   "kind": "concept",
+   "front": "Why validate after migrating data?",
+   "back": "Replication lag, excluded tables or type issues can leave gaps; compare row counts and checksums."
+  },
+  {
+   "id": "f10",
+   "kind": "concept",
+   "front": "Retain vs Retire",
+   "back": "Retire decommissions the app; Retain keeps it where it is for now. Neither belongs in a migration wave."
+  }
+ ]
+}

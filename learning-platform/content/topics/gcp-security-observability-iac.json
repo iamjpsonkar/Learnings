@@ -1,0 +1,1258 @@
+{
+ "id": "gcp-security-observability-iac",
+ "summary": "Workload Identity Federation, Secret Manager, KMS, Cloud Armor, VPC-SC, Cloud Logging/Monitoring/Trace and Terraform on GCP, with verified fixes to the repo's examples.",
+ "minutes": 50,
+ "tags": [
+  "gcp",
+  "workload identity federation",
+  "secret manager",
+  "kms",
+  "cloud armor",
+  "vpc service controls",
+  "observability",
+  "terraform"
+ ],
+ "sources": [
+  {
+   "path": "Cloud-Learnings/07-gcp/02-iam/workload-identity-federation.md",
+   "note": "WIF for GitHub, AWS and GKE"
+  },
+  {
+   "path": "Cloud-Learnings/07-gcp/09-security/README.md",
+   "note": "Security overview"
+  },
+  {
+   "path": "Cloud-Learnings/07-gcp/09-security/secret-manager.md",
+   "note": "Secret Manager"
+  },
+  {
+   "path": "Cloud-Learnings/07-gcp/09-security/cloud-kms.md",
+   "note": "Cloud KMS and CMEK"
+  },
+  {
+   "path": "Cloud-Learnings/07-gcp/09-security/cloud-armor.md",
+   "note": "Cloud Armor"
+  },
+  {
+   "path": "Cloud-Learnings/07-gcp/09-security/vpc-service-controls.md",
+   "note": "VPC-SC"
+  },
+  {
+   "path": "Cloud-Learnings/07-gcp/10-observability/README.md",
+   "note": "Observability overview"
+  },
+  {
+   "path": "Cloud-Learnings/07-gcp/10-observability/cloud-logging.md",
+   "note": "Cloud Logging"
+  },
+  {
+   "path": "Cloud-Learnings/07-gcp/10-observability/cloud-monitoring.md",
+   "note": "Cloud Monitoring"
+  },
+  {
+   "path": "Cloud-Learnings/07-gcp/10-observability/cloud-trace.md",
+   "note": "Cloud Trace"
+  },
+  {
+   "path": "Cloud-Learnings/07-gcp/11-iac/README.md",
+   "note": "IaC tool selection"
+  },
+  {
+   "path": "Cloud-Learnings/07-gcp/11-iac/terraform-gcp.md",
+   "note": "Terraform on GCP"
+  }
+ ],
+ "recap": {
+  "summary": "Use keyless identity (WIF), store values in Secret Manager and keys in KMS, protect the edge with Cloud Armor and the data with VPC-SC (both introduced in non-blocking mode), watch with structured logs, metrics and traces, and codify everything in Terraform with safe CI.",
+  "keyPoints": [
+   "WIF replaces key files for CI",
+   "Attribute conditions limit who can federate",
+   "Per-secret secretAccessor",
+   "Cache secrets with a TTL",
+   "KMS keeps key material; CMEK for services",
+   "Preview Armor rules; dry-run VPC-SC",
+   "Structured logs, log-based metrics, alerts",
+   "Terraform: remote state, saved plan, pipefail"
+  ],
+  "definitions": [
+   {
+    "term": "Workload identity pool",
+    "meaning": "Container for external identity providers used for federation."
+   },
+   {
+    "term": "Service perimeter",
+    "meaning": "VPC-SC boundary around projects and Google APIs."
+   },
+   {
+    "term": "Log sink",
+    "meaning": "Export of matching logs to Storage, BigQuery or Pub/Sub."
+   },
+   {
+    "term": "Span",
+    "meaning": "One timed operation in a distributed trace."
+   },
+   {
+    "term": "Terraform state",
+    "meaning": "Record mapping configuration to real resources."
+   }
+  ]
+ },
+ "sections": [
+  {
+   "id": "intro",
+   "kind": "intro",
+   "title": "Protect it, watch it, codify it",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "This lesson covers the layer that makes a GCP deployment production-worthy: **security** (Secret Manager, Cloud KMS, Cloud Armor, VPC Service Controls), **observability** (Cloud Logging, Monitoring, Trace) and **infrastructure as code** (Terraform). It also covers **Workload Identity Federation (WIF)**, which lets outside systems such as GitHub Actions authenticate without key files.\n\nA good mental model is four questions: *Who are you?* (IAM, WIF) *What secrets and keys do you hold?* (Secret Manager, KMS) *Who can reach you and your data?* (Cloud Armor, VPC-SC) *Can you see and reproduce it?* (observability, Terraform)."
+    },
+    {
+     "t": "compare",
+     "title": "Security services at a glance",
+     "columns": [
+      "Secret Manager",
+      "Cloud KMS",
+      "Cloud Armor",
+      "VPC Service Controls"
+     ],
+     "rows": [
+      {
+       "label": "Protects",
+       "cells": [
+        "Secret values (passwords, API keys, certs)",
+        "Cryptographic keys",
+        "HTTP/S apps behind a load balancer",
+        "Data from leaving a perimeter"
+       ]
+      },
+      {
+       "label": "Question it answers",
+       "cells": [
+        "Where do I store this value safely?",
+        "Who can encrypt or decrypt with this key?",
+        "Which requests may reach my app?",
+        "Which APIs and projects may talk across the boundary?"
+       ]
+      },
+      {
+       "label": "AWS twin (repo)",
+       "cells": [
+        "Secrets Manager",
+        "KMS",
+        "WAF + Shield Advanced",
+        "none listed"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "why",
+   "kind": "why",
+   "title": "Why each layer exists",
+   "level": "intermediate",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "IAM says who may call an API, but it does not stop a stolen credential used from the internet (VPC-SC and access levels help), a password committed to Git (Secret Manager helps), a flood of malicious HTTP requests (Cloud Armor), or a mystery outage you cannot see into (observability). Terraform makes the whole setup repeatable and reviewable, so a fix is a code change instead of a console click.\n\nNo single layer is enough. The repo's notes stack them: least-privilege service accounts, secrets by reference, a WAF in front, perimeter around data, and logs and alerts behind everything."
+    }
+   ]
+  },
+  {
+   "id": "wif",
+   "kind": "how",
+   "title": "Workload Identity Federation: keyless CI/CD",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "WIF lets a workload outside GCP trade its own identity token for short-lived Google credentials. A **workload identity pool** holds a **provider** (for GitHub, an OIDC provider with issuer `https://token.actions.githubusercontent.com`). An **attribute mapping** turns token claims into attributes, and an **attribute condition** rejects tokens you do not trust (for example any repository other than yours). You then grant `roles/iam.workloadIdentityUser` on a service account to the pool's principal."
+    },
+    {
+     "t": "stepper",
+     "title": "GitHub Actions to Google, no key file",
+     "steps": [
+      {
+       "title": "Job requests an OIDC token",
+       "text": "The workflow has `permissions: id-token: write` so GitHub issues a signed JWT describing the repo and ref.",
+       "highlight": [
+        "gh"
+       ]
+      },
+      {
+       "title": "Pool and provider validate it",
+       "text": "The provider checks the token against GitHub's issuer, maps claims to attributes and applies the attribute condition.",
+       "highlight": [
+        "pool"
+       ]
+      },
+      {
+       "title": "Principal is matched",
+       "text": "The token's attributes become a principal (a single subject or a `principalSet` for a repository).",
+       "highlight": [
+        "pool",
+        "sa"
+       ]
+      },
+      {
+       "title": "Impersonate the service account",
+       "text": "Because the principal holds `roles/iam.workloadIdentityUser`, the action gets a short-lived token as the service account.",
+       "highlight": [
+        "sa"
+       ]
+      },
+      {
+       "title": "Deploy",
+       "text": "The job uses that token to push images and deploy; the service account's roles limit what it can do.",
+       "highlight": [
+        "api"
+       ]
+      }
+     ],
+     "diagram": {
+      "direction": "LR",
+      "nodes": [
+       {
+        "id": "gh",
+        "label": "GitHub Actions job",
+        "detail": "Presents an OIDC JWT.",
+        "group": "ext"
+       },
+       {
+        "id": "pool",
+        "label": "Pool + OIDC provider",
+        "detail": "Validates token, maps attributes, enforces condition.",
+        "group": "iam"
+       },
+       {
+        "id": "sa",
+        "label": "Service account",
+        "detail": "Holds deploy roles such as run.developer.",
+        "group": "iam"
+       },
+       {
+        "id": "api",
+        "label": "GCP APIs",
+        "detail": "Cloud Run, Artifact Registry, GKE.",
+        "group": "svc"
+       }
+      ],
+      "edges": [
+       [
+        "gh",
+        "pool"
+       ],
+       [
+        "pool",
+        "sa",
+        "workloadIdentityUser"
+       ],
+       [
+        "sa",
+        "api",
+        "short-lived token"
+       ]
+      ]
+     }
+    },
+    {
+     "t": "code",
+     "lang": "bash",
+     "code": "gcloud iam workload-identity-pools providers create-oidc github-provider \\\n    --location=global \\\n    --workload-identity-pool=github-pool \\\n    --issuer-uri=\"https://token.actions.githubusercontent.com\" \\\n    --attribute-mapping=\"google.subject=assertion.sub,attribute.repository=assertion.repository\" \\\n    --attribute-condition=\"assertion.repository == 'my-org/my-app'\" \\\n    --project=$PROJECT",
+     "caption": "Provider with an attribute condition (trimmed from 02-iam/workload-identity-federation.md).",
+     "file": "Cloud-Learnings/07-gcp/02-iam/workload-identity-federation.md"
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "def allowed(claims, repo=\"my-org/my-app\", ref=None):\n    \"\"\"Toy model of an attribute condition: repository must match; optionally the ref too.\"\"\"\n    if claims.get(\"repository\") != repo:\n        return False\n    return ref is None or claims.get(\"ref\") == ref\n\nmine_main = {\"repository\": \"my-org/my-app\", \"ref\": \"refs/heads/main\"}\nmine_pr = {\"repository\": \"my-org/my-app\", \"ref\": \"refs/pull/12/merge\"}\nother = {\"repository\": \"evil/fork\", \"ref\": \"refs/heads/main\"}\n\nprint(allowed(mine_main), allowed(mine_pr), allowed(other))\nprint(allowed(mine_main, ref=\"refs/heads/main\"), allowed(mine_pr, ref=\"refs/heads/main\"))",
+     "caption": "Supplement: why a repository-only condition still trusts pull-request runs of your own repo."
+    },
+    {
+     "t": "reveal",
+     "prompt": "The repo's workflow runs on both `push` and `pull_request` to main and deploys to Cloud Run on every run. What is the risk?",
+     "hint": "Who triggers pull_request runs?",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "The attribute condition only checks the repository, so PR runs from that repository can also impersonate the deploy service account. Restrict the binding to the main-branch subject (the repo shows a `principal://.../subject/repo:...` example), or split a no-deploy PR job from a deploy job on `push`."
+      }
+     ]
+    },
+    {
+     "t": "callout",
+     "tone": "warn",
+     "title": "Verified issues in the WIF note",
+     "text": "(1) The AWS provider example ends a line with `--account-id=\"123456789012\" \\  # AWS Account ID`, the trailing-comment-after-backslash pattern that breaks line continuation in bash (we demonstrated this with a small bash script). (2) The deploy workflow triggers on `pull_request` as well as `push` and deploys in the same job; combined with a repository-only condition, that is a design risk (reading of the YAML, not a run failure)."
+    }
+   ]
+  },
+  {
+   "id": "secrets",
+   "kind": "concepts",
+   "title": "Secret Manager and Cloud KMS",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "**Secret Manager** stores secret values with **versions**, IAM per secret, audit logs and optional rotation notifications. Grant `roles/secretmanager.secretAccessor` on the single secret, not the project. **Cloud KMS** manages keys in a hierarchy: key ring (regional) containing keys, which have versions; key material never leaves KMS. **CMEK** (customer-managed encryption keys) lets services such as Cloud Storage and BigQuery encrypt with your key, after you grant their service agent `roles/cloudkms.cryptoKeyEncrypterDecrypter`."
+    },
+    {
+     "t": "compare",
+     "title": "Secret Manager vs KMS",
+     "columns": [
+      "Secret Manager",
+      "Cloud KMS"
+     ],
+     "rows": [
+      {
+       "label": "You store",
+       "cells": [
+        "A value you retrieve (password, API key)",
+        "A key you use via API; you never see the key material"
+       ]
+      },
+      {
+       "label": "Typical call",
+       "cells": [
+        "`access_secret_version`",
+        "`encrypt` / `decrypt` / sign"
+       ]
+      },
+      {
+       "label": "Rotation",
+       "cells": [
+        "New version; consumers must fetch it",
+        "New key version; old versions can still decrypt"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "import functools\n\nclass FakeSecretClient:\n    \"\"\"Stands in for Secret Manager: 'latest' moves when a new version is added.\"\"\"\n    def __init__(self):\n        self.versions = [\"pw-v1\"]\n    def rotate(self, value):\n        self.versions.append(value)\n    def access(self, version):\n        return self.versions[-1] if version == \"latest\" else self.versions[int(version) - 1]\n\nclient = FakeSecretClient()\n\n@functools.lru_cache(maxsize=None)\ndef get_secret(version=\"latest\"):\n    return client.access(version)\n\nprint(get_secret())\nclient.rotate(\"pw-v2\")\nprint(get_secret())          # stale: cached forever\nprint(client.access(\"latest\"))  # what Secret Manager would now return\nget_secret.cache_clear()\nprint(get_secret())",
+     "caption": "Mirrors the repo's `@lru_cache` helper in 09-security/secret-manager.md and shows what happens after a rotation."
+    },
+    {
+     "t": "callout",
+     "tone": "warn",
+     "title": "Verified issue: the repo's cache never sees a rotation",
+     "text": "`get_secret` in `09-security/secret-manager.md` is decorated with `@functools.lru_cache(maxsize=None)` and `get_db_config()` calls it with the default `\"latest\"`. The docstring tells you to pin a version in production, but the usage does not. The snippet above reproduces the effect: after a new version is added the process keeps returning the old value until restart. Add a TTL or pin a version and redeploy. Also, its `create_or_update_secret` swallows every exception with `except Exception`, which would hide permission errors."
+    },
+    {
+     "t": "callout",
+     "tone": "warn",
+     "title": "Number to verify: KMS version destruction",
+     "text": "`09-security/cloud-kms.md` says destroying a key version has a '48-hour pending destruction period'. Google's KMS documentation (fetched 2026-11-30) says the default scheduled-for-destruction duration is **30 days** and can be set when a key is created (the local `gcloud kms keys versions destroy --help` text says 24 hours, so the CLI text is also inconsistent). Do not rely on 48 hours; check current docs."
+    },
+    {
+     "t": "reveal",
+     "prompt": "An app needs to read one database password. What is the narrowest IAM grant?",
+     "hint": "Role plus scope.",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "`roles/secretmanager.secretAccessor` on that **one secret** for the app's service account (`gcloud secrets add-iam-policy-binding db-password ...`), not at project level. The repo flags project-level access as 'use sparingly'."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "perimeter",
+   "kind": "concepts",
+   "title": "Cloud Armor and VPC Service Controls",
+   "level": "advanced",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "**Cloud Armor** is a WAF and DDoS service attached to a backend service of an external load balancer. A **security policy** holds rules ordered by priority (lowest number first) with a default rule at priority `2147483647`. The repo shows IP allow lists, geo rules, rate limiting, preconfigured WAF rules (SQLi, XSS, RCE, LFI) and **preview mode** to log what a rule would block before enforcing it.\n\n**VPC Service Controls (VPC-SC)** draw a **perimeter** around projects and Google APIs (for example BigQuery and Cloud Storage) to stop data exfiltration even with valid credentials. **Access levels** (IP ranges, device trust) and **ingress/egress rules** define exceptions."
+    },
+    {
+     "t": "compare",
+     "title": "Cloud Armor vs VPC-SC vs firewall rules",
+     "columns": [
+      "Cloud Armor",
+      "VPC-SC",
+      "VPC firewall"
+     ],
+     "rows": [
+      {
+       "label": "Layer",
+       "cells": [
+        "HTTP/S requests at the load balancer",
+        "Google API calls by principal and project",
+        "Packets to VM IPs and ports"
+       ]
+      },
+      {
+       "label": "Stops",
+       "cells": [
+        "Attacks, bad IPs, floods",
+        "Data leaving the perimeter",
+        "Unwanted network connections"
+       ]
+      },
+      {
+       "label": "Rollout aid",
+       "cells": [
+        "Preview mode",
+        "Dry-run perimeter",
+        "Disable rule / flow logs"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "code",
+     "lang": "bash",
+     "code": "# preview mode: log matches without blocking\ngcloud compute security-policies rules update 1000 \\\n    --security-policy=waf-my-app \\\n    --preview\n\n# then inspect in Cloud Logging:\n# jsonPayload.enforcedSecurityPolicy.outcome=\"PREVIEW\"",
+     "caption": "Cloud Armor preview mode (09-security/cloud-armor.md).",
+     "file": "Cloud-Learnings/07-gcp/09-security/cloud-armor.md"
+    },
+    {
+     "t": "callout",
+     "tone": "warn",
+     "title": "Verified error in the VPC-SC note: the 'dry-run' commands",
+     "text": "`09-security/vpc-service-controls.md` creates `my-app-perimeter-dryrun` with `perimeters create ... --perimeter-type=regular` and then 'converts dry-run to enforced' with `perimeters update --enable-restriction`. In the local gcloud (v590.0.0) `perimeters create --help` has no dry-run flag (the `--perimeter-type` default is `regular`), and `perimeters update --help` lists no `--enable-restriction` flag. Dry-run is a separate command group: `gcloud access-context-manager perimeters dry-run create|update|describe|enforce|drop`. As written, the first command would create an **enforced** perimeter, so the 'test before blocking' step is not a test. Use the `dry-run` group."
+    },
+    {
+     "t": "reveal",
+     "prompt": "Why start both Cloud Armor and VPC-SC rollouts in a non-blocking mode?",
+     "hint": "What if a legitimate request matches?",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "A wrong rule blocks real users or breaks pipelines. Preview mode (Cloud Armor) and dry-run perimeters (VPC-SC) log what would be blocked, so you tune rules from real traffic before enforcing."
+      }
+     ]
+    },
+    {
+     "t": "expand",
+     "title": "Rule ordering and rate limits in Cloud Armor",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "Rules are evaluated by priority, and a matching rule's action is applied. The repo places a catch-all rate-limit rule (priority 400, `conform-action=allow`) before a stricter auth-endpoint rule (500) and the WAF rules (1000+). **I am not sure** whether a conforming request stops evaluation at rule 400 and so skips the later rules; the Cloud Armor rate-limiting page we fetched does not say. Verify with preview mode and request logs before trusting this ordering, and put the narrowest, most important rules at the lowest numbers."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "observability",
+   "kind": "how",
+   "title": "Observability: logs, metrics and traces",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Cloud Run and GKE send anything written to stdout/stderr to **Cloud Logging**; if that line is JSON with fields such as `severity` and `message`, Logging indexes the fields as a **structured log** (`jsonPayload.order_id=\"ord_001\"`). **Log-based metrics** turn matching log lines into numbers, **Cloud Monitoring** alerts on metrics and runs **uptime checks**, and **Cloud Trace** records a request's path as **spans** across services using OpenTelemetry. **Sinks** export logs to Cloud Storage, BigQuery or Pub/Sub."
+    },
+    {
+     "t": "diagram",
+     "title": "The three signals",
+     "direction": "LR",
+     "nodes": [
+      {
+       "id": "app",
+       "label": "Application",
+       "detail": "Writes JSON logs, records metrics, creates spans.",
+       "group": "app"
+      },
+      {
+       "id": "log",
+       "label": "Cloud Logging",
+       "detail": "Stores logs; sinks export; log-based metrics derive counters.",
+       "group": "obs"
+      },
+      {
+       "id": "mon",
+       "label": "Cloud Monitoring",
+       "detail": "Metrics, dashboards, alerting policies, uptime checks.",
+       "group": "obs"
+      },
+      {
+       "id": "trace",
+       "label": "Cloud Trace",
+       "detail": "Distributed traces: where did this request spend time?",
+       "group": "obs"
+      },
+      {
+       "id": "sink",
+       "label": "Sinks",
+       "detail": "Cloud Storage (archive), BigQuery (analysis), Pub/Sub (SIEM).",
+       "group": "store"
+      },
+      {
+       "id": "chan",
+       "label": "Notification channel",
+       "detail": "Email or other channel that receives alerts.",
+       "group": "alert"
+      }
+     ],
+     "edges": [
+      [
+       "app",
+       "log",
+       "stdout JSON"
+      ],
+      [
+       "app",
+       "mon",
+       "OTel metrics"
+      ],
+      [
+       "app",
+       "trace",
+       "OTel spans"
+      ],
+      [
+       "log",
+       "sink"
+      ],
+      [
+       "log",
+       "mon",
+       "log-based metric"
+      ],
+      [
+       "mon",
+       "chan",
+       "alert"
+      ]
+     ]
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "import json\nimport logging\nimport io\n\nclass StructuredLogHandler(logging.Handler):\n    \"\"\"Condensed from 10-observability/cloud-logging.md.\"\"\"\n    SKIP = set(logging.LogRecord(\"x\", 0, \"p\", 0, \"m\", (), None).__dict__) | {\"message\", \"asctime\"}\n    def __init__(self, stream):\n        super().__init__()\n        self.stream = stream\n    def emit(self, record):\n        entry = {\"severity\": record.levelname, \"message\": record.getMessage()}\n        entry.update({k: v for k, v in record.__dict__.items() if k not in self.SKIP})\n        self.stream.write(json.dumps(entry) + \"\\n\")\n\nbuf = io.StringIO()\nlog = logging.getLogger(\"demo\")\nlog.addHandler(StructuredLogHandler(buf))\nlog.setLevel(logging.INFO)\nlog.info(\"Order created\", extra={\"order_id\": \"ord_001\", \"amount\": 99.99})\nprint(buf.getvalue().strip())",
+     "caption": "Runnable condensation of the repo's structured-logging handler: `extra` fields become JSON fields."
+    },
+    {
+     "t": "compare",
+     "title": "Which signal answers which question?",
+     "columns": [
+      "Logs",
+      "Metrics",
+      "Traces"
+     ],
+     "rows": [
+      {
+       "label": "Question",
+       "cells": [
+        "What happened to order ord_001?",
+        "Is the error rate or latency rising?",
+        "Which service in the chain is slow?"
+       ]
+      },
+      {
+       "label": "Shape",
+       "cells": [
+        "Discrete events",
+        "Numbers over time",
+        "Spans with parent/child timing"
+       ]
+      },
+      {
+       "label": "GCP service",
+       "cells": [
+        "Cloud Logging",
+        "Cloud Monitoring",
+        "Cloud Trace"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "reveal",
+     "prompt": "Your Cloud Run error rate alert never fires, but users see 500s. Where do you look first?",
+     "hint": "Is the alert looking at the right numbers?",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "Check that the alert's metric filter matches the real label values (for example `response_code_class`), that the notification channel exists and is attached, and that the policy is enabled. A log-based metric can be a second way to count 5xx responses from log lines."
+      }
+     ]
+    },
+    {
+     "t": "callout",
+     "tone": "warn",
+     "title": "Verified issues in the observability notes",
+     "text": "(1) `10-observability/cloud-monitoring.md` creates an uptime check with `gcloud monitoring uptime create ... --hostname --http-check-path --monitored-resource-type --use-ssl --content-match-type --content-match`. In local gcloud v590.0.0 none of those flags exist in `gcloud monitoring uptime create --help`; the command takes the check name and flags such as `--resource-type`, `--resource-labels`, `--path`, `--protocol`, `--validate-ssl`, `--matcher-type` and `--matcher-content`. Re-check against `--help` for your version. (2) `10-observability/cloud-trace.md` lists `gcloud trace list`, but the local gcloud reports `Invalid choice: 'trace'`; treat the Trace Explorer or the API as the supported route and verify in current docs."
+    },
+    {
+     "t": "expand",
+     "title": "Trace correlation and percentile alerts",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "The repo logs a `trace_id` field. For Cloud Logging to link a log line to a trace you generally use the special `logging.googleapis.com/trace` field (check the Cloud Logging docs for the exact format); a plain `trace_id` field is just data. The latency alert in the repo takes `ALIGN_PERCENTILE_99` per series and then `REDUCE_MEAN` across series, which averages p99 values rather than computing a fleet-wide p99. That is acceptable for a rough alert but is not a true overall p99."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "iac",
+   "kind": "code",
+   "title": "Infrastructure as code with Terraform",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "The repo recommends **Terraform** for GCP (Pulumi, Config Connector and gcloud scripts are the alternatives; Deployment Manager is marked deprecated). A project keeps **state** in a versioned GCS bucket, enables APIs with `google_project_service`, and defines the VPC, subnets with secondary ranges, Cloud NAT, service accounts and a GKE Autopilot cluster. CI runs `fmt -check`, `validate` and `plan`, comments the plan on the pull request, and applies only on `main`."
+    },
+    {
+     "t": "code",
+     "lang": "hcl",
+     "code": "terraform {\n  required_version = \">= 1.7\"\n  required_providers {\n    google = {\n      source  = \"hashicorp/google\"\n      version = \"~> 5.0\"\n    }\n  }\n  backend \"gcs\" {\n    bucket = \"my-app-prod-tf-state\"\n    prefix = \"terraform/state\"\n  }\n}\n\nresource \"google_project_service\" \"apis\" {\n  for_each           = toset(local.apis)\n  project            = var.project_id\n  service            = each.value\n  disable_on_destroy = false\n}",
+     "caption": "State in GCS and API enablement (from 11-iac/terraform-gcp.md; trimmed).",
+     "file": "Cloud-Learnings/07-gcp/11-iac/terraform-gcp.md"
+    },
+    {
+     "t": "code",
+     "lang": "yaml",
+     "code": "      - name: Terraform Plan\n        id: plan\n        shell: bash\n        run: |\n          terraform plan \\\n            -var=\"project_id=${{ vars.GCP_PROJECT_ID }}\" \\\n            -var=\"environment=${{ vars.ENVIRONMENT }}\" \\\n            -out=tfplan \\\n            -no-color 2>&1 | tee plan-output.txt",
+     "caption": "Plan step with `shell: bash` so `pipefail` applies (see the warning below)."
+    },
+    {
+     "t": "callout",
+     "tone": "warn",
+     "title": "Verified issue in the Terraform workflow",
+     "text": "In `11-iac/terraform-gcp.md` the plan step pipes `terraform plan ... | tee plan-output.txt` with no `shell:` set. GitHub's workflow-syntax docs (fetched 2026-11-30) say the Linux default is `bash -e {0}`, while an explicit `shell: bash` runs with `-eo pipefail`. Without `pipefail` the pipeline's status is `tee`'s, so a failed plan can look successful. We confirmed the shell behaviour locally: `bash -e -c 'false | tee /dev/null; echo continued'` prints `continued`. Add `shell: bash` (as in the snippet above) or `set -o pipefail`."
+    },
+    {
+     "t": "reveal",
+     "prompt": "Why enable `versioning` on the state bucket and never edit state by hand?",
+     "hint": "What does state record?",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "State maps your code to real resources. Versioning lets you recover from a corrupted or overwritten state file; hand edits can orphan or duplicate resources. Use `terraform` commands and remote locking features instead."
+      }
+     ]
+    },
+    {
+     "t": "expand",
+     "title": "Workspaces, plans and safe applies",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "The repo's workflow saves `-out=tfplan` and later applies that exact plan, which keeps what was reviewed identical to what is applied. `terraform workspace` can keep separate state per environment. The provider's `default_labels` (labels applied to every resource) support cost attribution. Provider versions, `required_version` and resource arguments change: pin versions and check provider docs."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "mistakes",
+   "kind": "mistakes",
+   "title": "Common mistakes",
+   "level": "intermediate",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "The pitfalls: broad Secret Manager grants, caching secrets forever, trusting a perimeter or WAF rule you never previewed, repository-only WIF conditions, and CI steps that hide failures behind a pipe."
+    }
+   ]
+  },
+  {
+   "id": "best",
+   "kind": "best-practices",
+   "title": "Best practices",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "- No key files: WIF for CI, Workload Identity for GKE, attached service accounts for Cloud Run.\n- Per-secret `secretAccessor` grants; rotate by adding versions and refresh consumers.\n- CMEK only where a requirement calls for it; grant the service agent minimal key access.\n- Start Cloud Armor and VPC-SC in preview or dry-run; enforce after reviewing logs.\n- Structured JSON logs, log-based metrics for key events, alerts with a real notification channel.\n- Terraform: remote versioned state, saved plans, `fmt`/`validate` in CI, `pipefail` in pipelines."
+    }
+   ]
+  },
+  {
+   "id": "advanced",
+   "kind": "advanced",
+   "title": "Going deeper",
+   "level": "advanced",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "expand",
+     "title": "Sinks and retention",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "A **sink** needs its writer identity granted access on the destination (the repo grants `roles/storage.objectCreator` to the sink's `writerIdentity`). `_Default` bucket retention is 30 days and `_Required` 400 days per the repo; a custom bucket can use `--retention-days` and `--locked`. Quoted defaults can change: check current docs."
+      }
+     ]
+    },
+    {
+     "t": "expand",
+     "title": "VPC-SC ingress and egress rules",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "Even inside a perimeter you sometimes need controlled crossings. Ingress rules allow named identities from other projects to call specific services on protected resources; egress rules let protected identities reach services outside. Violations show in audit logs as 403 with `VpcServiceControlAuditMetadata`; the repo creates a log-based metric on that filter."
+      }
+     ]
+    },
+    {
+     "t": "expand",
+     "title": "Other security services named in the repo",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "The security README also lists Security Command Center, Binary Authorization and Access Context Manager in its overview table. They are only named there, so use current Google documentation to study them."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "related",
+   "kind": "related",
+   "title": "Where next",
+   "level": "beginner",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Pair this with the cloud security and observability lessons, and with infrastructure-as-code fundamentals. Revisit the GCP core services lesson for IAM and networking details."
+    }
+   ]
+  }
+ ],
+ "mistakes": [
+  {
+   "id": "m1",
+   "title": "Granting secretAccessor at project level",
+   "wrong": "Project-level access is simpler and fine.",
+   "why": "The workload can read every secret in the project.",
+   "fix": "Bind the role per secret to the one service account that needs it."
+  },
+  {
+   "id": "m2",
+   "title": "Caching secrets for the process lifetime",
+   "wrong": "A secret read once is good forever.",
+   "why": "After rotation the process keeps the old value until restart.",
+   "fix": "Use a TTL, pin versions and redeploy, or fetch on use."
+  },
+  {
+   "id": "m3",
+   "title": "Enforcing a WAF rule or perimeter without preview",
+   "wrong": "Rules are obviously right, so enforce immediately.",
+   "why": "Legitimate users and pipelines get blocked.",
+   "fix": "Use Cloud Armor preview mode and VPC-SC dry-run (the `dry-run` command group), then enforce."
+  },
+  {
+   "id": "m4",
+   "title": "Trusting only the repository in a WIF condition",
+   "wrong": "Any run from my repo is safe to deploy.",
+   "why": "Pull-request runs satisfy the same condition.",
+   "fix": "Bind to the main-branch subject or restrict the workflow to push events."
+  },
+  {
+   "id": "m5",
+   "title": "Piping CI commands to tee without pipefail",
+   "wrong": "A failed command always fails the step.",
+   "why": "Without pipefail the pipeline returns tee's exit status.",
+   "fix": "Set `shell: bash` or `set -o pipefail`."
+  }
+ ],
+ "quiz": [
+  {
+   "id": "q1",
+   "type": "mcq",
+   "kind": "concept",
+   "difficulty": 1,
+   "prompt": "What does Workload Identity Federation let a GitHub Actions job do?",
+   "options": [
+    "Download a service account key automatically",
+    "Authenticate to GCP using its OIDC token without a key file",
+    "Bypass IAM entirely",
+    "Run inside the Google network"
+   ],
+   "answer": 1,
+   "explain": "It exchanges the job's OIDC token for short-lived Google credentials, so no key file is needed.",
+   "wrong": {
+    "0": "The point is to avoid key files.",
+    "2": "IAM roles on the service account still apply.",
+    "3": "It is an identity exchange, not network placement."
+   },
+   "hint": "Think keyless."
+  },
+  {
+   "id": "q2",
+   "type": "tf",
+   "kind": "concept",
+   "difficulty": 1,
+   "prompt": "True or false: Cloud KMS lets you read the key material of a CryptoKeyVersion to use it in your app.",
+   "answer": false,
+   "explain": "False. Key material never leaves KMS; you call encrypt/decrypt/sign.",
+   "hint": "Who holds the key?"
+  },
+  {
+   "id": "q3",
+   "type": "mcq",
+   "kind": "concept",
+   "difficulty": 1,
+   "prompt": "Which role should a workload get to read ONE secret?",
+   "options": [
+    "`roles/owner` on the project",
+    "`roles/secretmanager.admin` on the project",
+    "`roles/viewer` on the project",
+    "`roles/secretmanager.secretAccessor` on the secret"
+   ],
+   "answer": 3,
+   "explain": "`roles/secretmanager.secretAccessor` bound on that secret.",
+   "wrong": {
+    "0": "Far too broad.",
+    "1": "Admin can manage all secrets.",
+    "2": "Viewer does not grant reading secret payloads and is project-wide."
+   },
+   "hint": "Narrowest scope."
+  },
+  {
+   "id": "q4",
+   "type": "tf",
+   "kind": "scenario",
+   "difficulty": 2,
+   "prompt": "True or false: in `gcloud access-context-manager perimeters create`, adding `--perimeter-type=regular` creates a dry-run perimeter.",
+   "answer": false,
+   "explain": "False. `regular` is the default type; dry-run uses the separate `perimeters dry-run` command group.",
+   "hint": "Which command group is for dry-run?"
+  },
+  {
+   "id": "q5",
+   "type": "mcq",
+   "kind": "scenario",
+   "difficulty": 2,
+   "prompt": "After a secret rotation your app still uses the old password until restarted. The code uses `@lru_cache` around `access_secret_version('latest')`. Why?",
+   "options": [
+    "Secret Manager keeps serving the old version",
+    "The cache never expires, so it never re-reads `latest`",
+    "IAM propagation is slow",
+    "KMS has not rotated the key"
+   ],
+   "answer": 1,
+   "explain": "The cache stores the first value for the process lifetime.",
+   "wrong": {
+    "0": "Secret Manager resolves `latest` to the newest enabled version on each call.",
+    "2": "IAM is unrelated to the value returned.",
+    "3": "KMS is not involved here."
+   },
+   "hint": "What does the cache key include?"
+  },
+  {
+   "id": "q6",
+   "type": "multi",
+   "kind": "concept",
+   "difficulty": 2,
+   "prompt": "Which statements about Cloud Armor are true per the repo? Pick all that apply.",
+   "options": [
+    "Rules are evaluated lowest priority number first",
+    "The default rule has priority 2147483647",
+    "Preview mode blocks traffic more aggressively",
+    "It attaches to a backend service behind a load balancer"
+   ],
+   "answer": [
+    0,
+    1,
+    3
+   ],
+   "explain": "Lowest priority number first, default rule 2147483647, preview mode logs without blocking.",
+   "wrong": {
+    "2": "Preview logs matches without blocking."
+   },
+   "hint": "Re-read ordering and preview."
+  },
+  {
+   "id": "q7",
+   "type": "mcq",
+   "kind": "debug",
+   "difficulty": 2,
+   "prompt": "A CI step shows green even though Terraform failed to plan. What is the likely cause?",
+   "code": {
+    "lang": "yaml",
+    "code": "- name: Terraform Plan\n  run: |\n    terraform plan -out=tfplan -no-color 2>&1 | tee plan-output.txt"
+   },
+   "options": [
+    "`-no-color` hides errors",
+    "The default shell has no pipefail, so the pipeline status is tee's",
+    "`-out` is invalid in CI",
+    "tee deletes the plan"
+   ],
+   "answer": 1,
+   "explain": "`terraform plan | tee` without pipefail returns tee's exit code.",
+   "wrong": {
+    "0": "It only strips color codes.",
+    "2": "`-out` is valid and used in the repo.",
+    "3": "tee only copies output."
+   },
+   "hint": "Which command's status counts?"
+  },
+  {
+   "id": "q8",
+   "type": "short",
+   "kind": "concept",
+   "difficulty": 2,
+   "prompt": "What Cloud Logging feature exports logs to BigQuery, Cloud Storage or Pub/Sub?",
+   "accept": [
+    "sink",
+    "log sink"
+   ],
+   "modelAnswer": "A log sink (the sink's writer identity needs access to the destination).",
+   "explain": "A log sink.",
+   "hint": "Router to a destination."
+  },
+  {
+   "id": "q9",
+   "type": "mcq",
+   "kind": "scenario",
+   "difficulty": 3,
+   "prompt": "You want to stop a compromised, valid credential from copying BigQuery data to an outside project. Which control fits?",
+   "options": [
+    "A VPC firewall deny rule",
+    "Cloud Armor rate limiting",
+    "A VPC Service Controls perimeter around the project",
+    "A longer secret rotation period"
+   ],
+   "answer": 2,
+   "explain": "VPC Service Controls: a perimeter blocks API-level data exfiltration even with valid credentials.",
+   "wrong": {
+    "0": "Firewalls filter IP traffic to VMs, not BigQuery API access.",
+    "1": "Armor protects HTTP apps behind a load balancer.",
+    "3": "Rotation does not stop exfiltration with a valid credential."
+   },
+   "hint": "API-level boundary."
+  },
+  {
+   "id": "q10",
+   "type": "mcq",
+   "kind": "code",
+   "difficulty": 3,
+   "prompt": "Which command is the supported way in gcloud to try a VPC-SC perimeter without enforcing it?",
+   "code": {
+    "lang": "bash",
+    "code": "gcloud access-context-manager perimeters dry-run create my-perimeter \\\n    --policy=$POLICY \\\n    --resources=projects/$PROJECT_NUMBER \\\n    --restricted-services=storage.googleapis.com"
+   },
+   "options": [
+    "`perimeters create --dry-run`",
+    "`perimeters update --enable-restriction`",
+    "`perimeters dry-run create`",
+    "`policies create --dry-run`"
+   ],
+   "answer": 2,
+   "explain": "The `perimeters dry-run` group, e.g. `perimeters dry-run create`.",
+   "wrong": {
+    "0": "There is no such flag on `perimeters create` in the local gcloud help.",
+    "1": "No such flag appears in `perimeters update --help`.",
+    "3": "Policies are containers; they have no dry-run flag."
+   },
+   "hint": "A separate command group."
+  }
+ ],
+ "exercises": [
+  {
+   "id": "e1",
+   "title": "Write the WIF binding",
+   "difficulty": 1,
+   "kind": "concept",
+   "objective": "Choose the principal for a repository vs one branch.",
+   "concepts": [
+    "WIF",
+    "principalSet"
+   ],
+   "statement": "Explain the difference between binding `roles/iam.workloadIdentityUser` to a `principalSet` for `attribute.repository/my-org/my-app` and to a `principal` with the subject `repo:my-org/my-app:ref:refs/heads/main`.",
+   "hints": [
+    "One is a set, one is a single identity.",
+    "Think of PR runs.",
+    "The repo's note says which is more restrictive."
+   ],
+   "expected": "The principalSet admits any token whose attribute.repository matches (including PR runs of that repo). The single-subject principal admits only main-branch runs and is more restrictive.",
+   "checklist": [
+    "Mentioned PR runs",
+    "Named the more restrictive one"
+   ],
+   "solution": [
+    {
+     "t": "md",
+     "text": "`principalSet://.../attribute.repository/my-org/my-app` covers every identity with that attribute value; `principal://.../subject/repo:my-org/my-app:ref:refs/heads/main` is exactly one subject. Prefer the subject for deployment service accounts."
+    }
+   ],
+   "explanation": "Narrower principal means a smaller blast radius if a workflow is abused."
+  },
+  {
+   "id": "e2",
+   "title": "Fix the secret cache",
+   "difficulty": 2,
+   "kind": "code",
+   "objective": "Make cached secrets pick up rotation.",
+   "concepts": [
+    "Secret Manager",
+    "caching",
+    "TTL"
+   ],
+   "statement": "Rewrite `get_secret` so values expire after `ttl` seconds using an injectable clock (so you can test it). Show that after rotation and the TTL, the new value is returned.",
+   "starter": {
+    "lang": "python",
+    "code": "class Cache:\n    def __init__(self, fetch, ttl, now):\n        ...\n    def get(self, key):\n        ...\n"
+   },
+   "hints": [
+    "Store (value, fetched_at).",
+    "Pass a time function for testing.",
+    "Re-fetch when age >= ttl."
+   ],
+   "expected": "The test prints `pw-v1`, `pw-v1` (cached), then `pw-v2` after the clock advances past the TTL.",
+   "checklist": [
+    "Value cached inside TTL",
+    "Refreshed after TTL",
+    "Clock is injectable"
+   ],
+   "solution": [
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "class Cache:\n    def __init__(self, fetch, ttl, now):\n        self.fetch, self.ttl, self.now = fetch, ttl, now\n        self.store = {}\n    def get(self, key):\n        hit = self.store.get(key)\n        if hit and self.now() - hit[1] < self.ttl:\n            return hit[0]\n        value = self.fetch(key)\n        self.store[key] = (value, self.now())\n        return value\n\ndef run():\n    versions = [\"pw-v1\"]\n    clock = [0]\n    cache = Cache(lambda k: versions[-1], ttl=300, now=lambda: clock[0])\n    out = [cache.get(\"db-password\")]\n    versions.append(\"pw-v2\")\n    clock[0] = 100\n    out.append(cache.get(\"db-password\"))\n    clock[0] = 400\n    out.append(cache.get(\"db-password\"))\n    return out\n\nprint(run())"
+    }
+   ],
+   "explanation": "A TTL bounds staleness; injecting the clock keeps the test deterministic.",
+   "extra": "Add jitter so many instances do not refresh at the same instant."
+  },
+  {
+   "id": "e3",
+   "title": "Design a secure delivery pipeline",
+   "difficulty": 3,
+   "kind": "design",
+   "objective": "Combine WIF, Secret Manager, Armor and Terraform.",
+   "concepts": [
+    "WIF",
+    "Secret Manager",
+    "Cloud Armor",
+    "Terraform",
+    "Logging"
+   ],
+   "statement": "Design how a repository deploys a Cloud Run API behind a load balancer: how CI authenticates, where the DB password lives, how traffic is filtered, how infrastructure is changed, and what alerts exist. State rollout steps for the WAF rules.",
+   "hints": [
+    "No key files anywhere.",
+    "Preview before enforce.",
+    "State and plan handling."
+   ],
+   "expected": "WIF to a deploy service account (main-branch subject); runtime service account with per-secret accessor; Armor policy on the backend service rolled out in preview; Terraform with GCS state, saved plan, pipefail; error-rate alert and uptime check.",
+   "checklist": [
+    "No keys",
+    "Per-secret grant",
+    "Preview first",
+    "pipefail/saved plan",
+    "Alert defined"
+   ],
+   "solution": [
+    {
+     "t": "md",
+     "text": "1. **CI auth:** WIF pool and OIDC provider with a repository condition; bind `workloadIdentityUser` to the main-branch subject only.\n2. **Runtime:** Cloud Run service account with `secretAccessor` on `db-password`; app caches with a TTL.\n3. **Edge:** Cloud Armor policy on the backend service; add SQLi/XSS rules in `--preview`, read `PREVIEW` outcomes, then enforce.\n4. **Infra:** Terraform, GCS state with versioning, `fmt/validate/plan -out`, apply only on main, `shell: bash`.\n5. **Observe:** structured JSON logs, a log-based 5xx metric, an alert to an email channel, and an uptime check validated with `gcloud monitoring uptime create --help` first."
+    }
+   ],
+   "explanation": "Each layer fails safe and is introduced in an observable mode.",
+   "extra": "Where would a VPC-SC perimeter go, and what ingress rule would CI need?"
+  }
+ ],
+ "interview": [
+  {
+   "id": "i1",
+   "level": 1,
+   "type": "conceptual",
+   "question": "Why prefer Workload Identity Federation over service account keys for CI?",
+   "hint": "What does a key file risk?",
+   "answer": "WIF swaps the CI system's own short-lived OIDC token for short-lived Google credentials, so there is no long-lived secret to leak or rotate. Access is limited by an attribute condition and the service account's roles.",
+   "keyPoints": [
+    "Short-lived credentials",
+    "No key file",
+    "Attribute condition",
+    "Least-privilege SA"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Store the key in GitHub Secrets",
+     "why": "It is still a long-lived credential"
+    }
+   ],
+   "followups": [
+    {
+     "q": "How do you restrict it to one repo?",
+     "a": "An attribute condition on `assertion.repository` plus a repository-scoped principalSet or a subject-scoped principal."
+    }
+   ]
+  },
+  {
+   "id": "i2",
+   "level": 2,
+   "type": "conceptual",
+   "question": "Secret Manager vs Cloud KMS: when each?",
+   "hint": "Retrieve vs use.",
+   "answer": "Use Secret Manager for values you must retrieve (passwords, API keys, certs). Use KMS for keys you use through encrypt/decrypt/sign without ever seeing the key, and for CMEK on services like Cloud Storage and BigQuery.",
+   "keyPoints": [
+    "Retrieve vs operate",
+    "Key material stays in KMS",
+    "CMEK use case"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Store keys in Secret Manager to encrypt data",
+     "why": "KMS exists so you never handle key bytes"
+    }
+   ]
+  },
+  {
+   "id": "i3",
+   "level": 2,
+   "type": "scenario",
+   "question": "A new Cloud Armor rule might block real customers. How do you roll it out?",
+   "hint": "Observability before enforcement.",
+   "answer": "Create the rule with `--preview`, watch Cloud Logging for `enforcedSecurityPolicy.outcome=\"PREVIEW\"`, tune sensitivity or exclusions, then remove preview. Keep rule ordering in mind.",
+   "keyPoints": [
+    "Preview mode",
+    "Log review",
+    "Tune then enforce"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Enforce and watch support tickets",
+     "why": "Customers become your test suite"
+    }
+   ],
+   "followups": [
+    {
+     "q": "What similar mechanism does VPC-SC have?",
+     "a": "A dry-run perimeter via the `dry-run` command group."
+    }
+   ]
+  },
+  {
+   "id": "i4",
+   "level": 3,
+   "type": "scenario",
+   "question": "Design observability for a Cloud Run API handling payments.",
+   "hint": "Logs, metrics, traces, alerts.",
+   "answer": "Structured JSON logs with request IDs (no secrets or PII), log-based metric for 5xx, an error-rate alert and a latency alert to a notification channel, an uptime check, OpenTelemetry spans through downstream calls, and sinks for audit retention. Alerts should map to user-visible symptoms.",
+   "keyPoints": [
+    "Structured logs",
+    "Metrics and alerts",
+    "Tracing",
+    "Retention/sinks",
+    "No sensitive data in logs"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Log full request bodies for debugging",
+     "why": "Leaks sensitive data"
+    }
+   ],
+   "followups": [
+    {
+     "q": "How do you correlate logs to traces?",
+     "a": "Use the Cloud Logging trace field format from current docs; a plain `trace_id` field is only data."
+    }
+   ]
+  },
+  {
+   "id": "i5",
+   "level": 3,
+   "type": "debugging",
+   "question": "`terraform apply` ran in CI although the plan step failed. Find the bug.",
+   "hint": "Look at the pipe.",
+   "answer": "The plan was piped to `tee` under the default `bash -e` shell, so the step status was tee's and a failed plan was masked. Set `shell: bash` (adds pipefail) or `set -o pipefail`, and gate apply on the plan step succeeding.",
+   "keyPoints": [
+    "Pipeline exit status",
+    "pipefail",
+    "Saved plan gating"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Add `-auto-approve` everywhere",
+     "why": "Does not fix masking and removes review"
+    }
+   ],
+   "followups": [
+    {
+     "q": "Why apply a saved plan?",
+     "a": "It guarantees the applied changes are exactly what was reviewed."
+    }
+   ]
+  }
+ ],
+ "flashcards": [
+  {
+   "id": "f1",
+   "kind": "definition",
+   "front": "Workload Identity Federation",
+   "back": "Lets an outside identity (e.g. GitHub OIDC) get short-lived Google credentials via a pool and provider, with no key file."
+  },
+  {
+   "id": "f2",
+   "kind": "concept",
+   "front": "Attribute condition",
+   "back": "A rule on the provider that rejects tokens not matching, e.g. assertion.repository == 'my-org/my-app'."
+  },
+  {
+   "id": "f3",
+   "kind": "concept",
+   "front": "Per-secret access",
+   "back": "Bind roles/secretmanager.secretAccessor on one secret, not at project level."
+  },
+  {
+   "id": "f4",
+   "kind": "definition",
+   "front": "CMEK",
+   "back": "Customer-managed encryption keys: a service encrypts with your Cloud KMS key; grant its service agent encrypter/decrypter."
+  },
+  {
+   "id": "f5",
+   "kind": "concept",
+   "front": "KMS key hierarchy",
+   "back": "Key ring (regional) > key > key versions; key material never leaves KMS."
+  },
+  {
+   "id": "f6",
+   "kind": "concept",
+   "front": "Cloud Armor rollout",
+   "back": "Add rules in preview mode, read PREVIEW outcomes in logs, then enforce."
+  },
+  {
+   "id": "f7",
+   "kind": "definition",
+   "front": "VPC Service Controls",
+   "back": "A perimeter around projects and Google APIs that stops data exfiltration; use the dry-run group before enforcing."
+  },
+  {
+   "id": "f8",
+   "kind": "definition",
+   "front": "Log-based metric",
+   "back": "A metric computed from log entries matching a filter; used for alerts."
+  },
+  {
+   "id": "f9",
+   "kind": "concept",
+   "front": "Structured logging",
+   "back": "JSON lines on stdout with severity and fields become jsonPayload fields in Cloud Logging."
+  },
+  {
+   "id": "f10",
+   "kind": "concept",
+   "front": "Terraform CI safety",
+   "back": "Remote versioned state, saved plan applied on main, and pipefail so failed plans fail the step."
+  }
+ ]
+}

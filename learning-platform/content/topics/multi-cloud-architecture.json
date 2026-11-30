@@ -1,0 +1,1196 @@
+{
+ "id": "multi-cloud-architecture",
+ "summary": "When multi-cloud is worth its cost and when it is not: workload placement, lock-in, portability, networking, identity, data replication and IaC, plus a comparison of the smaller clouds.",
+ "minutes": 50,
+ "tags": [
+  "multi-cloud",
+  "vendor lock-in",
+  "portability",
+  "federation",
+  "egress cost",
+  "OCI",
+  "Cloudflare"
+ ],
+ "sources": [
+  {
+   "path": "Cloud-Learnings/21-multi-cloud/README.md",
+   "note": "Drivers, trade-offs, maturity levels"
+  },
+  {
+   "path": "Cloud-Learnings/21-multi-cloud/strategy.md",
+   "note": "Placement matrix, classifier, lock-in tiers, portability layer, egress cost"
+  },
+  {
+   "path": "Cloud-Learnings/21-multi-cloud/networking.md",
+   "note": "Connectivity options, VPN, Direct Connect and ExpressRoute"
+  },
+  {
+   "path": "Cloud-Learnings/21-multi-cloud/identity.md",
+   "note": "OIDC federation, Workload Identity, secrets providers"
+  },
+  {
+   "path": "Cloud-Learnings/21-multi-cloud/data-replication.md",
+   "note": "Replication patterns, CDC, conflict resolution"
+  },
+  {
+   "path": "Cloud-Learnings/21-multi-cloud/iac-abstractions.md",
+   "note": "Terraform multi-provider, module layout"
+  },
+  {
+   "path": "Cloud-Learnings/08-other-clouds/README.md",
+   "note": "Platform overview and equivalents table"
+  },
+  {
+   "path": "Cloud-Learnings/08-other-clouds/oci.md",
+   "note": "OCI differentiators, Always Free"
+  },
+  {
+   "path": "Cloud-Learnings/08-other-clouds/ibm-cloud.md",
+   "note": "IBM Cloud differentiators"
+  },
+  {
+   "path": "Cloud-Learnings/08-other-clouds/alibaba-cloud.md",
+   "note": "Alibaba Cloud and China regions"
+  },
+  {
+   "path": "Cloud-Learnings/08-other-clouds/digitalocean.md",
+   "note": "DigitalOcean differentiators, pricing snapshot"
+  },
+  {
+   "path": "Cloud-Learnings/08-other-clouds/cloudflare.md",
+   "note": "Cloudflare edge, R2, pricing snapshot"
+  }
+ ],
+ "recap": {
+  "summary": "Multi-cloud means using two or more providers on purpose. It buys leverage, best-of-breed services, compliance reach and some resilience, but multiplies operations, skills, security policy and data-transfer cost. Most organisations should stop at workload-specific or portable designs.",
+  "keyPoints": [
+   "Accidental multi-cloud is not a strategy; start from which workload belongs where and why.",
+   "The repo's maturity levels: accidental, workload-specific, portable, active-active; most should target level 2 or 3.",
+   "Lock-in is a spectrum: VMs, containers and open-source databases are low risk; proprietary queues, serverless and ML platforms are high risk.",
+   "Cross-cloud egress is a recurring cost; check current pricing before designing chatty cross-cloud flows.",
+   "Use identity federation (OIDC, workload identity) instead of long-lived keys across clouds.",
+   "Active-active across providers only helps if shared dependencies such as DNS, identity and your pipeline are not the weak link.",
+   "Smaller clouds fill niches: OCI for Oracle databases, Alibaba for China, DigitalOcean for simplicity, Cloudflare for the edge.",
+   "Every figure for price or free tier must be rechecked against current provider pages."
+  ],
+  "definitions": [
+   {
+    "term": "Multi-cloud",
+    "meaning": "Intentionally running workloads on two or more cloud providers."
+   },
+   {
+    "term": "Vendor lock-in",
+    "meaning": "The cost and effort of leaving a provider because you depend on its proprietary services."
+   },
+   {
+    "term": "Egress",
+    "meaning": "Data leaving a provider's network, usually charged per GB."
+   },
+   {
+    "term": "Workload identity federation",
+    "meaning": "Letting a workload in one cloud authenticate to another using short-lived tokens instead of stored keys."
+   },
+   {
+    "term": "Change data capture (CDC)",
+    "meaning": "Streaming row-level database changes to another system."
+   },
+   {
+    "term": "Edge network",
+    "meaning": "Points of presence close to users that serve cache, security and compute."
+   }
+  ]
+ },
+ "sections": [
+  {
+   "id": "intro",
+   "kind": "intro",
+   "title": "What multi-cloud is, and what it is not",
+   "level": "beginner",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "**Multi-cloud** means running workloads across two or more cloud providers *intentionally*. The repo is careful to separate this from ending up with AWS and Azure because different teams chose differently. The first is a strategy; the second is a mess you inherited.\n\nThe repo grades maturity in four levels, and says most organisations should aim for level 2 or 3."
+    },
+    {
+     "t": "diagram",
+     "title": "Multi-cloud maturity levels (repo)",
+     "direction": "LR",
+     "nodes": [
+      {
+       "id": "l1",
+       "label": "1 Accidental",
+       "detail": "Different teams use different providers with no shared plan.",
+       "group": "start"
+      },
+      {
+       "id": "l2",
+       "label": "2 Workload-specific",
+       "detail": "Deliberate: for example BigQuery for analytics, AWS for compute.",
+       "group": "target"
+      },
+      {
+       "id": "l3",
+       "label": "3 Portable",
+       "detail": "Containers, abstracted IaC and federated identity let workloads move.",
+       "group": "target"
+      },
+      {
+       "id": "l4",
+       "label": "4 Active-active",
+       "detail": "Traffic splits across providers with automatic failover; the repo says it is rarely justified by the operational cost.",
+       "group": "rare"
+      }
+     ],
+     "edges": [
+      [
+       "l1",
+       "l2",
+       "decide"
+      ],
+      [
+       "l2",
+       "l3",
+       "abstract"
+      ],
+      [
+       "l3",
+       "l4",
+       "duplicate"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "why",
+   "kind": "why",
+   "title": "Why do it, and what it costs",
+   "level": "beginner",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "compare",
+     "title": "Benefits versus costs (repo)",
+     "columns": [
+      "Benefits",
+      "Costs"
+     ],
+     "rows": [
+      {
+       "label": "Provider relationship",
+       "cells": [
+        "No single-vendor dependency, negotiating leverage",
+        "Staff must know two or more providers"
+       ]
+      },
+      {
+       "label": "Capabilities",
+       "cells": [
+        "Best service per workload",
+        "Operational complexity multiplied"
+       ]
+      },
+      {
+       "label": "Security",
+       "cells": [
+        "Geographic and regulatory flexibility",
+        "Security policies duplicated everywhere"
+       ]
+      },
+      {
+       "label": "Resilience",
+       "cells": [
+        "No shared fate between providers",
+        "Observability and IaC must span providers"
+       ]
+      },
+      {
+       "label": "Data",
+       "cells": [
+        "Data can live where rules require",
+        "Data transfer costs between providers"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "md",
+     "text": "The repo lists five drivers: avoiding lock-in, best-of-breed services (for example GCP BigQuery for analytics, AWS for compute, Azure for enterprise identity), regulatory requirements, resilience, and mergers or acquisitions that bring an existing footprint."
+    }
+   ]
+  },
+  {
+   "id": "when",
+   "kind": "concepts",
+   "title": "When not to go multi-cloud",
+   "level": "intermediate",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Multi-cloud for *resilience* is the most oversold driver. Two providers help only if your design truly runs on either and nothing shared sits in the path. Compare the arithmetic: two independent providers at 99.9% each give 1 - 0.001 x 0.001 = 99.9999% **if** either one alone can serve all traffic. A shared DNS at 99.99% in series cuts that sharply."
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "caption": "Availability of two providers in parallel, then with a shared component in series",
+     "code": "MIN_PER_YEAR = 365.25 * 24 * 60\n\ndef parallel(*avail):\n    miss = 1.0\n    for a in avail:\n        miss *= (1 - a)\n    return 1 - miss\n\ndef series(*avail):\n    out = 1.0\n    for a in avail:\n        out *= a\n    return out\n\ntwo = parallel(0.999, 0.999)\nwith_dns = series(two, 0.9999)\nfor name, a in [('one provider', 0.999), ('two providers', two), ('two + shared DNS 99.99%', with_dns)]:\n    print(f'{name:26s} {a * 100:9.4f}%  {MIN_PER_YEAR * (1 - a):8.1f} min/year down')"
+    },
+    {
+     "t": "md",
+     "text": "Roughly: one provider at 99.9% is about 526 minutes of downtime a year; two independent ones about 0.5 minutes; with the shared 99.99% DNS about 53 minutes. The shared component, not the clouds, now sets the ceiling. The independence assumption is also optimistic: a bad deploy, expired certificate or shared identity provider hits both at once."
+    },
+    {
+     "t": "reveal",
+     "prompt": "A start-up with 6 engineers wants multi-cloud 'to avoid lock-in'. What would you ask before agreeing?",
+     "hint": "Cost of leaving versus cost of staying portable.",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "- What specific event are we insuring against (price hike, outage, compliance)? \n- What would a move cost today, versus the ongoing cost of two stacks (skills, tooling, policy, egress)? \n- Could we get most of the benefit with **portable building blocks** (containers, PostgreSQL, Terraform) on one cloud, accepting lock-in only where the value is high? \n\nFor a small team the repo's level 2 (deliberate, workload-specific) or a portable single-cloud design usually beats running two clouds."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "placement",
+   "kind": "concepts",
+   "title": "Placement and lock-in",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Start from **which workload belongs where and why**. The repo's matrix credits GCP for analytics (BigQuery) and ML (TPUs), Azure for enterprise identity (Entra ID) and SAP, and AWS for breadth and serverless. Treat such matrices as dated opinion: services change, so check current provider documentation."
+    },
+    {
+     "t": "tabs",
+     "tabs": [
+      {
+       "label": "High lock-in",
+       "blocks": [
+        {
+         "t": "md",
+         "text": "Avoid or put behind an abstraction: proprietary message queues (SQS/SNS, Pub/Sub, Service Bus), provider-specific databases (DynamoDB, Firestore, Cosmos DB), serverless functions, ML platform features, managed Kubernetes add-ons."
+        }
+       ]
+      },
+      {
+       "label": "Medium",
+       "blocks": [
+        {
+         "t": "md",
+         "text": "Use with awareness: managed Kubernetes (the cluster stays portable), managed PostgreSQL (open-source engine), object storage (APIs differ but tools bridge them), container registries (images are portable)."
+        }
+       ]
+      },
+      {
+       "label": "Low",
+       "blocks": [
+        {
+         "t": "md",
+         "text": "Use freely: VMs, standard Kubernetes workloads and Helm charts, PostgreSQL and MySQL, standard VPC networking, OCI container images."
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "t": "md",
+     "text": "The **portability layer** pattern hides a provider behind an interface and picks the implementation from configuration. It is worth it where lock-in is high and the interface is small, such as object storage. It is not worth it for rich services (a managed warehouse), where the lowest common denominator throws away the reason you chose the service."
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "caption": "A runnable miniature of the repo's portability pattern (in-memory backends instead of boto3 and google-cloud)",
+     "code": "from abc import ABC, abstractmethod\n\nclass ObjectStorage(ABC):\n    @abstractmethod\n    def put(self, key, data): ...\n    @abstractmethod\n    def get(self, key): ...\n    @abstractmethod\n    def exists(self, key): ...\n\nclass FakeS3(ObjectStorage):\n    def __init__(self, bucket):\n        self.bucket, self._d = bucket, {}\n    def put(self, key, data):\n        self._d[key] = data\n        return f's3://{self.bucket}/{key}'\n    def get(self, key):\n        return self._d[key]\n    def exists(self, key):\n        return key in self._d\n\nclass FakeGCS(FakeS3):\n    def put(self, key, data):\n        self._d[key] = data\n        return f'gs://{self.bucket}/{key}'\n\ndef create_storage(provider, bucket):\n    providers = {'aws': FakeS3, 'gcp': FakeGCS}\n    cls = providers.get(provider.lower())\n    if cls is None:\n        raise ValueError(f'Unknown provider {provider}; supported: {list(providers)}')\n    return cls(bucket)\n\nfor p in ('aws', 'gcp'):\n    s = create_storage(p, 'reports')\n    print(s.put('a.txt', b'hi'), s.exists('a.txt'))"
+    },
+    {
+     "t": "callout",
+     "tone": "warn",
+     "title": "Repo note error: an unreachable branch in recommend_cloud",
+     "text": "In `strategy.md`, `recommend_cloud` first returns AWS whenever `existing_aws_deps` is true, then later has `if req.on_prem_connectivity and req.existing_aws_deps: return HYBRID`. That second condition can never be true because the first check already returned. I ran the repo's sample workloads and none can reach the Hybrid result. Move the hybrid check above the plain AWS check if that outcome is intended."
+    }
+   ]
+  },
+  {
+   "id": "plumbing",
+   "kind": "how",
+   "title": "The plumbing: network, identity, data, IaC",
+   "level": "advanced",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Four things must work across providers. **Networking:** the repo compares connectivity options. Figures are the repo's rough ranges; check current offers."
+    },
+    {
+     "t": "compare",
+     "title": "Inter-cloud connectivity (repo ranges)",
+     "columns": [
+      "Public internet + TLS",
+      "Site-to-site VPN",
+      "Cloud exchange",
+      "Dedicated interconnect"
+     ],
+     "rows": [
+      {
+       "label": "Bandwidth",
+       "cells": [
+        "Variable",
+        "1-2 Gbps",
+        "1-100 Gbps",
+        "10-100 Gbps"
+       ]
+      },
+      {
+       "label": "Latency",
+       "cells": [
+        "Variable",
+        "about 50-100 ms",
+        "about 5-20 ms",
+        "about 2-10 ms"
+       ]
+      },
+      {
+       "label": "Cost",
+       "cells": [
+        "Low",
+        "Medium",
+        "High",
+        "Very high"
+       ]
+      },
+      {
+       "label": "Use",
+       "cells": [
+        "Dev/test, low-volume APIs",
+        "Production inter-cloud",
+        "High bandwidth, low latency",
+        "Large-scale enterprise"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "md",
+     "text": "**Identity:** do not copy long-lived keys between clouds. The repo uses **workload identity federation**: the workload proves who it is to its own cloud, exchanges that proof for short-lived credentials in the other cloud, and stores no secret."
+    },
+    {
+     "t": "stepper",
+     "title": "AWS workload calling GCP without stored keys",
+     "diagram": {
+      "direction": "LR",
+      "nodes": [
+       {
+        "id": "aws",
+        "label": "AWS workload",
+        "detail": "Runs with an IAM role; no GCP key exists anywhere.",
+        "group": "aws"
+       },
+       {
+        "id": "sts",
+        "label": "GCP STS",
+        "detail": "Validates the AWS identity proof against the workload identity pool and provider.",
+        "group": "gcp"
+       },
+       {
+        "id": "sa",
+        "label": "Service account",
+        "detail": "The workload is allowed to impersonate a specific GCP service account.",
+        "group": "gcp"
+       },
+       {
+        "id": "api",
+        "label": "GCP API",
+        "detail": "Called with a short-lived access token, for example BigQuery.",
+        "group": "gcp"
+       }
+      ],
+      "edges": [
+       [
+        "aws",
+        "sts",
+        "identity proof"
+       ],
+       [
+        "sts",
+        "sa",
+        "impersonate"
+       ],
+       [
+        "sa",
+        "api",
+        "short-lived token"
+       ]
+      ]
+     },
+     "steps": [
+      {
+       "title": "Set up trust on GCP",
+       "text": "Create a workload identity pool and an AWS provider tied to your AWS account, and bind a specific AWS role to a service account.",
+       "highlight": [
+        "sts",
+        "sa"
+       ]
+      },
+      {
+       "title": "Workload presents its AWS identity",
+       "text": "The client library builds a signed AWS request as the proof and sends it to the Google STS endpoint.",
+       "highlight": [
+        "aws",
+        "sts"
+       ]
+      },
+      {
+       "title": "Token exchange",
+       "text": "GCP returns a short-lived token, then impersonates the service account to get an access token.",
+       "highlight": [
+        "sts",
+        "sa"
+       ]
+      },
+      {
+       "title": "Call the API",
+       "text": "The workload calls GCP with that token. Nothing long-lived was stored, so there is nothing to leak or rotate.",
+       "highlight": [
+        "sa",
+        "api"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "callout",
+     "tone": "warn",
+     "title": "Repo note errors in the AWS to GCP Python example",
+     "text": "In `identity.md`, `query_bigquery_from_aws` calls `os.environ[...]` but the snippet never imports `os`, so it raises NameError when run. Also the credential `audience` is built as `projects/{project_id}/...` from `GCP_PROJECT_ID`, while Google's documentation for federation with other clouds gives the audience as `//iam.googleapis.com/projects/PROJECT_NUMBER/locations/global/workloadIdentityPools/POOL_ID/providers/PROVIDER_ID`, using the project **number** (the repo's own gcloud binding correctly uses `$GCP_PROJECT_NUMBER`). I checked the audience format against Google's page; I only read the missing import in the code."
+    },
+    {
+     "t": "md",
+     "text": "**Data:** the repo lists replication patterns: event-driven CDC (seconds, eventual consistency, high complexity, for live operational data), periodic batch sync, streaming pipelines, object storage sync and database logical replication. Its example streams RDS PostgreSQL changes through Debezium and Kafka into BigQuery. Writing in two clouds at once needs a conflict strategy (last write wins, primary wins, or merge). **IaC:** the repo uses Terraform with several providers and keeps provider-specific modules separate, composed by a root module per environment."
+    }
+   ]
+  },
+  {
+   "id": "others",
+   "kind": "concepts",
+   "title": "Other clouds as a comparison",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Beyond the big three, the repo covers five platforms that fill niches. Read the table as *what each is for*, not as a ranking. Free tiers, prices and product names change often: check current pages."
+    },
+    {
+     "t": "compare",
+     "title": "Four general-purpose clouds",
+     "columns": [
+      "OCI",
+      "IBM Cloud",
+      "Alibaba Cloud",
+      "DigitalOcean"
+     ],
+     "rows": [
+      {
+       "label": "Best for (repo)",
+       "cells": [
+        "Oracle workloads, database-heavy and cost-sensitive apps",
+        "Hybrid, regulated industries, IBM stack",
+        "China market reach and Asia-Pacific",
+        "Startups and simple web apps"
+       ]
+      },
+      {
+       "label": "Standout",
+       "cells": [
+        "Autonomous Database, bare metal, Always Free tier",
+        "OpenShift (ROKS), watsonx, Satellite, Financial Services Cloud",
+        "Apsara Stack, Anti-DDoS, Express Connect",
+        "Droplets, App Platform, managed databases, predictable pricing"
+       ]
+      },
+      {
+       "label": "Kubernetes",
+       "cells": [
+        "OKE",
+        "IKS and OpenShift",
+        "ACK",
+        "DOKS"
+       ]
+      },
+      {
+       "label": "Object storage",
+       "cells": [
+        "Object Storage",
+        "Cloud Object Storage",
+        "OSS",
+        "Spaces (S3-compatible)"
+       ]
+      },
+      {
+       "label": "Watch out",
+       "cells": [
+        "Verify free-tier and egress claims in current docs",
+        "Smaller service catalogue than the big three",
+        "China regions need an ICP licence and a Chinese entity (repo)",
+        "Fewer services (the repo shows no IAM or KMS equivalent)"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "md",
+     "text": "**Cloudflare** is different: it is an **edge** platform (the repo cites 300+ points of presence) offering CDN, DNS, WAF and DDoS protection, Workers for edge compute, **R2** (S3-compatible storage with no egress fees), D1 and Zero Trust access. The repo says it complements AWS, Azure and GCP rather than replacing them, which makes it a common, low-risk first step toward multi-cloud."
+    },
+    {
+     "t": "callout",
+     "tone": "note",
+     "title": "Verify the repo's China claim",
+     "text": "The repo says Alibaba Cloud is the 'only major cloud with compliant infrastructure inside mainland China'. Other providers also run China regions through separate local operators, with separate accounts and rules, so check each provider's current China documentation before treating that as settled. I could not verify this from an official page during this lesson."
+    }
+   ]
+  },
+  {
+   "id": "cost",
+   "kind": "example",
+   "title": "The cost that surprises people: egress",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Data entering a provider is usually free; data **leaving** is charged. The repo's illustrative rates are about $0.09 per GB for AWS, $0.08 for GCP and $0.087 for Azure (labelled approximate and as of 2024, so treat them as an example and check current pricing). Streaming 500 GB a month from AWS to GCP costs 500 x 0.09 = **$45 a month, $540 a year**: small. At 50,000 GB it is $4,500 a month."
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "caption": "Serving 10,000 GB a month: S3 plus egress versus an egress-free store, using repo-quoted prices (check current)",
+     "code": "gb_stored = 10_000\ngb_served = 10_000\n\ns3_storage = gb_stored * 0.023            # repo storage-optimization price\ns3_egress = (gb_served - 100) * 0.09      # repo: first 100 GB/month free\nr2_storage = gb_stored * 0.015            # repo Cloudflare pricing snapshot\n\nprint(f'S3: storage ${s3_storage:,.2f} + egress ${s3_egress:,.2f} = ${s3_storage + s3_egress:,.2f}')\nprint(f'R2: storage ${r2_storage:,.2f} + egress $0.00 = ${r2_storage:,.2f}')"
+    },
+    {
+     "t": "md",
+     "text": "That is $1,121 versus $150 on these numbers, ignoring request charges, CDN caching and discounts, so it is a reason to look, not a decision. The design lesson: keep chatty, high-volume flows **inside** one provider and move only summarised or batched data across."
+    },
+    {
+     "t": "reveal",
+     "prompt": "Your analytics job on GCP reads 20,000 GB a month of raw events from S3 on AWS. Name two ways to cut the egress bill.",
+     "hint": "Move the work, or move less data.",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "1. **Process where the data lives**: aggregate or filter on AWS and send only the summary across. 2. **Replicate once, incrementally** (CDC or batch of changes) instead of re-reading raw data each run. Others: compress and use columnar formats, or relocate the analytics to the provider that holds the data. At the repo's example rate, 20,000 GB is 20,000 x 0.09 = $1,800 a month, so the saving is worth the design effort."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "advanced",
+   "kind": "advanced",
+   "title": "Going deeper: hidden traps",
+   "level": "advanced",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "expand",
+     "title": "Cached secrets never refresh (lru_cache on get_secret)",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "The repo's `AWSSecretProvider.get_secret` and `GCPSecretProvider.get_secret` use `@lru_cache(maxsize=64)` with no expiry. After a secret is rotated, a running process keeps returning the old value until restart, and `lru_cache` on a method also keeps `self` alive. Below, a fake provider shows the stale read. Use a time-based cache (expire after a short TTL) or refetch on authentication failure."
+      },
+      {
+       "t": "code",
+       "lang": "python",
+       "code": "from functools import lru_cache\n\nclass Provider:\n    def __init__(self):\n        self.store = {'db': 'v1'}\n    @lru_cache(maxsize=64)\n    def get_secret(self, name):\n        return self.store[name]\n\np = Provider()\nprint(p.get_secret('db'))   # v1\np.store['db'] = 'v2'        # the secret is rotated\nprint(p.get_secret('db'))   # still v1: stale"
+      }
+     ]
+    },
+    {
+     "t": "expand",
+     "title": "Last write wins and clocks",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "The repo's last-write-wins strategy compares `updated_at` timestamps from two clouds. If clocks differ by even a few hundred milliseconds, the wrong write can win and silently discard data. Prefer a single writer per record (primary wins), version numbers or vector clocks, or domain-specific merges. This is general distributed-systems guidance, not something the repo shows."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "mistakes",
+   "kind": "mistakes",
+   "title": "Common mistakes",
+   "level": "intermediate",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "The common failures: adopting multi-cloud for a vague fear, ignoring egress, abstracting everything to the lowest common denominator, copying long-lived keys, and assuming two clouds equals double the availability."
+    }
+   ]
+  },
+  {
+   "id": "best-practices",
+   "kind": "best-practices",
+   "title": "Best practices",
+   "level": "advanced",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "- Write down the driver for each second provider and the cost you accept.\n- Prefer low lock-in building blocks (containers, PostgreSQL, Terraform) and accept lock-in deliberately where the service is worth it.\n- Keep high-volume data flows within one provider.\n- Use federation and short-lived credentials across clouds; never share static keys.\n- Map shared dependencies (DNS, identity, CI/CD, secrets) before claiming resilience.\n- Standardise observability and tagging across providers so cost and incidents are visible in one place.\n- Re-check every price, free tier and service name from the repo against current docs."
+    }
+   ]
+  },
+  {
+   "id": "related",
+   "kind": "related",
+   "title": "Related topics",
+   "level": "beginner",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Cost mechanics are in *Cloud FinOps*; moving workloads between providers uses the strategies in *Cloud Migration Strategies*. The provider basics come from the AWS, Azure and GCP core services topics."
+    }
+   ]
+  }
+ ],
+ "mistakes": [
+  {
+   "id": "m1",
+   "title": "Multi-cloud as a default insurance policy",
+   "wrong": "Using two providers avoids all provider risk.",
+   "why": "It adds skills, tooling, security and egress costs, and shared components or your own deploys can still fail both.",
+   "fix": "State the specific risk and compare with a portable single-cloud design."
+  },
+  {
+   "id": "m2",
+   "title": "Ignoring cross-cloud data transfer cost",
+   "wrong": "Ingress is free, so cross-cloud data flows are cheap.",
+   "why": "The sending provider charges egress per GB; high-volume flows add up month after month.",
+   "fix": "Estimate GB per month at current rates and keep high-volume flows inside one provider."
+  },
+  {
+   "id": "m3",
+   "title": "Abstracting everything to the lowest common denominator",
+   "wrong": "Wrap every service behind our own interface so we can swap providers.",
+   "why": "A thin interface throws away the features that justified the service and creates a large internal platform to maintain.",
+   "fix": "Abstract only low-surface services such as object storage; use provider services directly where the value is high."
+  },
+  {
+   "id": "m4",
+   "title": "Copying static keys between clouds",
+   "wrong": "Put an AWS access key in GCP so the jobs can call S3.",
+   "why": "Long-lived keys leak and are hard to rotate.",
+   "fix": "Use workload identity federation with short-lived tokens."
+  },
+  {
+   "id": "m5",
+   "title": "Assuming two clouds equals double the availability",
+   "wrong": "Two 99.9% providers give 99.9999% in practice.",
+   "why": "That holds only if each can serve everything alone and failures are independent; shared DNS, identity and deploy pipelines are in series.",
+   "fix": "Calculate availability with shared components and test failover."
+  }
+ ],
+ "quiz": [
+  {
+   "id": "q1",
+   "type": "tf",
+   "kind": "concept",
+   "difficulty": 1,
+   "prompt": "In the repo's maturity model, most organisations should aim for active-active multi-cloud (level 4).",
+   "answer": false,
+   "explain": "The repo says to target level 2 or 3 because level 4 is rarely justified by its operational cost.",
+   "hint": "Which level does the repo call rarely justified?"
+  },
+  {
+   "id": "q2",
+   "type": "mcq",
+   "kind": "concept",
+   "difficulty": 1,
+   "prompt": "Which of these is the lowest lock-in risk according to the repo?",
+   "options": [
+    "Provider-specific serverless functions",
+    "A proprietary managed message queue",
+    "Standard Kubernetes workloads packaged as containers",
+    "A cloud-specific ML pipeline service"
+   ],
+   "answer": 2,
+   "explain": "Containers and standard Kubernetes workloads run on any provider. The other options depend on provider-specific services.",
+   "wrong": {
+    "0": "Functions use provider-specific triggers and runtimes (high risk).",
+    "1": "Queue APIs differ between providers (high risk).",
+    "3": "ML platform features are listed as high lock-in."
+   },
+   "hint": "Which one is a portable packaging format?"
+  },
+  {
+   "id": "q3",
+   "type": "mcq",
+   "kind": "scenario",
+   "difficulty": 2,
+   "prompt": "Two independent providers each give 99.9% availability and either can serve all traffic. What is the combined availability, ignoring shared components?",
+   "options": [
+    "99.9%",
+    "99.99%",
+    "99.99999%",
+    "99.9999%"
+   ],
+   "answer": 3,
+   "explain": "Failure requires both to be down: 0.001 x 0.001 = 0.000001, so availability is 1 - 0.000001 = 99.9999%.",
+   "wrong": {
+    "0": "That is a single provider.",
+    "1": "That would be 0.01% unavailability; the product of two 0.1% terms is much smaller.",
+    "2": "That would need an extra factor of ten."
+   },
+   "hint": "Multiply the two failure probabilities."
+  },
+  {
+   "id": "q4",
+   "type": "mcq",
+   "kind": "scenario",
+   "difficulty": 3,
+   "prompt": "You add a shared DNS service with 99.99% availability in series with the two-provider design (99.9999%). What is the approximate overall availability?",
+   "options": [
+    "99.9999%",
+    "About 99.99%",
+    "99.9%",
+    "99.99999%"
+   ],
+   "answer": 1,
+   "explain": "Series availability multiplies: 0.9999 x 0.999999 = 0.999899, about 99.99%. The shared component dominates.",
+   "wrong": {
+    "0": "That ignores the shared component.",
+    "2": "That is far lower than the arithmetic gives.",
+    "3": "Adding a component in series cannot improve availability."
+   },
+   "hint": "Series components multiply their availabilities."
+  },
+  {
+   "id": "q5",
+   "type": "multi",
+   "kind": "concept",
+   "difficulty": 2,
+   "prompt": "Which are genuine costs of multi-cloud listed by the repo? Select all that apply.",
+   "options": [
+    "Staff must know two or more providers",
+    "Data transfer costs between providers",
+    "Providers refuse to peer with each other",
+    "Security policies duplicated across providers"
+   ],
+   "answer": [
+    0,
+    1,
+    3
+   ],
+   "explain": "The repo lists multiplied operational complexity, skills, duplicated security policy, transfer costs and harder observability.",
+   "wrong": {
+    "2": "Providers can be connected (VPN, interconnect); this is not a listed cost."
+   },
+   "hint": "Think skills, money and policy."
+  },
+  {
+   "id": "q6",
+   "type": "short",
+   "kind": "concept",
+   "difficulty": 2,
+   "prompt": "What mechanism lets an AWS workload call GCP APIs without a stored GCP key?",
+   "accept": [
+    "workload identity",
+    "identity federation",
+    "federation",
+    "oidc"
+   ],
+   "modelAnswer": "Workload identity federation: the workload's AWS identity is exchanged for short-lived GCP credentials.",
+   "explain": "Federation replaces long-lived keys with short-lived exchanged tokens.",
+   "hint": "Pools and providers in GCP IAM."
+  },
+  {
+   "id": "q7",
+   "type": "mcq",
+   "kind": "debug",
+   "difficulty": 3,
+   "prompt": "This helper (from the repo's identity example) fails the first time it runs. What is wrong?",
+   "code": {
+    "lang": "python",
+    "code": "import logging\nimport boto3\nimport google.auth\n\ndef project():\n    return os.environ['GCP_PROJECT_ID']\n\nproject()"
+   },
+   "options": [
+    "os is used but never imported, so NameError is raised",
+    "boto3 must be imported after google.auth",
+    "logging must be configured before use",
+    "environ is not a dict in Python"
+   ],
+   "answer": 0,
+   "explain": "The snippet uses os without importing it, so the call raises NameError. Add import os.",
+   "wrong": {
+    "1": "Import order does not matter here.",
+    "2": "Logging is not used in this function.",
+    "3": "os.environ behaves like a mapping."
+   },
+   "hint": "Read the import list against the names used."
+  },
+  {
+   "id": "q8",
+   "type": "tf",
+   "kind": "concept",
+   "difficulty": 2,
+   "prompt": "Because @lru_cache has no expiry, a cached secret can keep returning the old value after the secret is rotated.",
+   "answer": true,
+   "explain": "lru_cache evicts only by size, so a rotated secret stays stale until the cache is cleared or the process restarts.",
+   "hint": "What decides when an lru_cache entry is dropped?"
+  },
+  {
+   "id": "q9",
+   "type": "mcq",
+   "kind": "scenario",
+   "difficulty": 2,
+   "prompt": "A team streams 50,000 GB a month from AWS to GCP at the repo's example rate of $0.09 per GB. What is the monthly egress cost, ignoring free allowances?",
+   "options": [
+    "$450",
+    "$4,500",
+    "$45,000",
+    "$5,000"
+   ],
+   "answer": 1,
+   "explain": "50,000 x 0.09 = 4,500 dollars per month.",
+   "wrong": {
+    "0": "That would be 5,000 GB.",
+    "2": "That would be 500,000 GB.",
+    "3": "That would be a rate of $0.10 per GB."
+   },
+   "hint": "Multiply GB by dollars per GB."
+  }
+ ],
+ "exercises": [
+  {
+   "id": "e1",
+   "title": "Pick a placement",
+   "difficulty": 1,
+   "kind": "concept",
+   "objective": "Place workloads and name the lock-in you accept.",
+   "concepts": [
+    "placement",
+    "lock-in"
+   ],
+   "statement": "A company runs its APIs on AWS. It wants a BI dashboard on large event data and has staff logins in Microsoft Entra ID. Propose where each piece lives and name one lock-in risk you accept.",
+   "hints": [
+    "Use the repo's placement matrix as a starting opinion.",
+    "Identity can be federated rather than moved.",
+    "Say what would make you reconsider."
+   ],
+   "expected": "APIs stay on AWS; analytics on GCP BigQuery (or stay on AWS if the team lacks capacity); identity stays in Entra ID and is federated into AWS. Accepted risk: BigQuery-specific SQL and data transfer costs.",
+   "checklist": [
+    "Each piece has a stated reason",
+    "I named a lock-in risk",
+    "I considered egress for the analytics data"
+   ],
+   "solution": [
+    {
+     "t": "md",
+     "text": "APIs: stay on **AWS** (existing dependencies). Analytics: **BigQuery** if event volume justifies a second provider; feed it by batched or CDC replication to limit egress. Identity: keep **Entra ID** and federate to AWS (SAML or OIDC) so there are no separate user stores. Accepted lock-in: BigQuery-specific SQL and ongoing egress. Reconsider if the analytics team is small enough that Redshift on AWS meets the need."
+    }
+   ],
+   "explanation": "Level 2 maturity: deliberate placement with a reason for each workload, not a blanket second cloud.",
+   "extra": "Estimate the monthly egress at 2,000 GB at $0.09 per GB: $180."
+  },
+  {
+   "id": "e2",
+   "title": "Fix the cloud recommender",
+   "difficulty": 2,
+   "kind": "debug",
+   "objective": "Find and fix unreachable logic.",
+   "concepts": [
+    "debugging",
+    "rule order"
+   ],
+   "statement": "In this simplified version, the Hybrid branch can never run. Reorder the rules so that a workload with both AWS dependencies and on-premises connectivity returns Hybrid, and check all three sample workloads.",
+   "starter": {
+    "lang": "python",
+    "code": "def recommend(aws_deps, on_prem):\n    if aws_deps:\n        return 'AWS'\n    if aws_deps and on_prem:\n        return 'Hybrid'\n    return 'AWS (default)'\n\nprint(recommend(True, False), recommend(True, True), recommend(False, True))"
+   },
+   "hints": [
+    "Rules are checked top to bottom.",
+    "The more specific condition must come first.",
+    "What should recommend(False, True) return?"
+   ],
+   "expected": "`AWS Hybrid AWS (default)`.",
+   "checklist": [
+    "Hybrid check is before the plain AWS check",
+    "recommend(True, False) is still AWS",
+    "I can explain why the old branch was dead"
+   ],
+   "solution": [
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "def recommend(aws_deps, on_prem):\n    if aws_deps and on_prem:\n        return 'Hybrid'\n    if aws_deps:\n        return 'AWS'\n    return 'AWS (default)'\n\nprint(recommend(True, False), recommend(True, True), recommend(False, True))"
+    }
+   ],
+   "explanation": "A condition that is a subset of an earlier one can never fire. Put specific rules before general ones.",
+   "extra": "Write a test that fails when any return value is unreachable for all boolean inputs."
+  },
+  {
+   "id": "e3",
+   "title": "Should this company go active-active across two clouds?",
+   "difficulty": 3,
+   "kind": "design",
+   "objective": "Evaluate a multi-cloud resilience request with numbers.",
+   "concepts": [
+    "availability",
+    "shared dependencies",
+    "cost"
+   ],
+   "statement": "An e-commerce site has a 99.95% target. Today it runs on one cloud at 99.9% measured. Management proposes active-active across two clouds. Compute the best case availability, then the case where a shared DNS (99.99%) and a shared CI/CD-driven deploy cause 30 minutes of bad-deploy downtime per year affecting both clouds. Recommend an approach.",
+   "hints": [
+    "Parallel availability: 1 - (1 - a) x (1 - b).",
+    "Bad deploys affect both clouds, so subtract them separately.",
+    "A year is 525,960 minutes. Compare with cheaper options such as multi-AZ or multi-region on one cloud."
+   ],
+   "expected": "Best case 99.9999%. With shared DNS about 99.99%, minus 30 min/year (about 0.0057%) leaves about 99.984%. Recommend multi-AZ or multi-region on one cloud first; active-active across clouds only if a quantified driver exists.",
+   "checklist": [
+    "Parallel and series maths done",
+    "Bad-deploy downtime converted to a percentage",
+    "Shared dependencies listed",
+    "Recommendation compares cost to benefit"
+   ],
+   "solution": [
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "MIN = 365.25 * 24 * 60\nbest = 1 - (1 - 0.999) ** 2\nwith_dns = best * 0.9999\nbad_deploy = 30 / MIN\nfinal = with_dns - bad_deploy\nprint(round(best * 100, 4), round(with_dns * 100, 4), round(final * 100, 4))\nprint(round(MIN * (1 - final), 1), 'minutes/year')"
+    },
+    {
+     "t": "md",
+     "text": "About 99.9999% best case, 99.9899% with shared DNS, about 99.984% after bad-deploy minutes (about 83 minutes a year). That already clears the 99.95% target (about 263 minutes a year), but a single cloud with multi-AZ and a better deploy process may reach it at far lower cost. Recommend measuring the real cause of the 99.9% first."
+    }
+   ],
+   "explanation": "The shared parts (DNS, pipelines, people) usually dominate. The upgrade path with the best cost ratio is rarely a second provider.",
+   "extra": "What failure modes would a game day for the cross-cloud failover need to test?"
+  }
+ ],
+ "interview": [
+  {
+   "id": "i1",
+   "level": 1,
+   "type": "conceptual",
+   "question": "What is multi-cloud and why might a company choose it?",
+   "hint": "Name the drivers and the cost.",
+   "answer": "Multi-cloud is intentionally using two or more providers. Reasons: avoid lock-in and keep leverage, use best-of-breed services, meet regulatory or residency needs, resilience, or inherit it via acquisitions. The price is more operational complexity, more skills, duplicated security policy, harder observability and egress costs.",
+   "keyPoints": [
+    "Intentional, not accidental",
+    "Drivers: lock-in, best-of-breed, regulation, resilience, M&A",
+    "Costs: complexity, skills, policy, egress"
+   ],
+   "commonWrong": [
+    {
+     "answer": "It is when different teams happen to use different clouds.",
+     "why": "That is accidental multi-cloud, the repo's level 1."
+    }
+   ],
+   "followups": [
+    {
+     "q": "Which maturity level should most organisations target?",
+     "a": "Level 2 or 3: deliberate workload placement or portable applications."
+    }
+   ]
+  },
+  {
+   "id": "i2",
+   "level": 2,
+   "type": "scenario",
+   "question": "Your CTO wants to avoid lock-in. How do you respond?",
+   "hint": "Cost of leaving versus cost of avoiding.",
+   "answer": "Ask what risk is being insured, and compare the one-time cost of leaving with the permanent cost of two stacks. Offer portable building blocks (containers, PostgreSQL, Terraform, OIDC) on one cloud and use proprietary services only where the benefit is clear. Abstract only narrow services like object storage, and document which lock-in is accepted.",
+   "keyPoints": [
+    "Define the risk",
+    "Compare exit cost with permanent cost",
+    "Portable building blocks",
+    "Deliberate, documented lock-in"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Wrap all services behind our own abstraction layer.",
+     "why": "It creates a platform to maintain and discards the features you wanted."
+    }
+   ],
+   "followups": [
+    {
+     "q": "Which services would you abstract?",
+     "a": "Object storage and secrets, because the interface is small and stable."
+    },
+    {
+     "q": "Which would you not abstract?",
+     "a": "Rich managed services such as a data warehouse or ML platform."
+    }
+   ]
+  },
+  {
+   "id": "i3",
+   "level": 3,
+   "type": "scenario",
+   "question": "Design authentication for a workload on AWS that must read BigQuery.",
+   "hint": "No stored keys.",
+   "answer": "Use workload identity federation: create a workload identity pool and an AWS provider in GCP, bind the AWS role to a service account with only the needed BigQuery role, and have the client exchange the AWS identity for short-lived credentials. The credential configuration audience uses the project number. Nothing long-lived is stored, so there is nothing to rotate or leak. Monitor with audit logs on both sides.",
+   "keyPoints": [
+    "Workload identity pool and provider",
+    "Bind a specific role to a service account",
+    "Least privilege",
+    "Short-lived tokens, no static key"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Create a service account key and store it in AWS Secrets Manager.",
+     "why": "A static key is long-lived and needs rotation; federation avoids it."
+    }
+   ],
+   "followups": [
+    {
+     "q": "What would you check if the exchange fails?",
+     "a": "Audience format (project number), attribute mapping, the binding on the service account, and the AWS account ID in the provider."
+    }
+   ]
+  },
+  {
+   "id": "i4",
+   "level": 2,
+   "type": "conceptual",
+   "question": "How do you move data between clouds and what does it cost?",
+   "hint": "Patterns and egress.",
+   "answer": "Choose the pattern by latency need: CDC for live operational data, batch sync for analytics, streaming for events, object sync for files. Eventual consistency applies, and writes in both clouds need a conflict strategy. Cost is mostly egress from the sending provider, so estimate GB per month times the current rate and keep high-volume flows in one provider.",
+   "keyPoints": [
+    "CDC, batch, streaming, object sync",
+    "Eventual consistency",
+    "Conflict strategy",
+    "Egress cost"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Transfer is free because ingress is free.",
+     "why": "The sender pays egress."
+    }
+   ],
+   "followups": [
+    {
+     "q": "Why can last-write-wins be dangerous?",
+     "a": "Clock skew between clouds can make the wrong write win and silently lose data."
+    }
+   ]
+  },
+  {
+   "id": "i5",
+   "level": 3,
+   "type": "debugging",
+   "question": "A secrets helper with @lru_cache keeps using an old database password after rotation. Why, and how do you fix it?",
+   "hint": "What evicts a cache entry?",
+   "answer": "lru_cache evicts by size only, so the old value persists until restart. Fix with a TTL cache (expire after minutes) or refetch on authentication failure, and make rotation graceful so old and new versions work briefly.",
+   "keyPoints": [
+    "No expiry in lru_cache",
+    "TTL or refetch on failure",
+    "Graceful rotation overlap"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Increase maxsize.",
+     "why": "Size does not affect staleness."
+    }
+   ],
+   "followups": []
+  },
+  {
+   "id": "i6",
+   "level": 1,
+   "type": "conceptual",
+   "question": "What role can Cloudflare play next to AWS, Azure or GCP?",
+   "hint": "Where does it sit?",
+   "answer": "It sits at the edge: CDN, DNS, WAF and DDoS protection, Workers for edge compute, R2 for storage with no egress fee, and Zero Trust access. The repo describes it as complementing the big clouds, so it is a low-commitment first step toward a second provider. Check current pricing and limits.",
+   "keyPoints": [
+    "Edge layer",
+    "Complements the big three",
+    "R2 with no egress fees",
+    "Verify pricing"
+   ],
+   "commonWrong": [
+    {
+     "answer": "It replaces EC2.",
+     "why": "The repo lists no general compute equivalent for it."
+    }
+   ],
+   "followups": [
+    {
+     "q": "When is R2 attractive?",
+     "a": "For read-heavy assets served to many users, where egress would dominate the bill."
+    }
+   ]
+  }
+ ],
+ "flashcards": [
+  {
+   "id": "f1",
+   "kind": "definition",
+   "front": "Multi-cloud",
+   "back": "Intentionally running workloads across two or more cloud providers (not an accidental mix)."
+  },
+  {
+   "id": "f2",
+   "kind": "concept",
+   "front": "Repo maturity levels",
+   "back": "1 accidental, 2 workload-specific, 3 portable, 4 active-active. Most should target 2 or 3."
+  },
+  {
+   "id": "f3",
+   "kind": "concept",
+   "front": "Lock-in: low, medium, high examples",
+   "back": "Low: VMs, containers, PostgreSQL. Medium: managed K8s, object storage. High: serverless, proprietary queues and DBs, ML platforms."
+  },
+  {
+   "id": "f4",
+   "kind": "concept",
+   "front": "Availability of two independent parallel components",
+   "back": "1 - (1 - a)(1 - b). Two 99.9% give 99.9999%; shared components in series multiply and can dominate."
+  },
+  {
+   "id": "f5",
+   "kind": "definition",
+   "front": "Egress",
+   "back": "Data leaving a provider's network, charged per GB; ingress is usually free."
+  },
+  {
+   "id": "f6",
+   "kind": "concept",
+   "front": "Cross-cloud auth without keys",
+   "back": "Workload identity federation: exchange the workload's own identity for short-lived credentials in the other cloud."
+  },
+  {
+   "id": "f7",
+   "kind": "concept",
+   "front": "GCP federation audience format",
+   "back": "//iam.googleapis.com/projects/PROJECT_NUMBER/locations/global/workloadIdentityPools/POOL/providers/PROVIDER (number, not ID)."
+  },
+  {
+   "id": "f8",
+   "kind": "concept",
+   "front": "What is each smaller cloud for (repo)?",
+   "back": "OCI: Oracle and DB-heavy. IBM: hybrid and regulated. Alibaba: China and APAC. DigitalOcean: simple apps. Cloudflare: the edge."
+  },
+  {
+   "id": "f9",
+   "kind": "concept",
+   "front": "Why is last-write-wins risky across clouds?",
+   "back": "Clock skew can pick the wrong write and silently lose data."
+  },
+  {
+   "id": "f10",
+   "kind": "concept",
+   "front": "Why keep high-volume flows in one provider?",
+   "back": "Egress is charged per GB every month; chatty cross-cloud flows get expensive."
+  }
+ ]
+}

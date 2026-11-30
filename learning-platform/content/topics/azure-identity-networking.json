@@ -1,0 +1,1517 @@
+{
+  "id": "azure-identity-networking",
+  "summary": "Who may act in Azure (Entra ID, RBAC, managed identities, service principals) and how traffic is allowed to flow (VNets, NSGs, private endpoints, gateways).",
+  "minutes": 45,
+  "tags": [
+    "azure",
+    "entra id",
+    "rbac",
+    "managed identity",
+    "service principal",
+    "vnet",
+    "nsg",
+    "private endpoint",
+    "application gateway"
+  ],
+  "sources": [
+    {
+      "path": "Cloud-Learnings/06-azure/02-entra-id/README.md",
+      "note": "Entra ID concepts, RBAC, managed identities, app registrations, PIM, Conditional Access"
+    },
+    {
+      "path": "Cloud-Learnings/06-azure/02-entra-id/entra-id-basics.md",
+      "note": "Tenant, users, groups, MFA, break-glass accounts, directory roles"
+    },
+    {
+      "path": "Cloud-Learnings/06-azure/02-entra-id/rbac.md",
+      "note": "Role assignment = principal + role + scope; custom roles; best practices"
+    },
+    {
+      "path": "Cloud-Learnings/06-azure/02-entra-id/service-principals.md",
+      "note": "Service principal vs managed identity; secrets, certificates, federated credentials for GitHub Actions"
+    },
+    {
+      "path": "Cloud-Learnings/06-azure/02-entra-id/managed-identities.md",
+      "note": "System- vs user-assigned identities, DefaultAzureCredential, IMDS, AKS workload identity"
+    },
+    {
+      "path": "Cloud-Learnings/06-azure/03-networking/README.md",
+      "note": "Networking concepts table, NSG, peering, Application Gateway, private endpoints, Bastion, VPN gateway"
+    },
+    {
+      "path": "Cloud-Learnings/06-azure/03-networking/vnet.md",
+      "note": "VNet properties, special subnets, reserved addresses, subnet patterns, peering, DNS"
+    },
+    {
+      "path": "Cloud-Learnings/06-azure/03-networking/network-security-groups.md",
+      "note": "NSG evaluation, default rules, service tags"
+    },
+    {
+      "path": "Cloud-Learnings/06-azure/03-networking/private-endpoints.md",
+      "note": "Private Link, group IDs, private DNS zones"
+    },
+    {
+      "path": "Cloud-Learnings/06-azure/03-networking/application-gateway.md",
+      "note": "Application Gateway vs Load Balancer, SKUs, routing, WAF"
+    }
+  ],
+  "recap": {
+    "summary": "Access in Azure is a question of identity (Entra ID), authorisation (RBAC: principal plus role plus scope) and network path (VNet, NSG, private endpoint). Prefer managed identities and federated credentials over stored secrets, and prefer private endpoints with private DNS over public access.",
+    "keyPoints": [
+      "Entra ID answers who you are; Azure RBAC answers what you may do on which scope. Directory roles (Global Administrator) are separate from RBAC roles.",
+      "A role assignment is principal + role + scope; assignments are additive and inherited downward.",
+      "Managed identities (system- or user-assigned) remove stored credentials for workloads inside Azure; service principals are for workloads outside Azure.",
+      "Federated credentials let GitHub Actions or Kubernetes exchange OIDC tokens for Azure tokens with no client secret.",
+      "A VNet is regional; subnets carve it up; Azure reserves 5 addresses per subnet.",
+      "NSG rules are evaluated lowest priority number first; default rules at 65000 and above stay in place.",
+      "Private endpoints give PaaS services a private IP, but need a matching privatelink DNS zone linked to the VNet.",
+      "Application Gateway is a regional L7 load balancer with WAF; Azure Load Balancer is L4."
+    ],
+    "definitions": [
+      {
+        "term": "Principal",
+        "meaning": "An identity that can be given access: user, group, service principal or managed identity."
+      },
+      {
+        "term": "Scope",
+        "meaning": "Where a role applies: management group, subscription, resource group or single resource."
+      },
+      {
+        "term": "Managed identity",
+        "meaning": "An Azure-managed identity for an Azure resource whose credentials are created, rotated and hidden by the platform."
+      },
+      {
+        "term": "NSG",
+        "meaning": "Network Security Group: a stateful layer-4 allow/deny rule list applied to a subnet or NIC."
+      },
+      {
+        "term": "Private endpoint",
+        "meaning": "A network interface with a private IP in your VNet that connects privately to an Azure PaaS resource."
+      },
+      {
+        "term": "Federated credential",
+        "meaning": "A trust between an app registration or managed identity and an external OIDC issuer so its tokens can be exchanged for Azure tokens."
+      }
+    ]
+  },
+  "sections": [
+    {
+      "id": "intro",
+      "kind": "intro",
+      "title": "Two questions: who are you, and can packets reach it?",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Every request to an Azure resource has to pass two gates. The **identity gate** asks who is calling and whether they are allowed (Microsoft Entra ID plus Azure RBAC). The **network gate** asks whether the packets can even get there (virtual networks, security groups, private endpoints, gateways). Most real incidents are one of the two being too open or too closed."
+        },
+        {
+          "t": "compare",
+          "title": "The two gates",
+          "columns": [
+            "Identity gate",
+            "Network gate"
+          ],
+          "rows": [
+            {
+              "label": "Question",
+              "cells": [
+                "Who are you and what may you do?",
+                "Which packets may flow, and by what path?"
+              ]
+            },
+            {
+              "label": "Main services",
+              "cells": [
+                "Entra ID, RBAC, managed identity, service principal",
+                "VNet, NSG, private endpoint, Application Gateway, VPN gateway"
+              ]
+            },
+            {
+              "label": "Fails with",
+              "cells": [
+                "401/403, AuthorizationFailed",
+                "Timeouts, wrong DNS answer, blocked port"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "title": "How to read this lesson",
+          "text": "*Repo* sections follow the notes under `Cloud-Learnings/06-azure/02-entra-id/` and `03-networking/`. *Supplement* sections add general background. CLI flags and Azure behaviour change over time; where this lesson says to verify, check current docs."
+        }
+      ]
+    },
+    {
+      "id": "why",
+      "kind": "why",
+      "title": "Why this matters",
+      "level": "beginner",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "- **Credentials are the usual breach.** A client secret in a pipeline or an account key in a config file can leak. Managed identities and federated credentials remove the secret altogether.\n- **Over-broad roles are silent.** Contributor on a whole subscription works fine until something goes wrong.\n- **Public endpoints widen the target.** A database reachable from the internet is attackable even with a strong password; a private endpoint removes that path."
+        }
+      ]
+    },
+    {
+      "id": "entra-objects",
+      "kind": "concepts",
+      "title": "Entra ID: the identity types",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "A **tenant** is your Entra ID directory (one per organisation). Inside it live **users** (humans, members or B2B guests), **groups** (assign roles to groups, not people), **app registrations** (the definition of an app for OAuth2/OIDC), **service principals** (the app's identity in your tenant) and **managed identities** (service principals whose credentials Azure manages for you)."
+        },
+        {
+          "t": "diagram",
+          "title": "Who can be given access",
+          "direction": "LR",
+          "nodes": [
+            {
+              "id": "tenant",
+              "label": "Tenant",
+              "detail": "The Entra ID directory; the trust boundary for all identities.",
+              "group": "dir"
+            },
+            {
+              "id": "user",
+              "label": "User",
+              "detail": "A human identity: member or guest.",
+              "group": "human"
+            },
+            {
+              "id": "group",
+              "label": "Group",
+              "detail": "A set of users; the recommended target for role assignments.",
+              "group": "human"
+            },
+            {
+              "id": "appreg",
+              "label": "App registration",
+              "detail": "Defines an application for OAuth2/OIDC sign-in and API permissions.",
+              "group": "app"
+            },
+            {
+              "id": "sp",
+              "label": "Service principal",
+              "detail": "An application identity used by workloads outside Azure, with a secret, certificate or federated credential.",
+              "group": "app"
+            },
+            {
+              "id": "mi",
+              "label": "Managed identity",
+              "detail": "An Azure-managed service principal attached to an Azure resource; no credential to handle.",
+              "group": "app"
+            }
+          ],
+          "edges": [
+            [
+              "tenant",
+              "user",
+              ""
+            ],
+            [
+              "tenant",
+              "group",
+              ""
+            ],
+            [
+              "tenant",
+              "appreg",
+              ""
+            ],
+            [
+              "appreg",
+              "sp",
+              "instance in tenant"
+            ],
+            [
+              "tenant",
+              "mi",
+              "created for a resource"
+            ]
+          ]
+        },
+        {
+          "t": "compare",
+          "title": "Choosing a workload identity",
+          "columns": [
+            "Service principal + secret",
+            "Federated credential",
+            "Managed identity"
+          ],
+          "rows": [
+            {
+              "label": "Runs where",
+              "cells": [
+                "Anywhere (outside Azure)",
+                "External IdP such as GitHub Actions or a Kubernetes cluster",
+                "Inside Azure (VM, Functions, App Service, AKS)"
+              ]
+            },
+            {
+              "label": "Secret to store",
+              "cells": [
+                "Yes: you rotate it",
+                "None: short-lived OIDC token exchange",
+                "None: platform-managed"
+              ]
+            },
+            {
+              "label": "Notes' advice",
+              "cells": [
+                "Only when nothing better works",
+                "Recommended for CI/CD",
+                "Preferred for all Azure-hosted workloads"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "tabs",
+          "tabs": [
+            {
+              "label": "System-assigned",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "Tied to one resource and **deleted with it**. Best for a single resource with its own unique identity. Enable with e.g. `az vm identity assign`."
+                }
+              ]
+            },
+            {
+              "label": "User-assigned",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "A standalone resource (`az identity create`) with its **own lifecycle**, reusable across several resources and used for AKS workload identity. Pick it when many resources need the same permissions."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "t": "reveal",
+          "prompt": "A CI pipeline in GitHub deploys to Azure. Which of the three workload identities fits, and why?",
+          "hint": "The pipeline runs outside Azure, but a secret is a liability.",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "A **federated credential** on an app registration/service principal. The pipeline is outside Azure so a managed identity cannot be attached to it, but GitHub's OIDC token can be exchanged for an Azure token with no stored secret. The notes' workflow needs `permissions: id-token: write`."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "rbac",
+      "kind": "concepts",
+      "title": "Azure RBAC: principal + role + scope",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Authorisation on Azure resources is a **role assignment**: *this principal* has *this role* on *this scope*. Scopes nest (management group > subscription > resource group > resource) and assignments are inherited downward and are **additive**: Reader on the subscription plus Contributor on one resource group means contributor rights in that group only."
+        },
+        {
+          "t": "diagram",
+          "title": "Scope inheritance",
+          "direction": "TB",
+          "nodes": [
+            {
+              "id": "mg",
+              "label": "Management group",
+              "detail": "A role here applies to every subscription beneath it.",
+              "group": "scope"
+            },
+            {
+              "id": "sub",
+              "label": "Subscription",
+              "detail": "A role here applies to all resource groups and resources in it.",
+              "group": "scope"
+            },
+            {
+              "id": "rg",
+              "label": "Resource group",
+              "detail": "The usual sweet spot for application teams: narrow but manageable.",
+              "group": "scope"
+            },
+            {
+              "id": "res",
+              "label": "Resource",
+              "detail": "The narrowest scope, for example one storage account.",
+              "group": "scope"
+            }
+          ],
+          "edges": [
+            [
+              "mg",
+              "sub",
+              "inherits"
+            ],
+            [
+              "sub",
+              "rg",
+              "inherits"
+            ],
+            [
+              "rg",
+              "res",
+              "inherits"
+            ]
+          ]
+        },
+        {
+          "t": "compare",
+          "title": "Azure RBAC vs Entra directory roles",
+          "columns": [
+            "Azure RBAC",
+            "Entra directory roles"
+          ],
+          "rows": [
+            {
+              "label": "Controls",
+              "cells": [
+                "Azure resources (VMs, storage, Key Vault)",
+                "The directory itself (users, apps, tenant settings)"
+              ]
+            },
+            {
+              "label": "Examples",
+              "cells": [
+                "Owner, Contributor, Reader, Storage Blob Data Reader",
+                "Global Administrator, User Administrator, Application Administrator"
+              ]
+            },
+            {
+              "label": "Scope",
+              "cells": [
+                "Management group down to resource",
+                "Tenant (directory)"
+              ]
+            },
+            {
+              "label": "Assigned with",
+              "cells": [
+                "az role assignment create",
+                "Microsoft Graph (directory roles)"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "md",
+          "text": "Built-in general roles: **Owner** (everything, plus manage access), **Contributor** (manage resources, not access), **Reader** (view only), **User Access Administrator** (manage access only). There are many service-specific ones such as *Storage Blob Data Reader* and *Key Vault Secrets User*. Custom roles list allowed `Actions` and `DataActions` and their `AssignableScopes`."
+        },
+        {
+          "t": "reveal",
+          "prompt": "Alice has Reader on the subscription and Contributor on rg-app. Can she delete a VM in rg-app2 in the same subscription?",
+          "hint": "Is rg-app2 under the Contributor assignment's scope?",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "No. Only Reader reaches `rg-app2`, because the Contributor assignment is scoped to `rg-app`. Additive means roles combine where scopes overlap, not that scopes spread to siblings."
+            }
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "tip",
+          "text": "The notes' RBAC rules of thumb: assign to groups not users, least privilege, resource-group scope over subscription scope, no day-to-day Owner (use PIM for just-in-time elevation), and review assignments quarterly."
+        }
+      ]
+    },
+    {
+      "id": "token-flow",
+      "kind": "how",
+      "title": "How a managed identity gets a blob",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "With a managed identity no password exists in your code. `DefaultAzureCredential` asks the platform for a token, then the service checks RBAC. The notes also show calling the instance metadata service (IMDS) endpoint directly from a VM."
+        },
+        {
+          "t": "stepper",
+          "title": "VM reads a blob with its managed identity",
+          "diagram": {
+            "direction": "LR",
+            "nodes": [
+              {
+                "id": "app",
+                "label": "App on VM",
+                "detail": "Code using DefaultAzureCredential and BlobServiceClient.",
+                "group": "workload"
+              },
+              {
+                "id": "imds",
+                "label": "IMDS",
+                "detail": "Instance metadata endpoint reachable only from inside the VM.",
+                "group": "platform"
+              },
+              {
+                "id": "entra",
+                "label": "Entra ID",
+                "detail": "Issues an access token for the identity.",
+                "group": "identity"
+              },
+              {
+                "id": "blob",
+                "label": "Blob Storage",
+                "detail": "Validates the token and checks the RBAC role on the account.",
+                "group": "service"
+              }
+            ],
+            "edges": [
+              [
+                "app",
+                "imds",
+                "1 request token"
+              ],
+              [
+                "imds",
+                "entra",
+                "2 get token"
+              ],
+              [
+                "entra",
+                "app",
+                "3 token"
+              ],
+              [
+                "app",
+                "blob",
+                "4 call with bearer token"
+              ]
+            ]
+          },
+          "steps": [
+            {
+              "title": "Request a token",
+              "text": "The SDK asks the local metadata endpoint for a token for the storage resource.",
+              "highlight": [
+                "app",
+                "imds"
+              ]
+            },
+            {
+              "title": "Entra issues it",
+              "text": "Entra ID authenticates the VM's identity and returns a short-lived access token.",
+              "highlight": [
+                "imds",
+                "entra"
+              ]
+            },
+            {
+              "title": "Call the service",
+              "text": "The app sends the token to Blob Storage.",
+              "highlight": [
+                "app",
+                "blob"
+              ]
+            },
+            {
+              "title": "RBAC check",
+              "text": "Storage checks whether the identity has a role such as Storage Blob Data Reader at a covering scope. No role means 403.",
+              "highlight": [
+                "blob",
+                "entra"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "code",
+          "lang": "bash",
+          "caption": "Grant the identity a data-plane role (pattern from the notes)",
+          "file": "Cloud-Learnings/06-azure/02-entra-id/managed-identities.md",
+          "code": "az role assignment create \\\n    --assignee-object-id $PRINCIPAL_ID \\\n    --assignee-principal-type ServicePrincipal \\\n    --role \"Storage Blob Data Reader\" \\\n    --scope /subscriptions/$SUBSCRIPTION_ID/resourceGroups/rg-my-app-prod-eastus/providers/Microsoft.Storage/storageAccounts/stmyappprod"
+        },
+        {
+          "t": "reveal",
+          "prompt": "The app gets 403 on upload although the identity has Reader on the storage account. Why?",
+          "hint": "Control plane vs data plane.",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "Reader is a control-plane role: it lets you view the account resource. Reading or writing blobs needs a **data role** such as *Storage Blob Data Reader* or *Storage Blob Data Contributor*. Writing needs the Contributor data role, not the Reader one."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "vnet",
+      "kind": "concepts",
+      "title": "Virtual networks, subnets and peering",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "A **VNet** is a private, isolated network (the notes' AWS analogue is a VPC). It is **regional** and spans all availability zones of that region. You split its CIDR range into **subnets**. Azure **reserves 5 addresses in every subnet** (network, gateway, two for DNS, broadcast), so a /24 has 251 usable addresses. Some services need subnets with exact names: `GatewaySubnet` for VPN/ExpressRoute gateways and `AzureBastionSubnet` (/26 minimum) for Bastion."
+        },
+        {
+          "t": "demo",
+          "id": "cidr"
+        },
+        {
+          "t": "md",
+          "text": "Subnet design from the notes (example ranges):\n\n| Subnet | Range | Holds |\n|---|---|---|\n| snet-frontend | 10.0.1.0/24 | Web tier |\n| snet-backend | 10.0.2.0/24 | API tier (VMs, AKS) |\n| snet-data | 10.0.3.0/24 | Databases and cache |\n| snet-private-ep | 10.0.8.0/24 | Private endpoints |\n| GatewaySubnet | 10.0.255.0/27 | VPN or ExpressRoute gateway |\n| AzureBastionSubnet | 10.0.254.0/26 | Bastion |"
+        },
+        {
+          "t": "md",
+          "text": "**Peering** connects two VNets over the Azure backbone. It must be created **in both directions** and both sides must show *Connected*. In a hub-and-spoke layout the hub allows gateway transit and the spoke uses the remote gateway, so spokes share one VPN gateway."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "caption": "Check subnet plans before you deploy: usable IPs and overlaps",
+          "code": "import ipaddress, logging\nlogging.basicConfig(level=logging.INFO, format='%(levelname)s %(message)s')\nlog = logging.getLogger('vnet')\n\nAZURE_RESERVED = 5  # network, gateway, two for Azure DNS, broadcast\n\ndef usable_ips(cidr):\n    net = ipaddress.ip_network(cidr)\n    n = net.num_addresses - AZURE_RESERVED\n    log.info('cidr=%s total=%d usable=%d', cidr, net.num_addresses, n)\n    return max(n, 0)\n\ndef subnets_fit(vnet_cidr, subnet_cidrs):\n    vnet = ipaddress.ip_network(vnet_cidr)\n    nets = [ipaddress.ip_network(c) for c in subnet_cidrs]\n    for n in nets:\n        if not n.subnet_of(vnet):\n            log.warning('subnet %s is outside vnet %s', n, vnet)\n            return False\n    for i, a in enumerate(nets):\n        for b in nets[i + 1:]:\n            if a.overlaps(b):\n                log.warning('subnets %s and %s overlap', a, b)\n                return False\n    return True\n\nassert usable_ips('10.0.1.0/24') == 251\nassert usable_ips('10.0.20.0/28') == 11\nassert usable_ips('10.0.100.0/26') == 59\nassert subnets_fit('10.0.0.0/16', ['10.0.1.0/24', '10.0.10.0/24', '10.0.30.0/24'])\nassert not subnets_fit('10.0.0.0/16', ['10.0.1.0/24', '10.0.1.128/25'])\nassert not subnets_fit('10.0.0.0/16', ['10.1.0.0/24'])\nprint('ok')"
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "title": "The AKS subnet math in the VNet note ignores its own rule",
+          "text": "`vnet.md` says a /22 gives \"1022 usable IPs\" for AKS nodes, but the same file says Azure reserves 5 addresses per subnet and a /24 has 251 usable. By that rule a /22 has 1024 - 5 = 1019. The snippet above reproduces the /24 figure; use 5 reserved addresses when you size subnets."
+        }
+      ]
+    },
+    {
+      "id": "nsg",
+      "kind": "concepts",
+      "title": "Network security groups",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "An **NSG** is a stateful layer-4 rule list attached to a subnet or a NIC. Rules have a **priority** (100 to 4096 for yours); the **lowest number is evaluated first** and the first match wins. Stateful means that if inbound traffic is allowed the reply is allowed automatically. Both a subnet NSG and a NIC NSG can apply; traffic must pass both."
+        },
+        {
+          "t": "compare",
+          "title": "Default inbound rules (cannot be deleted)",
+          "columns": [
+            "AllowVnetInBound",
+            "AllowAzureLoadBalancerInBound",
+            "DenyAllInBound"
+          ],
+          "rows": [
+            {
+              "label": "Priority",
+              "cells": [
+                "65000",
+                "65001",
+                "65500"
+              ]
+            },
+            {
+              "label": "Source",
+              "cells": [
+                "VirtualNetwork",
+                "AzureLoadBalancer",
+                "Any"
+              ]
+            },
+            {
+              "label": "Action",
+              "cells": [
+                "Allow",
+                "Allow",
+                "Deny"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "caption": "A tiny inbound NSG evaluator showing first-match-by-priority",
+          "code": "import ipaddress, logging\nlogging.basicConfig(level=logging.INFO, format='%(levelname)s %(message)s')\nlog = logging.getLogger('nsg')\n\nDEFAULT_IN = [\n    (65000, 'AllowVnetInBound', 'VirtualNetwork', None, 'Allow'),\n    (65001, 'AllowAzureLoadBalancerInBound', 'AzureLoadBalancer', None, 'Allow'),\n    (65500, 'DenyAllInBound', '*', None, 'Deny'),\n]\n\ndef source_matches(rule_src, src_ip, src_tag):\n    if rule_src == '*':\n        return True\n    if rule_src in ('VirtualNetwork', 'AzureLoadBalancer', 'Internet'):\n        return rule_src == src_tag\n    return ipaddress.ip_address(src_ip) in ipaddress.ip_network(rule_src)\n\ndef evaluate_inbound(custom_rules, src_ip, src_tag, port):\n    \"\"\"custom_rules: (priority, name, source, port or None for any, access).\"\"\"\n    for prio, name, src, rport, access in sorted(custom_rules + DEFAULT_IN):\n        if source_matches(src, src_ip, src_tag) and rport in (None, port):\n            log.info('matched rule=%s priority=%d access=%s', name, prio, access)\n            return access\n    return 'Deny'\n\nrules = [\n    (100, 'allow-https', '*', 443, 'Allow'),\n    (110, 'allow-office-ssh', '203.0.113.0/24', 22, 'Allow'),\n    (4000, 'deny-all-inbound', '*', None, 'Deny'),\n]\nassert evaluate_inbound(rules, '198.51.100.7', 'Internet', 443) == 'Allow'\nassert evaluate_inbound(rules, '198.51.100.7', 'Internet', 22) == 'Deny'\nassert evaluate_inbound(rules, '203.0.113.9', 'Internet', 22) == 'Allow'\n# Same-VNet traffic is blocked too because the custom deny (4000) beats default AllowVnetInBound (65000)\nassert evaluate_inbound(rules, '10.0.2.4', 'VirtualNetwork', 5432) == 'Deny'\n# Without the custom deny the default VNet allow applies\nassert evaluate_inbound(rules[:2], '10.0.2.4', 'VirtualNetwork', 5432) == 'Allow'\nprint('ok')"
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "title": "A custom deny can break more than you meant",
+          "text": "The notes' example adds `Deny-All-Inbound` at priority 4096 (and 4000 in the NSG note). Because 4096 is lower than 65000, it wins over the default `AllowVnetInBound` and `AllowAzureLoadBalancerInBound`, so intra-VNet traffic and load-balancer health probes are blocked unless you add explicit allow rules with smaller numbers. The code above shows this with a same-VNet request being denied."
+        },
+        {
+          "t": "reveal",
+          "prompt": "Two rules match the same packet: priority 100 Allow 443 and priority 200 Deny 443. What happens?",
+          "hint": "Which number is evaluated first?",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "The packet is allowed. Priority 100 is evaluated first and evaluation stops at the first match, so the Deny at 200 never applies."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "edge",
+      "kind": "concepts",
+      "title": "Private endpoints, gateways and load balancers",
+      "level": "advanced",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "A **private endpoint** places a NIC with a private IP in your VNet that connects to one PaaS resource over Private Link. The service keeps its public name, so you also need a **private DNS zone** (for example `privatelink.blob.core.windows.net`) linked to the VNet; without it the name still resolves to the public IP inside the VNet. After the endpoint works, disable public network access on the resource."
+        },
+        {
+          "t": "stepper",
+          "title": "Make Blob Storage private",
+          "diagram": {
+            "direction": "LR",
+            "nodes": [
+              {
+                "id": "vm",
+                "label": "VM in VNet",
+                "detail": "A client in snet-backend.",
+                "group": "net"
+              },
+              {
+                "id": "dns",
+                "label": "Private DNS zone",
+                "detail": "privatelink.blob.core.windows.net linked to the VNet.",
+                "group": "dns"
+              },
+              {
+                "id": "pe",
+                "label": "Private endpoint",
+                "detail": "NIC with a private IP in snet-private-endpoints.",
+                "group": "net"
+              },
+              {
+                "id": "st",
+                "label": "Storage account",
+                "detail": "Public network access disabled after the endpoint works.",
+                "group": "paas"
+              }
+            ],
+            "edges": [
+              [
+                "vm",
+                "dns",
+                "resolve name"
+              ],
+              [
+                "dns",
+                "vm",
+                "private IP"
+              ],
+              [
+                "vm",
+                "pe",
+                "connect"
+              ],
+              [
+                "pe",
+                "st",
+                "Private Link"
+              ]
+            ]
+          },
+          "steps": [
+            {
+              "title": "Create the endpoint",
+              "text": "`az network private-endpoint create ... --group-id blob` puts a private IP in the endpoint subnet.",
+              "highlight": [
+                "pe",
+                "st"
+              ]
+            },
+            {
+              "title": "Create and link the DNS zone",
+              "text": "Create `privatelink.blob.core.windows.net` and link it to the VNet with registration disabled.",
+              "highlight": [
+                "dns"
+              ]
+            },
+            {
+              "title": "Add the DNS record",
+              "text": "A dns-zone-group on the endpoint writes the A record pointing to the private IP.",
+              "highlight": [
+                "dns",
+                "pe"
+              ]
+            },
+            {
+              "title": "Close public access",
+              "text": "Set public network access to Disabled so only the private path works.",
+              "highlight": [
+                "st"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "compare",
+          "title": "Application Gateway vs Azure Load Balancer",
+          "columns": [
+            "Application Gateway",
+            "Azure Load Balancer"
+          ],
+          "rows": [
+            {
+              "label": "Layer",
+              "cells": [
+                "7 (HTTP/HTTPS)",
+                "4 (TCP/UDP)"
+              ]
+            },
+            {
+              "label": "TLS termination, WAF",
+              "cells": [
+                "Yes (WAF on the WAF_v2 SKU)",
+                "No"
+              ]
+            },
+            {
+              "label": "Routing",
+              "cells": [
+                "URL path and host based",
+                "Port/protocol based"
+              ]
+            },
+            {
+              "label": "Scope",
+              "cells": [
+                "Regional",
+                "Regional"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "tabs",
+          "tabs": [
+            {
+              "label": "VPN Gateway",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "Encrypted site-to-site or point-to-site tunnel over the internet. Needs a `GatewaySubnet`; creation is slow (the notes say 30 to 45 minutes). Pair it with a local network gateway that represents the on-premises side."
+                }
+              ]
+            },
+            {
+              "label": "ExpressRoute",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "The notes' analogue of AWS Direct Connect: a dedicated private connection to Azure, not over the public internet."
+                }
+              ]
+            },
+            {
+              "label": "Bastion",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "Browser or native-client SSH/RDP to VMs that have **no public IP**. Needs `AzureBastionSubnet`."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "title": "Private endpoint policies: the flag in the notes has a successor",
+          "text": "The notes say private endpoint subnets require `--disable-private-endpoint-network-policies true`. In Azure CLI 2.87.0 `az network vnet subnet update --help` marks that flag as to be replaced by `--private-endpoint-network-policies`, with values Disabled, Enabled, NetworkSecurityGroupEnabled and RouteTableEnabled. Whether NSGs and route tables apply to private endpoint traffic depends on that setting: check current docs."
+        }
+      ]
+    },
+    {
+      "id": "mistakes",
+      "kind": "mistakes",
+      "title": "Common mistakes",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Typical failures are confusing Azure RBAC with directory roles, granting a control-plane role where a data role is needed, forgetting private DNS, and writing NSG rules whose priorities do not do what you expect. See the interactive list."
+        }
+      ]
+    },
+    {
+      "id": "best-practices",
+      "kind": "best-practices",
+      "title": "Best practices",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "- Roles to groups; narrowest scope that works; PIM for privileged roles.\n- Managed identity first, federated credential for CI/CD, secret-based service principal last (and rotate it).\n- Key Vault access via RBAC roles such as *Key Vault Secrets User* (the managed-identities note marks this as preferred over access policies).\n- Keep at least two break-glass accounts, excluded from Conditional Access and alerted on any sign-in.\n- One dedicated subnet per special service; size subnets with 5 reserved addresses in mind.\n- Private endpoint + private DNS zone + public access disabled for PaaS in production.\n- Explicit NSG allow rules before any broad deny."
+        }
+      ]
+    },
+    {
+      "id": "advanced",
+      "kind": "advanced",
+      "title": "Going deeper: errors found in the notes",
+      "level": "advanced",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "expand",
+          "title": "Global Administrator and PIM are shown with the wrong API",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "`entra-id-basics.md` (break-glass section) assigns Global Administrator with `az role assignment create --role 62e90394-... --scope /`. The same note's directory-roles table says these are tenant-level roles **separate from Azure RBAC**, so an Azure RBAC command is the wrong tool; its own later Graph example (`directoryRoles/.../members/$ref`) is the matching approach. Separately, the PIM examples in `02-entra-id/README.md` and `rbac.md` activate role id `b24988ac-6180-42a0-ab88-20f7382dd24c` through the Graph *directory* role endpoint. I confirmed with `az role definition list --name Contributor` that this GUID is the Azure RBAC **Contributor** role, not a directory role, so that request does not do what the text says. PIM for Azure resource roles uses a different API: check current docs."
+            }
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "Broken line continuations in the Application Gateway note",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "In `03-networking/application-gateway.md` (Creating an Application Gateway) lines such as `--capacity 2 \\    # Min instances` have a backslash followed by spaces and a comment. In bash the backslash must be the last character, otherwise the command ends and the next line runs as its own command. I reproduced this with a small script. Move the comments to their own lines."
+            }
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "Other inconsistencies worth knowing",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "- `03-networking/README.md` puts Application Gateway and Bastion in one `snet-public` subnet, but the same README and `vnet.md` say Bastion needs `AzureBastionSubnet`, and `application-gateway.md` says Application Gateway needs a dedicated subnet.\n- `02-entra-id/README.md` shows a require-MFA Conditional Access policy without excluding the break-glass account, while `entra-id-basics.md` includes `excludeUsers`. Applying the README version as-is could lock out emergency access.\n- `02-entra-id/README.md` and `service-principals.md` use `az ad sp create-for-rbac --sdk-auth`; Azure CLI 2.87.0 labels that option deprecated (it prints a warning that it will be removed).\n- The notes say break-glass accounts should have no MFA. Microsoft's guidance on this has evolved; check current docs before copying that rule."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "related",
+      "kind": "related",
+      "title": "Related topics",
+      "level": "beginner",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "This lesson builds on *Azure Core Services* (subscriptions, resource groups, storage). Next, *Azure Containers and Serverless* uses managed identities and private networking for AKS, Functions and API Management. *Networking Fundamentals* and *Cloud Security* explain the underlying ideas."
+        }
+      ]
+    }
+  ],
+  "mistakes": [
+    {
+      "id": "m1",
+      "title": "Treating Azure RBAC and Entra directory roles as one system",
+      "wrong": "Global Administrator lets me manage every Azure resource, and Owner lets me manage users.",
+      "why": "Directory roles control the tenant; RBAC roles control Azure resources. Neither implies the other, though a Global Administrator can elevate access.",
+      "fix": "Use RBAC for resources and directory roles for identity administration, and assign each with the matching tool."
+    },
+    {
+      "id": "m2",
+      "title": "Granting a control-plane role for data access",
+      "wrong": "Reader on the storage account lets the app read blobs.",
+      "why": "Reader reads the resource definition. Blob data needs a data role such as Storage Blob Data Reader.",
+      "fix": "Assign the data-plane role at the account or container scope to the managed identity."
+    },
+    {
+      "id": "m3",
+      "title": "Broad scope for convenience",
+      "wrong": "Contributor on the subscription is simpler than per-resource-group roles.",
+      "why": "Inheritance gives that principal write access to everything below, including other teams' resources.",
+      "fix": "Assign to a group at resource-group scope and use PIM for temporary elevation."
+    },
+    {
+      "id": "m4",
+      "title": "Private endpoint without private DNS",
+      "wrong": "I created the private endpoint, so traffic is private.",
+      "why": "Without a linked privatelink DNS zone the name still resolves to the public IP.",
+      "fix": "Create the privatelink zone, link it to the VNet and add a dns-zone-group, then disable public access."
+    },
+    {
+      "id": "m5",
+      "title": "A low-numbered deny rule that blocks internal traffic",
+      "wrong": "A final Deny-All-Inbound at 4096 is a safe default.",
+      "why": "It outranks the default VNet and load-balancer allow rules at 65000 and 65001.",
+      "fix": "Add explicit allow rules (VNet, AzureLoadBalancer tag, required ports) with lower numbers than the deny."
+    }
+  ],
+  "quiz": [
+    {
+      "id": "q1",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "In Azure RBAC, a role assignment assigned at subscription scope is inherited by the resource groups and resources beneath it.",
+      "answer": true,
+      "explain": "Scopes nest and assignments flow downward, which is why subscription-wide Contributor is so powerful.",
+      "hint": "Think of the management group > subscription > resource group > resource tree."
+    },
+    {
+      "id": "q2",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "Which identity type does the notes' author prefer for a workload that runs on an Azure VM and needs to read a Key Vault secret?",
+      "options": [
+        "A service principal with a client secret stored in an environment variable",
+        "A managed identity",
+        "A user account with MFA exempted",
+        "The storage account key"
+      ],
+      "answer": 1,
+      "explain": "Managed identities have no credential for you to store or rotate and are preferred for Azure-hosted workloads.",
+      "wrong": {
+        "0": "Works, but you now own a secret that can leak and must be rotated.",
+        "2": "Human accounts are not for workloads, and exempting MFA weakens security.",
+        "3": "A storage key is unrelated to Key Vault access."
+      },
+      "hint": "Which option has no credential to manage?"
+    },
+    {
+      "id": "q3",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "A VNet in Azure is regional and spans all availability zones of its region.",
+      "answer": true,
+      "explain": "Unlike a subnet-per-zone model, an Azure VNet is regional; zones are chosen per resource.",
+      "hint": "Check the Key Properties table in vnet.md."
+    },
+    {
+      "id": "q4",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 2,
+      "prompt": "A function app's managed identity has the Reader role on a storage account but uploads fail with 403. What is the most likely fix?",
+      "options": [
+        "Assign Owner at subscription scope",
+        "Enable shared key access",
+        "Move the storage account to another region",
+        "Assign a data role such as Storage Blob Data Contributor at the account scope"
+      ],
+      "answer": 3,
+      "explain": "Reader is a control-plane role; uploading blobs requires a data-plane role with write permission.",
+      "wrong": {
+        "0": "Far too broad and Owner is not a data role anyway.",
+        "1": "That swaps an identity-based design for a shared secret; it is a workaround, not the fix.",
+        "2": "Region is irrelevant to an authorisation failure."
+      },
+      "hint": "Does Reader let you write blobs?"
+    },
+    {
+      "id": "q5",
+      "type": "mcq",
+      "kind": "code",
+      "difficulty": 2,
+      "prompt": "With the rules below (priority, action, port, source), which result does a request from 198.51.100.5 (Internet) to port 22 get, and which rule decides it?",
+      "code": {
+        "lang": "text",
+        "code": "100  Allow  443   *\n110  Allow  22    203.0.113.0/24\n4000 Deny   any   *\n65000 AllowVnetInBound ...\n65500 DenyAllInBound ..."
+      },
+      "options": [
+        "Allowed by the rule at 110",
+        "Allowed by the rule at 100",
+        "Denied by the rule at 4000",
+        "Denied by the rule at 65500"
+      ],
+      "answer": 2,
+      "explain": "The source is outside 203.0.113.0/24 and the port is not 443, so only the Deny at 4000 matches before the defaults.",
+      "wrong": {
+        "0": "The source is not inside the 203.0.113.0/24 range.",
+        "1": "Rule 100 allows only port 443.",
+        "3": "Evaluation stops at the first match, which is the custom deny at 4000, long before 65500."
+      },
+      "hint": "Walk the rules from lowest number up and stop at the first match."
+    },
+    {
+      "id": "q6",
+      "type": "multi",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "Which of these are special subnet names that must be used exactly? Select all that apply.",
+      "options": [
+        "GatewaySubnet",
+        "AzureBastionSubnet",
+        "snet-private-endpoints",
+        "snet-data"
+      ],
+      "answer": [
+        0,
+        1
+      ],
+      "explain": "VPN/ExpressRoute gateways need GatewaySubnet and Bastion needs AzureBastionSubnet. The other two are just example names.",
+      "wrong": {
+        "2": "The notes use this name by convention only; any name works.",
+        "3": "Just an example tier name."
+      },
+      "hint": "Look for names with fixed Azure meaning."
+    },
+    {
+      "id": "q7",
+      "type": "short",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "How many IP addresses does Azure reserve in every subnet?",
+      "accept": [
+        "5",
+        "five"
+      ],
+      "modelAnswer": "Five: network address, default gateway, two for Azure DNS, and broadcast.",
+      "explain": "That is why a /24 has 251 usable addresses, not 254.",
+      "hint": "256 minus usable equals reserved for a /24."
+    },
+    {
+      "id": "q8",
+      "type": "mcq",
+      "kind": "debug",
+      "difficulty": 3,
+      "prompt": "A private endpoint for a storage account exists and public access is disabled, but a VM in the VNet gets connection errors resolving the account's blob hostname to a public IP. What is missing?",
+      "code": {
+        "lang": "bash",
+        "code": "az network private-endpoint create --name pe-storage-blob --group-id blob ...\naz storage account update --name stmyappprodeastus --public-network-access Disabled\n# no DNS commands run"
+      },
+      "options": [
+        "A privatelink.blob.core.windows.net private DNS zone linked to the VNet, with a record for the endpoint",
+        "An NSG rule allowing port 443 outbound",
+        "A second private endpoint in another subnet",
+        "Peering to the hub VNet"
+      ],
+      "answer": 0,
+      "explain": "The public name keeps resolving to the public IP unless a linked private DNS zone overrides it with the endpoint's private IP.",
+      "wrong": {
+        "1": "Default outbound rules already allow internet outbound; the problem is the DNS answer.",
+        "2": "One endpoint is enough; a second does not change DNS resolution.",
+        "3": "Peering is for VNet-to-VNet routing, not name resolution of this endpoint."
+      },
+      "hint": "Which IP does the name resolve to inside the VNet?"
+    },
+    {
+      "id": "q9",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 3,
+      "prompt": "A GitHub Actions workflow must deploy to one resource group with no stored secrets. Which design is correct?",
+      "options": [
+        "Store a service principal client secret in GitHub Secrets and rotate it yearly",
+        "Attach a system-assigned managed identity to the GitHub runner",
+        "App registration + service principal with Contributor on the resource group, plus a federated credential trusting the repo's OIDC subject, and id-token: write in the workflow",
+        "Use the subscription's Owner account with a saved password"
+      ],
+      "answer": 2,
+      "explain": "Federated credentials let the OIDC token from GitHub be exchanged for an Azure token, with no client secret, and the role is scoped to the resource group.",
+      "wrong": {
+        "0": "This works but stores a secret, which the notes position as the fallback.",
+        "1": "Managed identities attach to Azure resources; a GitHub-hosted runner is not one.",
+        "3": "A shared Owner password is the opposite of least privilege."
+      },
+      "hint": "Which option has neither a secret nor an Azure-hosted runner?"
+    },
+    {
+      "id": "q10",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "Which service is a regional layer-7 load balancer with a built-in web application firewall?",
+      "options": [
+        "Azure Load Balancer",
+        "VPN Gateway",
+        "Application Gateway (WAF_v2)",
+        "Azure Bastion"
+      ],
+      "answer": 2,
+      "explain": "Application Gateway works on HTTP/HTTPS and WAF_v2 adds the firewall.",
+      "wrong": {
+        "0": "Load Balancer is layer 4 and has no WAF.",
+        "1": "VPN Gateway provides encrypted tunnels, not load balancing.",
+        "3": "Bastion gives secure SSH/RDP access to VMs."
+      },
+      "hint": "Which one understands URLs and hostnames?"
+    }
+  ],
+  "exercises": [
+    {
+      "id": "e1",
+      "title": "Pick the role and scope",
+      "difficulty": 1,
+      "kind": "concept",
+      "objective": "Choose least-privilege roles and scopes.",
+      "concepts": [
+        "RBAC",
+        "scope",
+        "least privilege"
+      ],
+      "statement": "For each need, name a role and the narrowest sensible scope: (a) a dev team must manage resources in their own resource group; (b) a monitoring tool must read metrics everywhere in a subscription; (c) an app's identity must read blobs in one storage account.",
+      "hints": [
+        "Contributor vs Reader vs a service-specific role.",
+        "Narrow scope is better when it still works.",
+        "Data access needs data roles."
+      ],
+      "expected": "Contributor on the team's resource group, Monitoring Reader on the subscription, Storage Blob Data Reader on that storage account.",
+      "checklist": [
+        "No Owner assigned",
+        "Scopes are as narrow as the need allows",
+        "Data access uses a data role"
+      ],
+      "solution": [
+        {
+          "t": "md",
+          "text": "- (a) **Contributor** on the team's resource group, assigned to a group.\n- (b) **Monitoring Reader** (or Reader) on the subscription.\n- (c) **Storage Blob Data Reader** on the storage account, assigned to the app's managed identity."
+        }
+      ],
+      "explanation": "Each choice grants only what is needed. The subscription scope in (b) is justified because the need is subscription-wide and read-only.",
+      "extra": "How would you give the dev team temporary Owner access during an incident?"
+    },
+    {
+      "id": "e2",
+      "title": "Fix the NSG so health probes survive",
+      "difficulty": 2,
+      "kind": "debug",
+      "objective": "Predict NSG outcomes and repair a rule set.",
+      "concepts": [
+        "NSG",
+        "priority",
+        "default rules"
+      ],
+      "statement": "A load-balanced app tier uses the rule set below. After deployment all backends are marked unhealthy and the web tier cannot reach port 8080. Explain why and fix it with the smallest change. Use the evaluator code from the lesson to test your fix if you like.",
+      "starter": {
+        "lang": "text",
+        "code": "100  Allow  443   *\n4096 Deny   any   *"
+      },
+      "hints": [
+        "Compare 4096 to the default rule priorities.",
+        "Which default rule did the Deny override?",
+        "Add explicit allows rather than removing the deny."
+      ],
+      "expected": "Explicit allows for the AzureLoadBalancer tag and for port 8080 from the web subnet, with priorities lower than 4096, keeping the deny.",
+      "checklist": [
+        "I explained why defaults were overridden",
+        "My new rules have lower numbers than the deny",
+        "Health probe source is allowed"
+      ],
+      "solution": [
+        {
+          "t": "md",
+          "text": "The deny at 4096 is evaluated before the defaults at 65000 and 65001, so the load balancer probe source (`AzureLoadBalancer`) and VNet traffic are denied. Hold the deny and add allows before it:"
+        },
+        {
+          "t": "code",
+          "lang": "text",
+          "code": "100  Allow  443   *\n105  Allow  any   AzureLoadBalancer   (health probes)\n110  Allow  8080  10.0.1.0/24 (web subnet)\n4096 Deny   any   *"
+        }
+      ],
+      "explanation": "Rule priority, not rule type, decides. A low-numbered deny shadows the permissive defaults, so everything you still need must be re-allowed explicitly above it. The same applies to the web tier: with only 443 allowed, 8080 from the web subnet is denied too, hence the second new rule.",
+      "extra": "Would you also add an allow for the VirtualNetwork tag? Argue for and against."
+    },
+    {
+      "id": "e3",
+      "title": "Write the RBAC scope check",
+      "difficulty": 2,
+      "kind": "implementation",
+      "objective": "Model scope inheritance in code and avoid the prefix trap.",
+      "concepts": [
+        "scope",
+        "inheritance"
+      ],
+      "statement": "Implement `covers(assignment_scope, target_scope)` that returns True when the assignment scope equals the target or is a parent of it. Be careful: `/rg-app` must not cover `/rg-app2`.",
+      "starter": {
+        "lang": "python",
+        "code": "def covers(assignment_scope, target_scope):\n    # your code here\n    pass\n\nsub = '/subscriptions/1111'\nassert covers(sub, sub + '/resourceGroups/rg-app')\nassert covers(sub + '/resourceGroups/rg-app', sub + '/resourceGroups/rg-app')\nassert not covers(sub + '/resourceGroups/rg-app', sub + '/resourceGroups/rg-app2')"
+      },
+      "hints": [
+        "Compare with a trailing slash.",
+        "A parent is a path prefix ending at a slash boundary.",
+        "Azure IDs are case-insensitive: lower-case both sides."
+      ],
+      "expected": "All asserts pass.",
+      "checklist": [
+        "Equal scopes return True",
+        "Child scopes return True",
+        "Sibling with a shared prefix returns False"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "def covers(assignment_scope, target_scope):\n    a = assignment_scope.rstrip('/').lower()\n    t = target_scope.rstrip('/').lower()\n    return t == a or t.startswith(a + '/')\n\nsub = '/subscriptions/1111'\nassert covers(sub, sub + '/resourceGroups/rg-app')\nassert covers(sub + '/resourceGroups/rg-app', sub + '/resourceGroups/rg-app')\nassert not covers(sub + '/resourceGroups/rg-app', sub + '/resourceGroups/rg-app2')\nprint('ok')"
+        }
+      ],
+      "explanation": "Adding the slash makes the prefix test respect path boundaries.",
+      "extra": "Extend it to return the set of roles for a principal and test the additive behaviour."
+    },
+    {
+      "id": "e4",
+      "title": "Design a private three-tier network",
+      "difficulty": 3,
+      "kind": "design",
+      "objective": "Combine VNet, NSG, private endpoint and identity into one design.",
+      "concepts": [
+        "VNet",
+        "NSG",
+        "private endpoint",
+        "managed identity",
+        "Application Gateway"
+      ],
+      "statement": "Design the network and identity for a web app: internet users reach an Application Gateway (WAF), which forwards to an API tier on VMs, which uses Azure SQL and Key Vault. No PaaS service may be reachable from the internet and no secrets may live in the app. List subnets with CIDRs inside 10.0.0.0/16, NSG intent per subnet, private endpoints with DNS zones, and identity/role assignments.",
+      "hints": [
+        "Application Gateway needs a dedicated subnet.",
+        "Private endpoints need DNS zones: privatelink.database.windows.net and privatelink.vaultcore.azure.net.",
+        "Use the managed-identity RBAC pattern."
+      ],
+      "expected": "A table or list covering subnets, NSG rules, private endpoints plus DNS zones, and RBAC for a managed identity.",
+      "checklist": [
+        "Dedicated gateway subnet",
+        "Only the gateway is internet facing",
+        "Private endpoints with matching DNS zones",
+        "Managed identity with least-privilege roles"
+      ],
+      "solution": [
+        {
+          "t": "md",
+          "text": "**Subnets (10.0.0.0/16):** `snet-agw` 10.0.1.0/24 (Application Gateway WAF_v2); `snet-api` 10.0.2.0/24 (API VMs); `snet-private-ep` 10.0.8.0/24 (private endpoints).\n\n**NSG intent:** snet-agw allows 443 from Internet (the gateway also needs its own required inbound ports: check current docs); snet-api allows 8080 from 10.0.1.0/24 and the AzureLoadBalancer tag, then denies other inbound; snet-private-ep allows 1433 and 443 only from snet-api.\n\n**Private endpoints:** Azure SQL (`sqlServer`) with `privatelink.database.windows.net`; Key Vault (`vault`) with `privatelink.vaultcore.azure.net`; both zones linked to the VNet; public network access disabled on both.\n\n**Identity:** a managed identity on the API VMs with *Key Vault Secrets User* on the vault. For SQL, use Entra authentication for the identity (check SQL docs for the contained-user step)."
+        }
+      ],
+      "explanation": "The only public surface is the WAF. Everything else is reachable by private IP, resolved through private DNS, and authenticated by identity not secrets.",
+      "extra": "Add a hub VNet with a VPN gateway and describe the peering settings."
+    }
+  ],
+  "interview": [
+    {
+      "id": "i1",
+      "level": 1,
+      "type": "conceptual",
+      "question": "What is the difference between a service principal and a managed identity?",
+      "hint": "Who manages the credential, and where does the workload run?",
+      "answer": "Both are application identities in Entra ID. A **service principal** has a client secret or certificate that *you* store and rotate, and is used for workloads outside Azure. A **managed identity** is a service principal whose credentials Azure creates, rotates and hides, attached to an Azure resource; it is the preferred choice for anything running in Azure. System-assigned identities die with the resource; user-assigned ones are standalone and reusable.",
+      "keyPoints": [
+        "Managed identity has no credential to manage",
+        "Service principal for workloads outside Azure",
+        "System- vs user-assigned lifecycle",
+        "Prefer managed identity"
+      ],
+      "commonWrong": [
+        {
+          "answer": "A managed identity is a user account for apps.",
+          "why": "It is a service principal managed by the platform, not a user."
+        }
+      ],
+      "followups": [
+        {
+          "q": "When choose user-assigned?",
+          "a": "When several resources share permissions, when you need the identity before the resource exists, or for AKS workload identity."
+        }
+      ]
+    },
+    {
+      "id": "i2",
+      "level": 1,
+      "type": "conceptual",
+      "question": "Explain Azure RBAC: what makes up an authorisation decision?",
+      "hint": "Three parts.",
+      "answer": "A role assignment ties a **principal** (user, group, service principal, managed identity) to a **role** (set of actions) at a **scope** (management group, subscription, resource group or resource). Scopes nest and assignments are inherited downward and are additive.",
+      "keyPoints": [
+        "Principal + role + scope",
+        "Inheritance downward",
+        "Additive",
+        "Prefer groups and narrow scope"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Roles are attached to resources.",
+          "why": "Assignments attach a role to a principal at a scope."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How do RBAC roles differ from Entra directory roles?",
+          "a": "RBAC controls Azure resources; directory roles control the tenant, such as users and apps."
+        }
+      ]
+    },
+    {
+      "id": "i3",
+      "level": 2,
+      "type": "scenario",
+      "question": "An app on AKS must read secrets from Key Vault without secrets in the cluster. How would you set it up?",
+      "hint": "Workload identity and federation.",
+      "answer": "Use AKS **workload identity**: enable the OIDC issuer and workload identity on the cluster, create a user-assigned managed identity, grant it *Key Vault Secrets User* on the vault, annotate a Kubernetes service account with the identity's client ID, and create a federated credential whose subject is `system:serviceaccount:<namespace>:<name>` and issuer is the cluster's OIDC URL. Pods using that service account then get a projected token exchanged for an Azure token.",
+      "keyPoints": [
+        "OIDC issuer and workload identity enabled",
+        "User-assigned identity with RBAC role",
+        "Service account annotation",
+        "Federated credential subject matches namespace and name"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Store the client secret in a Kubernetes Secret.",
+          "why": "That recreates the stored-secret problem; federation avoids it."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What breaks if the namespace in the subject is wrong?",
+          "a": "Token exchange fails because the federated credential does not match the service account."
+        },
+        {
+          "q": "Why a user-assigned identity here?",
+          "a": "Its lifecycle is independent of the cluster and it can be federated with a service account."
+        }
+      ]
+    },
+    {
+      "id": "i4",
+      "level": 2,
+      "type": "scenario",
+      "question": "Your VM can't reach a storage account that has a private endpoint. How do you troubleshoot?",
+      "hint": "DNS first, then network, then auth.",
+      "answer": "1. From the VM, resolve the blob hostname: it should return the endpoint's private IP. A public IP means the privatelink DNS zone is missing, unlinked or has no record.\n2. Check the endpoint's connection state and that the VM's VNet can route to the endpoint subnet (peering, UDRs).\n3. Check NSG rules, including any custom deny, and the private endpoint network policy setting.\n4. Check the storage firewall and that public access is intentionally off.\n5. If connection works but you get 403, check RBAC data roles or shared-key settings.",
+      "keyPoints": [
+        "DNS resolution first",
+        "Zone linked to the right VNet",
+        "Routing and NSGs",
+        "Data-plane RBAC last"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Open the storage firewall to all networks.",
+          "why": "It defeats the private design and may hide a DNS problem."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What if the VM uses a custom DNS server?",
+          "a": "The custom server must forward privatelink zones to Azure DNS (168.63.129.16) or otherwise resolve them."
+        }
+      ]
+    },
+    {
+      "id": "i5",
+      "level": 3,
+      "type": "scenario",
+      "question": "Design access for a company that wants engineers to have admin rights only when they need them.",
+      "hint": "PIM, groups, scopes, audit.",
+      "answer": "Use groups for access (for example `team-platform-contributors`), assign roles to groups at resource-group scope, and make privileged roles **eligible** through Privileged Identity Management so they are activated just in time with justification, optional approval and an expiry such as 4 hours. Require MFA with Conditional Access, keep two break-glass accounts excluded and alerted, review assignments quarterly, and log activations. PIM needs the appropriate Entra licence: check current docs.",
+      "keyPoints": [
+        "Groups at narrow scope",
+        "PIM eligible assignments",
+        "Time-boxed with justification",
+        "Conditional Access MFA",
+        "Break-glass accounts",
+        "Access reviews"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Give everyone Owner and trust them.",
+          "why": "Standing broad access maximises blast radius and fails audits."
+        }
+      ],
+      "followups": [
+        {
+          "q": "Where do directory roles come in?",
+          "a": "Admin roles such as Global Administrator should also be PIM-eligible and minimal."
+        }
+      ]
+    },
+    {
+      "id": "i6",
+      "level": 3,
+      "type": "debugging",
+      "question": "After adding a Deny-All-Inbound rule at priority 4096 to an app subnet's NSG, health probes fail and the web tier cannot connect. Why?",
+      "hint": "Compare priority numbers with the default rules.",
+      "answer": "Rules are evaluated lowest number first and stop at the first match. 4096 beats the default rules at 65000 (AllowVnetInBound) and 65001 (AllowAzureLoadBalancerInBound), so VNet traffic and probes are denied. Fix it by adding explicit allow rules with lower numbers for the web subnet's port and the AzureLoadBalancer service tag.",
+      "keyPoints": [
+        "Lowest number first",
+        "Defaults at 65000+ get shadowed",
+        "Add explicit allows",
+        "Use service tags"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Delete the default rules.",
+          "why": "Default rules cannot be deleted."
+        }
+      ],
+      "followups": [
+        {
+          "q": "Why not set the deny at 65500?",
+          "a": "That is the existing default DenyAllInBound priority; a custom rule at that number is not needed."
+        }
+      ]
+    }
+  ],
+  "flashcards": [
+    {
+      "id": "f1",
+      "kind": "concept",
+      "front": "Role assignment formula",
+      "back": "Principal + role + scope. Inherited downward, additive."
+    },
+    {
+      "id": "f2",
+      "kind": "concept",
+      "front": "Azure RBAC vs Entra directory roles",
+      "back": "RBAC: Azure resources. Directory roles: the tenant (users, apps), e.g. Global Administrator."
+    },
+    {
+      "id": "f3",
+      "kind": "definition",
+      "front": "Managed identity",
+      "back": "Azure-managed service principal attached to a resource; no credentials for you to store or rotate."
+    },
+    {
+      "id": "f4",
+      "kind": "concept",
+      "front": "System- vs user-assigned managed identity",
+      "back": "System: tied to one resource, deleted with it. User-assigned: standalone, reusable across resources."
+    },
+    {
+      "id": "f5",
+      "kind": "concept",
+      "front": "Why use a federated credential for GitHub Actions?",
+      "back": "OIDC token exchange: no client secret to store; the workflow needs permissions: id-token: write."
+    },
+    {
+      "id": "f6",
+      "kind": "concept",
+      "front": "IPs reserved per Azure subnet",
+      "back": "Five: network, gateway, two DNS, broadcast. A /24 has 251 usable."
+    },
+    {
+      "id": "f7",
+      "kind": "concept",
+      "front": "NSG evaluation order",
+      "back": "Lowest priority number first, first match wins. Defaults at 65000/65001/65500 cannot be deleted."
+    },
+    {
+      "id": "f8",
+      "kind": "concept",
+      "front": "Special subnet names",
+      "back": "GatewaySubnet (VPN/ExpressRoute) and AzureBastionSubnet (/26 minimum)."
+    },
+    {
+      "id": "f9",
+      "kind": "concept",
+      "front": "What makes a private endpoint actually private?",
+      "back": "The endpoint NIC plus a linked privatelink private DNS zone with the record, then public access disabled."
+    },
+    {
+      "id": "f10",
+      "kind": "concept",
+      "front": "Application Gateway vs Load Balancer",
+      "back": "Application Gateway: L7, WAF, URL/host routing. Load Balancer: L4 TCP/UDP."
+    }
+  ]
+}

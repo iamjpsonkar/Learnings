@@ -1,0 +1,1314 @@
+{
+ "id": "gcp-containers-serverless",
+ "summary": "Artifact Registry and Cloud Build, Cloud Run and GKE, plus Pub/Sub, Cloud Tasks, Scheduler and Functions, tied together in the repo's capstone projects.",
+ "minutes": 50,
+ "tags": [
+  "gcp",
+  "cloud run",
+  "gke",
+  "cloud build",
+  "pubsub",
+  "artifact registry",
+  "cloud functions"
+ ],
+ "sources": [
+  {
+   "path": "Cloud-Learnings/07-gcp/07-containers/README.md",
+   "note": "Container services overview"
+  },
+  {
+   "path": "Cloud-Learnings/07-gcp/07-containers/artifact-registry.md",
+   "note": "Artifact Registry"
+  },
+  {
+   "path": "Cloud-Learnings/07-gcp/07-containers/cloud-build.md",
+   "note": "Cloud Build"
+  },
+  {
+   "path": "Cloud-Learnings/07-gcp/07-containers/gke.md",
+   "note": "GKE"
+  },
+  {
+   "path": "Cloud-Learnings/07-gcp/07-containers/cloud-run.md",
+   "note": "Cloud Run"
+  },
+  {
+   "path": "Cloud-Learnings/07-gcp/08-serverless/README.md",
+   "note": "Serverless overview"
+  },
+  {
+   "path": "Cloud-Learnings/07-gcp/08-serverless/cloud-functions.md",
+   "note": "Cloud Functions"
+  },
+  {
+   "path": "Cloud-Learnings/07-gcp/08-serverless/pubsub.md",
+   "note": "Pub/Sub"
+  },
+  {
+   "path": "Cloud-Learnings/07-gcp/08-serverless/cloud-tasks.md",
+   "note": "Cloud Tasks"
+  },
+  {
+   "path": "Cloud-Learnings/07-gcp/08-serverless/cloud-scheduler.md",
+   "note": "Cloud Scheduler"
+  },
+  {
+   "path": "Cloud-Learnings/07-gcp/12-projects/cloud-run-api.md",
+   "note": "Capstone: Cloud Run API"
+  },
+  {
+   "path": "Cloud-Learnings/07-gcp/12-projects/gke-microservice.md",
+   "note": "Capstone: GKE microservice"
+  },
+  {
+   "path": "Cloud-Learnings/07-gcp/12-projects/static-website.md",
+   "note": "Capstone: static website"
+  }
+ ],
+ "recap": {
+  "summary": "Images live in Artifact Registry and are built by Cloud Build, then run on Cloud Run or GKE. Safe releases deploy without traffic, smoke test and promote. Pub/Sub, Tasks and Scheduler connect work asynchronously with at-least-once semantics.",
+  "keyPoints": [
+   "Tag by commit SHA",
+   "Deploy --no-traffic, test, promote",
+   "Cloud Run for stateless services",
+   "Autopilot first on GKE",
+   "Workload Identity, no keys",
+   "Pub/Sub is at-least-once",
+   "Idempotent handlers and dead-letter topics",
+   "Escape shell variables as $$ in Cloud Build"
+  ],
+  "definitions": [
+   {
+    "term": "Revision",
+    "meaning": "Immutable snapshot of a Cloud Run service's container and config."
+   },
+   {
+    "term": "Dead-letter topic",
+    "meaning": "Where Pub/Sub sends messages after max delivery attempts."
+   },
+   {
+    "term": "Workload Identity",
+    "meaning": "Maps a Kubernetes service account to a Google service account without keys."
+   },
+   {
+    "term": "Serverless NEG",
+    "meaning": "Backend that lets a load balancer front Cloud Run."
+   }
+  ]
+ },
+ "sections": [
+  {
+   "id": "intro",
+   "kind": "intro",
+   "title": "From code to running service",
+   "level": "beginner",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "This lesson follows an application from source code to production on GCP. **Artifact Registry** stores container images, **Cloud Build** builds and tests them, and then you run them on **Cloud Run** (serverless containers) or **GKE** (managed Kubernetes). Around them sit the asynchronous pieces: **Pub/Sub** (messaging), **Cloud Tasks** (managed task queue), **Cloud Scheduler** (cron) and **Cloud Functions** (event-driven code). The repo's `12-projects` notes combine them into capstone projects."
+    },
+    {
+     "t": "compare",
+     "title": "Where should my container run?",
+     "columns": [
+      "Cloud Run",
+      "GKE Autopilot",
+      "GKE Standard",
+      "Cloud Functions"
+     ],
+     "rows": [
+      {
+       "label": "You deploy",
+       "cells": [
+        "A container image (service or job)",
+        "Kubernetes manifests; Google manages nodes",
+        "Kubernetes manifests plus node pools",
+        "Source code with a trigger"
+       ]
+      },
+      {
+       "label": "Billing (repo)",
+       "cells": [
+        "CPU and memory used while handling requests",
+        "Per Pod",
+        "Per node",
+        "Per invocation: check current docs"
+       ]
+      },
+      {
+       "label": "Pick it for",
+       "cells": [
+        "Stateless HTTP services and batch jobs",
+        "Most Kubernetes workloads",
+        "Custom hardware, GPUs, node control",
+        "Small event handlers"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "why",
+   "kind": "why",
+   "title": "Why so many pieces?",
+   "level": "beginner",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Each piece has one job, which keeps failures contained. A build service that is separate from the runtime means a failed test never reaches production. A queue between components means a slow downstream does not block the caller. A scheduler that only fires triggers means your code stays a plain HTTP endpoint you can also call by hand.\n\nThe trade-off is more moving parts to secure and monitor, so the notes lean on service accounts and least privilege at every hop."
+    }
+   ]
+  },
+  {
+   "id": "pipeline",
+   "kind": "how",
+   "title": "Build and ship: Artifact Registry and Cloud Build",
+   "level": "beginner",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "An **Artifact Registry** repository (format `docker`) holds images at `REGION-docker.pkg.dev/PROJECT/REPO/IMAGE:TAG`. **Cloud Build** reads `cloudbuild.yaml`, runs each step in a container, and tags images with `$COMMIT_SHA`. Triggers start builds on a push, a pull request or a version tag."
+    },
+    {
+     "t": "stepper",
+     "title": "The repo's Cloud Run pipeline",
+     "steps": [
+      {
+       "title": "Test",
+       "text": "A `python` step installs dev requirements and runs pytest.",
+       "highlight": [
+        "test"
+       ]
+      },
+      {
+       "title": "Build",
+       "text": "A docker step builds and tags the image with the commit SHA.",
+       "highlight": [
+        "build"
+       ]
+      },
+      {
+       "title": "Push",
+       "text": "The image is pushed to Artifact Registry.",
+       "highlight": [
+        "registry"
+       ]
+      },
+      {
+       "title": "Deploy without traffic",
+       "text": "`gcloud run deploy ... --no-traffic --tag=commit-SHORT_SHA` creates a revision that serves no users yet.",
+       "highlight": [
+        "deploy"
+       ]
+      },
+      {
+       "title": "Smoke test, then promote",
+       "text": "A step calls `/health/ready` on the new revision; only on success does `update-traffic --to-latest` send traffic.",
+       "highlight": [
+        "smoke",
+        "promote"
+       ]
+      }
+     ],
+     "diagram": {
+      "direction": "LR",
+      "nodes": [
+       {
+        "id": "test",
+        "label": "Test",
+        "detail": "pytest with coverage.",
+        "group": "ci"
+       },
+       {
+        "id": "build",
+        "label": "Build image",
+        "detail": "docker build with commit SHA tag.",
+        "group": "ci"
+       },
+       {
+        "id": "registry",
+        "label": "Artifact Registry",
+        "detail": "Stores the image.",
+        "group": "store"
+       },
+       {
+        "id": "deploy",
+        "label": "Deploy (no traffic)",
+        "detail": "New Cloud Run revision.",
+        "group": "run"
+       },
+       {
+        "id": "smoke",
+        "label": "Smoke test",
+        "detail": "Health check against the new revision.",
+        "group": "run"
+       },
+       {
+        "id": "promote",
+        "label": "Promote",
+        "detail": "Shift 100% traffic.",
+        "group": "run"
+       }
+      ],
+      "edges": [
+       [
+        "test",
+        "build"
+       ],
+       [
+        "build",
+        "registry"
+       ],
+       [
+        "registry",
+        "deploy"
+       ],
+       [
+        "deploy",
+        "smoke"
+       ],
+       [
+        "smoke",
+        "promote"
+       ]
+      ]
+     }
+    },
+    {
+     "t": "code",
+     "lang": "yaml",
+     "code": "steps:\n  - id: \"smoke-test\"\n    name: \"gcr.io/google.com/cloudsdktool/cloud-sdk\"\n    entrypoint: \"bash\"\n    args:\n      - \"-c\"\n      - |\n        STATUS=$$(curl -s -o /dev/null -w \"%{http_code}\" \"$$SERVICE_URL/health/ready\")\n        [ \"$$STATUS\" = \"200\" ] || exit 1",
+     "caption": "Shape of the smoke-test step with bash variables escaped as `$$` (adapted from 12-projects/cloud-run-api.md)."
+    },
+    {
+     "t": "callout",
+     "tone": "warn",
+     "title": "Verified issue in the repo: unescaped bash variables in cloudbuild.yaml",
+     "text": "The smoke-test step in `12-projects/cloud-run-api.md` uses `$SERVICE_URL` and `$STATUS` without `$$`. Google's substitution docs (fetched 2026-11-30) say `$FOO` is invalid because it is not a built-in substitution, and that `$$FOO` evaluates to the literal `$FOO`; by default a missing substitution is an error unless `ALLOW_LOOSE` is set. We did not run this build. Escape shell variables as `$$VAR`."
+    },
+    {
+     "t": "callout",
+     "tone": "warn",
+     "title": "Verified issue in the repo: immutable tags and `latest`",
+     "text": "`07-containers/artifact-registry.md` creates the repository with `--immutable-tags` but its examples (and the Cloud Build pipeline) push `:latest` on every build and also delete or re-point tags. `gcloud artifacts repositories create --help` (local gcloud) says immutable tags 'cannot be deleted or moved to a different image digest'. A second push of `latest` to a new digest therefore conflicts with that setting. Either drop `--immutable-tags` or tag only by commit SHA."
+    },
+    {
+     "t": "reveal",
+     "prompt": "Why deploy with `--no-traffic` and a tag, then promote?",
+     "hint": "What can you test before users see it?",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "The new revision gets its own tagged URL, so a smoke test can validate it while the old revision serves everyone. A failed test leaves production untouched; traffic moves only on success (and rollback is `--to-revisions=OLD=100`)."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "cloud-run",
+   "kind": "concepts",
+   "title": "Cloud Run: serverless containers",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Key ideas from the repo: a **service** answers HTTP/gRPC requests and scales with them (even from zero); a **job** runs to completion; a **revision** is an immutable snapshot of container plus config; **traffic splitting** moves traffic between revisions; **concurrency** is how many requests one instance handles at once. Your container must listen on the `PORT` environment variable (the repo's default is 8080)."
+    },
+    {
+     "t": "code",
+     "lang": "bash",
+     "code": "gcloud run deploy my-app-api \\\n    --region=us-central1 \\\n    --image=us-central1-docker.pkg.dev/PROJECT/my-app/api:v2.0 \\\n    --tag=v2 --no-traffic\n\n# canary 10%\ngcloud run services update-traffic my-app-api \\\n    --region=us-central1 \\\n    --to-revisions=LATEST=10,my-app-api-00005-abc=90\n\n# promote / rollback\ngcloud run services update-traffic my-app-api --region=us-central1 --to-latest",
+     "caption": "Traffic splitting commands from 07-containers/cloud-run.md.",
+     "file": "Cloud-Learnings/07-gcp/07-containers/cloud-run.md"
+    },
+    {
+     "t": "compare",
+     "title": "Access control on a service",
+     "columns": [
+      "--no-allow-unauthenticated",
+      "allUsers + run.invoker",
+      "Specific service account + run.invoker"
+     ],
+     "rows": [
+      {
+       "label": "Who can call",
+       "cells": [
+        "Only callers with IAM permission",
+        "Anyone on the internet",
+        "One named workload"
+       ]
+      },
+      {
+       "label": "Use for",
+       "cells": [
+        "Private or internal APIs",
+        "Public APIs",
+        "Service-to-service calls"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "import json\n\n# traffic split must sum to 100 (a tiny check you can run)\ndef validate_split(split):\n    total = sum(split.values())\n    if total != 100:\n        raise ValueError(f\"traffic must total 100, got {total}\")\n    return True\n\nprint(validate_split({\"LATEST\": 10, \"my-app-api-00005-abc\": 90}))\ntry:\n    validate_split({\"LATEST\": 10, \"old\": 80})\nexcept ValueError as e:\n    print(json.dumps({\"error\": str(e)}))",
+     "caption": "Supplement: a sanity check mirroring how a split is expressed."
+    },
+    {
+     "t": "reveal",
+     "prompt": "A service-to-service call returns 403. Both are Cloud Run. What do you check?",
+     "hint": "Two identities are involved.",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "The caller's service account needs `roles/run.invoker` on the target service, and the caller must send an identity token for the target URL (the repo uses `google.oauth2.id_token.fetch_id_token`). Calling with no token or the wrong audience fails."
+      }
+     ]
+    },
+    {
+     "t": "expand",
+     "title": "Jobs, concurrency and custom domains",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "A **job** (`gcloud run jobs create/execute`) runs tasks to completion; the repo sets `--tasks=50 --parallelism=10` for parallel batches and notes `CLOUD_RUN_TASK_INDEX` and `CLOUD_RUN_TASK_COUNT` are injected. For a custom domain the repo builds a **serverless NEG**, a backend service, URL map, certificate, HTTPS proxy and forwarding rule behind a global load balancer. Instance limits, timeouts and prices change: check current docs."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "gke",
+   "kind": "concepts",
+   "title": "GKE: managed Kubernetes",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "**GKE Autopilot** (Google manages nodes, billed per Pod) is the repo's recommended mode for most workloads; **Standard** gives node pools, GPUs and OS control. Production clusters in the notes use **private nodes**, **authorized networks** for the control plane, and **Workload Identity** so Pods get Google credentials without key files."
+    },
+    {
+     "t": "stepper",
+     "title": "Workload Identity: Pod to Google API",
+     "steps": [
+      {
+       "title": "Enable the workload pool",
+       "text": "The cluster is created or updated with `--workload-pool=PROJECT.svc.id.goog`.",
+       "highlight": [
+        "cluster"
+       ]
+      },
+      {
+       "title": "Create a Google service account",
+       "text": "Grant it only what the app needs (for example `roles/cloudsql.client`).",
+       "highlight": [
+        "gsa"
+       ]
+      },
+      {
+       "title": "Create a Kubernetes service account",
+       "text": "`kubectl create serviceaccount my-app -n production`.",
+       "highlight": [
+        "ksa"
+       ]
+      },
+      {
+       "title": "Bind them",
+       "text": "Grant `roles/iam.workloadIdentityUser` on the Google SA to `PROJECT.svc.id.goog[production/my-app]`.",
+       "highlight": [
+        "gsa",
+        "ksa"
+       ]
+      },
+      {
+       "title": "Annotate and run",
+       "text": "Annotate the KSA with `iam.gke.io/gcp-service-account` and set `serviceAccountName` on the Deployment.",
+       "highlight": [
+        "pod"
+       ]
+      }
+     ],
+     "diagram": {
+      "direction": "LR",
+      "nodes": [
+       {
+        "id": "cluster",
+        "label": "Cluster with workload pool",
+        "detail": "Enables the identity bridge.",
+        "group": "k8s"
+       },
+       {
+        "id": "ksa",
+        "label": "Kubernetes SA",
+        "detail": "Identity inside the cluster.",
+        "group": "k8s"
+       },
+       {
+        "id": "gsa",
+        "label": "Google SA",
+        "detail": "Holds the IAM roles.",
+        "group": "iam"
+       },
+       {
+        "id": "pod",
+        "label": "Pod",
+        "detail": "Calls Google APIs using Application Default Credentials.",
+        "group": "k8s"
+       }
+      ],
+      "edges": [
+       [
+        "cluster",
+        "ksa"
+       ],
+       [
+        "ksa",
+        "gsa",
+        "impersonates via binding"
+       ],
+       [
+        "pod",
+        "ksa",
+        "runs as"
+       ]
+      ]
+     }
+    },
+    {
+     "t": "code",
+     "lang": "yaml",
+     "code": "spec:\n  replicas: 3\n  strategy:\n    type: RollingUpdate\n    rollingUpdate:\n      maxSurge: 1\n      maxUnavailable: 0\n  template:\n    spec:\n      serviceAccountName: my-app\n      securityContext:\n        runAsNonRoot: true\n      containers:\n        - name: api\n          readinessProbe:\n            httpGet: {path: /health/ready, port: 8080}",
+     "caption": "Excerpt of the Deployment in 07-containers/gke.md (trimmed).",
+     "file": "Cloud-Learnings/07-gcp/07-containers/gke.md"
+    },
+    {
+     "t": "reveal",
+     "prompt": "Why `maxUnavailable: 0` with `maxSurge: 1` plus a readiness probe?",
+     "hint": "What counts as 'available'?",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "New Pods are added first and only receive traffic once ready, and no old Pod is removed until capacity is intact, so a bad image stalls the rollout instead of causing downtime."
+      }
+     ]
+    },
+    {
+     "t": "callout",
+     "tone": "note",
+     "title": "Cosmetic issue",
+     "text": "`07-containers/artifact-registry.md` names the GKE node service account variable `AKS_SA` (an Azure term). It is only a variable name, so it works, but rename it to avoid confusion."
+    }
+   ]
+  },
+  {
+   "id": "messaging",
+   "kind": "concepts",
+   "title": "Pub/Sub, Cloud Tasks and Cloud Scheduler",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "**Pub/Sub** is a global messaging service with **at-least-once delivery**: publishers send to a **topic**, **subscriptions** deliver to subscribers by **pull** or **push**. Unacknowledged messages are redelivered after the ack deadline (default 10 s, max 600 s per the repo), and after a maximum number of attempts a message can go to a **dead-letter topic**. **Cloud Tasks** is a queue of HTTP tasks with rate limits, retries and optional deduplication. **Cloud Scheduler** is managed cron that calls HTTP or publishes to Pub/Sub."
+    },
+    {
+     "t": "compare",
+     "title": "Which one fits?",
+     "columns": [
+      "Pub/Sub",
+      "Cloud Tasks",
+      "Cloud Scheduler"
+     ],
+     "rows": [
+      {
+       "label": "Model",
+       "cells": [
+        "Publish/subscribe, fan-out",
+        "Explicit task per unit of work",
+        "Time-based trigger"
+       ]
+      },
+      {
+       "label": "Who controls delivery rate",
+       "cells": [
+        "Subscriber (pull) or push endpoint",
+        "Queue settings (dispatches per second, concurrency)",
+        "Schedule (cron)"
+       ]
+      },
+      {
+       "label": "Typical use",
+       "cells": [
+        "Event streams, decoupling services",
+        "Emails, rate-limited calls, deferred work",
+        "Nightly reports, hourly syncs"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "import json\n\nseen = set()\n\ndef handle(message_id, payload):\n    \"\"\"At-least-once delivery means duplicates: make the handler idempotent.\"\"\"\n    if message_id in seen:\n        return \"duplicate-ignored\"\n    seen.add(message_id)\n    return f\"processed {json.dumps(payload, sort_keys=True)}\"\n\nprint(handle(\"m1\", {\"order_id\": \"ord_001\"}))\nprint(handle(\"m1\", {\"order_id\": \"ord_001\"}))\nprint(handle(\"m2\", {\"order_id\": \"ord_002\"}))",
+     "caption": "Supplement: why handlers must be idempotent under at-least-once delivery (a real system would keep the seen-set in durable storage)."
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "def backoff_schedule(attempts, min_backoff=10, max_backoff=3600, max_doublings=5):\n    \"\"\"Retry waits: double max_doublings times, then grow linearly, capped.\n    Models the queue settings in 08-serverless/cloud-tasks.md (check current docs for exact semantics).\"\"\"\n    waits, wait = [], min_backoff\n    step = min_backoff * (2 ** max_doublings)\n    for i in range(attempts):\n        waits.append(min(wait, max_backoff))\n        wait = wait * 2 if i < max_doublings else wait + step\n    return waits\n\nprint(backoff_schedule(8))",
+     "caption": "Supplement: a model of the retry settings the repo's queue uses (--min-backoff=10s --max-backoff=3600s --max-doublings=5)."
+    },
+    {
+     "t": "reveal",
+     "prompt": "A Pub/Sub subscriber processes a message but crashes before ack. What happens next, and what design rule follows?",
+     "hint": "Think about the ack deadline.",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "Pub/Sub redelivers the message after the ack deadline, so it may be processed twice. Make handlers idempotent (dedupe on message or business ID) and configure a dead-letter topic so poison messages stop looping."
+      }
+     ]
+    },
+    {
+     "t": "callout",
+     "tone": "warn",
+     "title": "Design smells in the repo's examples",
+     "text": "The Cloud Tasks worker in `08-serverless/cloud-tasks.md` returns HTTP 200 and drops the task after the fifth retry, so failed work disappears silently. The Pub/Sub-triggered function re-raises decode errors with `--retry`, which retries a permanently malformed message until it expires. Prefer a dead-letter topic or alert. (These are design observations from reading the code, not run failures.)"
+    }
+   ]
+  },
+  {
+   "id": "functions",
+   "kind": "concepts",
+   "title": "Cloud Functions (2nd gen)",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Cloud Functions 2nd gen runs on Cloud Run, so it brings concurrency and longer timeouts. You write a function with the Functions Framework (`@functions_framework.http` or `@functions_framework.cloud_event`) and deploy with a trigger: HTTP, a Pub/Sub topic, or a Cloud Storage event filter such as `type=google.cloud.storage.object.v1.finalized`. Gen 1 vs Gen 2 limits (timeouts, memory, concurrency) are tabulated in the repo; they change, so check current docs."
+    },
+    {
+     "t": "code",
+     "lang": "bash",
+     "code": "gcloud functions deploy process-message \\\n    --gen2 --region=us-central1 --runtime=python312 \\\n    --source=. --entry-point=process_message \\\n    --trigger-topic=my-app-events \\\n    --service-account=sa-functions@PROJECT.iam.gserviceaccount.com \\\n    --retry",
+     "caption": "Pub/Sub triggered deploy (08-serverless/cloud-functions.md, trimmed).",
+     "file": "Cloud-Learnings/07-gcp/08-serverless/cloud-functions.md"
+    },
+    {
+     "t": "expand",
+     "title": "Cloud Functions or Cloud Run?",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "Because 2nd gen is Cloud Run underneath, the choice is mostly about packaging: use a function for a small handler tied to an event, and Cloud Run when you want your own container, multiple routes or a custom runtime."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "capstone",
+   "kind": "example",
+   "title": "Capstone: the Cloud Run API project",
+   "level": "advanced",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "The repo's `12-projects/cloud-run-api.md` builds a FastAPI service: GitHub Actions starts Cloud Build (test, build, push, deploy, smoke test, promote), Cloud Run runs the service as a dedicated service account, and the app reads secrets from Secret Manager and connects to Cloud SQL through the Cloud SQL Python Connector on a private IP. Two sibling projects cover a GKE Autopilot microservice (with External Secrets Operator syncing Secret Manager into Kubernetes) and a static website on Cloud Storage with Cloud CDN."
+    },
+    {
+     "t": "diagram",
+     "title": "Capstone architecture",
+     "direction": "LR",
+     "nodes": [
+      {
+       "id": "gh",
+       "label": "GitHub Actions",
+       "detail": "Triggers the pipeline.",
+       "group": "ci"
+      },
+      {
+       "id": "cb",
+       "label": "Cloud Build",
+       "detail": "Test, build, push, deploy, smoke, promote.",
+       "group": "ci"
+      },
+      {
+       "id": "ar",
+       "label": "Artifact Registry",
+       "detail": "Stores the image.",
+       "group": "store"
+      },
+      {
+       "id": "run",
+       "label": "Cloud Run service",
+       "detail": "Runs the API as a dedicated service account.",
+       "group": "run"
+      },
+      {
+       "id": "sql",
+       "label": "Cloud SQL (private IP)",
+       "detail": "PostgreSQL reached via the Python connector.",
+       "group": "data"
+      },
+      {
+       "id": "sm",
+       "label": "Secret Manager",
+       "detail": "Holds the database password.",
+       "group": "data"
+      },
+      {
+       "id": "mon",
+       "label": "Cloud Monitoring",
+       "detail": "Metrics, traces and the 5xx alert policy.",
+       "group": "obs"
+      }
+     ],
+     "edges": [
+      [
+       "gh",
+       "cb"
+      ],
+      [
+       "cb",
+       "ar"
+      ],
+      [
+       "ar",
+       "run"
+      ],
+      [
+       "run",
+       "sql"
+      ],
+      [
+       "run",
+       "sm"
+      ],
+      [
+       "run",
+       "mon"
+      ]
+     ]
+    },
+    {
+     "t": "callout",
+     "tone": "note",
+     "title": "Repo inconsistency",
+     "text": "The architecture diagram in `12-projects/cloud-run-api.md` labels the service-account link 'Workload Identity'. On Cloud Run the service runs as an attached service account (`--service-account`), while Workload Identity is the GKE mechanism. The deploy command in the same note uses `--service-account`, which is the accurate model."
+    },
+    {
+     "t": "reveal",
+     "prompt": "Which two settings in the repo's deploy command keep the API off the public internet?",
+     "hint": "Ingress and authentication.",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "`--ingress=internal-and-cloud-load-balancing` limits who can reach the service, and `--no-allow-unauthenticated` requires IAM-authenticated callers (`roles/run.invoker`)."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "mistakes",
+   "kind": "mistakes",
+   "title": "Common mistakes",
+   "level": "intermediate",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Typical errors here: unescaped shell variables in `cloudbuild.yaml`, mutable `latest` tags in production, non-idempotent message handlers, public Cloud Run services by accident, and long-lived keys instead of Workload Identity."
+    }
+   ]
+  },
+  {
+   "id": "best",
+   "kind": "best-practices",
+   "title": "Best practices",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "- Tag images by commit SHA; keep `latest` out of production deploys.\n- Deploy with `--no-traffic`, smoke test, then promote; keep the previous revision for rollback.\n- One service account per workload; Workload Identity on GKE; `run.invoker` for service-to-service.\n- Private GKE nodes with authorized networks; Autopilot unless you need node control.\n- Idempotent consumers, dead-letter topics, and alerts on retry exhaustion.\n- Secrets from Secret Manager, never in env files or images."
+    }
+   ]
+  },
+  {
+   "id": "advanced",
+   "kind": "advanced",
+   "title": "Going deeper",
+   "level": "advanced",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "expand",
+     "title": "Private Cloud Build pools and secrets",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "Private pools run builds inside your VPC (`gcloud builds worker-pools create --peered-network=...`). Build secrets come from Secret Manager through `availableSecrets` and `secretEnv`; in scripts they are referenced as `$$NAME`. The repo grants the Cloud Build service account `PROJECT_NUMBER@cloudbuild.gserviceaccount.com` roles; Google has changed which service account builds use, so check current docs for your project."
+      }
+     ]
+    },
+    {
+     "t": "expand",
+     "title": "Eventarc and Workflows",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "The serverless README's service table also lists Eventarc (routes events from GCP services to targets) and Workflows (serverless orchestration). They are named there but not documented in depth, so treat them as pointers to current docs."
+      }
+     ]
+    },
+    {
+     "t": "expand",
+     "title": "Cleanup policies",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "Artifact Registry cleanup policies keep the latest N tagged versions and delete untagged ones after a period (`set-cleanup-policies` with a JSON file). Remember the interaction with immutable tags described above."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "related",
+   "kind": "related",
+   "title": "Where next",
+   "level": "beginner",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Next: security, observability and infrastructure as code, which protect and codify what you built here. Kubernetes concepts are in the Kubernetes workloads lesson."
+    }
+   ]
+  }
+ ],
+ "mistakes": [
+  {
+   "id": "m1",
+   "title": "Using $VAR for shell variables in cloudbuild.yaml",
+   "wrong": "Shell variables work the same as in a normal script.",
+   "why": "Cloud Build parses `$NAME` as a substitution; non-substitutions are errors unless ALLOW_LOOSE is set.",
+   "fix": "Escape as `$$NAME`; use `_UPPERCASE` user substitutions."
+  },
+  {
+   "id": "m2",
+   "title": "Shipping `:latest` to production",
+   "wrong": "`latest` is convenient and always the newest.",
+   "why": "It is mutable, hides which build runs, and conflicts with immutable-tag repositories.",
+   "fix": "Deploy by commit-SHA tag or digest."
+  },
+  {
+   "id": "m3",
+   "title": "Non-idempotent message handlers",
+   "wrong": "Each Pub/Sub message arrives exactly once.",
+   "why": "Delivery is at-least-once, so duplicates happen.",
+   "fix": "Dedupe by message or business ID; add a dead-letter topic."
+  },
+  {
+   "id": "m4",
+   "title": "Making a Cloud Run service public by accident",
+   "wrong": "`allUsers` invoker is the normal setup.",
+   "why": "It exposes the service to the whole internet.",
+   "fix": "Use `--no-allow-unauthenticated` and grant `run.invoker` to specific identities."
+  },
+  {
+   "id": "m5",
+   "title": "Key files for workloads in GKE",
+   "wrong": "Mount a service account key as a secret.",
+   "why": "Keys are long-lived and leak.",
+   "fix": "Use Workload Identity with a KSA to GSA binding."
+  }
+ ],
+ "quiz": [
+  {
+   "id": "q1",
+   "type": "mcq",
+   "kind": "concept",
+   "difficulty": 1,
+   "prompt": "Which service stores container images in GCP (replacing Container Registry)?",
+   "options": [
+    "Cloud Build",
+    "Artifact Registry",
+    "Cloud Run",
+    "Cloud Tasks"
+   ],
+   "answer": 1,
+   "explain": "Artifact Registry stores images and other artifact formats.",
+   "wrong": {
+    "0": "Cloud Build builds images; it does not store them.",
+    "2": "Cloud Run runs containers.",
+    "3": "Cloud Tasks is a task queue."
+   },
+   "hint": "Think registry."
+  },
+  {
+   "id": "q2",
+   "type": "tf",
+   "kind": "concept",
+   "difficulty": 1,
+   "prompt": "True or false: Pub/Sub guarantees exactly-once processing, so handlers do not need to be idempotent.",
+   "answer": false,
+   "explain": "False. The repo says at-least-once delivery.",
+   "hint": "Re-read delivery guarantee."
+  },
+  {
+   "id": "q3",
+   "type": "mcq",
+   "kind": "concept",
+   "difficulty": 1,
+   "prompt": "On which environment variable must a Cloud Run container listen?",
+   "options": [
+    "HTTP_PORT",
+    "LISTEN",
+    "SERVICE_PORT",
+    "PORT"
+   ],
+   "answer": 3,
+   "explain": "Cloud Run injects PORT (default 8080 in the repo's examples).",
+   "wrong": {
+    "0": "Not injected.",
+    "1": "Not a Cloud Run variable.",
+    "2": "Not a Cloud Run variable."
+   },
+   "hint": "Injected by the platform."
+  },
+  {
+   "id": "q4",
+   "type": "tf",
+   "kind": "scenario",
+   "difficulty": 2,
+   "prompt": "True or false: GKE Autopilot bills per node, like Standard.",
+   "answer": false,
+   "explain": "False. Autopilot bills per Pod resources; Standard bills per node.",
+   "hint": "Compare modes."
+  },
+  {
+   "id": "q5",
+   "type": "mcq",
+   "kind": "scenario",
+   "difficulty": 2,
+   "prompt": "You want to test a new Cloud Run revision with real requests before users see it. What do you do?",
+   "options": [
+    "Deploy with `--no-traffic` and a tag, then promote",
+    "Delete the old revision first",
+    "Set concurrency to 1",
+    "Switch to GKE"
+   ],
+   "answer": 0,
+   "explain": "Deploy with `--tag` and `--no-traffic`, test the tagged URL, then promote.",
+   "wrong": {
+    "1": "Removes your rollback path.",
+    "2": "Concurrency does not isolate traffic.",
+    "3": "Not needed."
+   },
+   "hint": "Tagged revisions."
+  },
+  {
+   "id": "q6",
+   "type": "multi",
+   "kind": "concept",
+   "difficulty": 2,
+   "prompt": "Which steps are part of enabling Workload Identity for a Pod? Pick all that apply.",
+   "options": [
+    "Cluster has `--workload-pool=PROJECT.svc.id.goog`",
+    "Download a key JSON and mount it",
+    "Grant `roles/iam.workloadIdentityUser` to the KSA on the GSA",
+    "Annotate the KSA with `iam.gke.io/gcp-service-account`"
+   ],
+   "answer": [
+    0,
+    2,
+    3
+   ],
+   "explain": "Workload pool, KSA to GSA binding with workloadIdentityUser, and the KSA annotation.",
+   "wrong": {
+    "1": "Workload Identity exists to avoid key files."
+   },
+   "hint": "Which identities are bound?"
+  },
+  {
+   "id": "q7",
+   "type": "mcq",
+   "kind": "debug",
+   "difficulty": 2,
+   "prompt": "This Cloud Build step is meant to fail the build when the health check is not 200. What is wrong?",
+   "code": {
+    "lang": "yaml",
+    "code": "- name: gcr.io/google.com/cloudsdktool/cloud-sdk\n  entrypoint: bash\n  args:\n    - -c\n    - |\n      STATUS=$(curl -s -o /dev/null -w \"%{http_code}\" \"$URL\")\n      [ \"$STATUS\" = \"200\" ] || exit 1"
+   },
+   "options": [
+    "curl needs sudo",
+    "`$STATUS` and `$URL` should be `$$STATUS` and `$$URL` (or a real substitution)",
+    "exit 1 does not fail builds",
+    "bash is not available"
+   ],
+   "answer": 1,
+   "explain": "Bash variables are not escaped with `$$`, so Cloud Build treats them as substitutions.",
+   "wrong": {
+    "0": "No sudo needed.",
+    "2": "A non-zero exit fails the step.",
+    "3": "The cloud-sdk image includes bash."
+   },
+   "hint": "Substitution syntax."
+  },
+  {
+   "id": "q8",
+   "type": "short",
+   "kind": "concept",
+   "difficulty": 2,
+   "prompt": "What Pub/Sub feature stops a failing message from being retried forever?",
+   "accept": [
+    "dead-letter",
+    "dead letter",
+    "dlq"
+   ],
+   "modelAnswer": "A dead-letter topic with `--max-delivery-attempts`.",
+   "explain": "A dead-letter topic with a max delivery attempts setting.",
+   "hint": "After N attempts it goes elsewhere."
+  },
+  {
+   "id": "q9",
+   "type": "mcq",
+   "kind": "scenario",
+   "difficulty": 3,
+   "prompt": "A nightly report must call a private Cloud Run endpoint with authentication. Which combination fits?",
+   "options": [
+    "Cloud Scheduler HTTP job with an OIDC token from a service account with `roles/run.invoker`",
+    "Pub/Sub push with `allUsers`",
+    "Cloud Tasks with no authentication",
+    "Make the service public"
+   ],
+   "answer": 0,
+   "explain": "Cloud Scheduler HTTP job with an OIDC service account that has `run.invoker`.",
+   "wrong": {
+    "1": "Needlessly exposes the service.",
+    "2": "A private endpoint rejects unauthenticated calls.",
+    "3": "Violates the requirement."
+   },
+   "hint": "Who calls and with what identity?"
+  },
+  {
+   "id": "q10",
+   "type": "mcq",
+   "kind": "code",
+   "difficulty": 3,
+   "prompt": "With `--immutable-tags` on an Artifact Registry Docker repo, what happens when a build pushes `:latest` pointing to a new digest again?",
+   "code": {
+    "lang": "bash",
+    "code": "docker push $IMAGE:latest   # second build, new digest"
+   },
+   "options": [
+    "The tag moves silently",
+    "The old image is deleted automatically",
+    "The tag cannot be moved to a different digest, so it conflicts",
+    "A new region is created"
+   ],
+   "answer": 2,
+   "explain": "Per gcloud help, immutable tags cannot be moved to a different image digest, so the push conflicts.",
+   "wrong": {
+    "0": "That is exactly what immutable prevents.",
+    "1": "Tagged images are protected, not deleted.",
+    "3": "Unrelated."
+   },
+   "hint": "What does immutable mean?"
+  }
+ ],
+ "exercises": [
+  {
+   "id": "e1",
+   "title": "Order the pipeline",
+   "difficulty": 1,
+   "kind": "concept",
+   "objective": "Explain safe deployment.",
+   "concepts": [
+    "Cloud Build",
+    "Cloud Run"
+   ],
+   "statement": "List, in order, the Cloud Build steps for a safe Cloud Run release and say what each protects against.",
+   "hints": [
+    "Tests come before build.",
+    "Deploy before promote.",
+    "Think about rollback."
+   ],
+   "expected": "test, build, push, deploy --no-traffic, smoke-test, promote.",
+   "checklist": [
+    "Tests first",
+    "No traffic before smoke test",
+    "Rollback mentioned"
+   ],
+   "solution": [
+    {
+     "t": "md",
+     "text": "1. **test**: stops bad code. 2. **build**: image tagged by SHA. 3. **push**: image in Artifact Registry. 4. **deploy --no-traffic --tag**: revision exists but serves no users. 5. **smoke test**: validates it. 6. **promote**: `update-traffic --to-latest`. Rollback: `--to-revisions=OLD=100`."
+    }
+   ],
+   "explanation": "Traffic moves only after evidence the revision works."
+  },
+  {
+   "id": "e2",
+   "title": "Make the handler idempotent",
+   "difficulty": 2,
+   "kind": "code",
+   "objective": "Implement dedupe for at-least-once delivery.",
+   "concepts": [
+    "Pub/Sub",
+    "idempotency"
+   ],
+   "statement": "Complete `handle(store, message_id, payload)` so processing happens once per message_id even when called twice. Return `'processed'` the first time and `'duplicate'` after.",
+   "starter": {
+    "lang": "python",
+    "code": "def handle(store, message_id, payload):\n    ...\n"
+   },
+   "hints": [
+    "Use a set or dict.",
+    "Check before processing.",
+    "Add the id only after success in real systems."
+   ],
+   "expected": "Two calls with the same id print `processed` then `duplicate`.",
+   "checklist": [
+    "Second call does no work",
+    "Different ids are independent",
+    "Explained durable storage need"
+   ],
+   "solution": [
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "def handle(store, message_id, payload):\n    if message_id in store:\n        return \"duplicate\"\n    # ... business logic here ...\n    store.add(message_id)\n    return \"processed\"\n\nstore = set()\nprint(handle(store, \"m1\", {}), handle(store, \"m1\", {}), handle(store, \"m2\", {}))"
+    }
+   ],
+   "explanation": "A set in memory is fine for a demo; production needs durable storage (database unique key) shared by all workers.",
+   "extra": "Why add the id after success rather than before?"
+  },
+  {
+   "id": "e3",
+   "title": "Design a notification system",
+   "difficulty": 3,
+   "kind": "design",
+   "objective": "Choose between Pub/Sub, Tasks and Scheduler.",
+   "concepts": [
+    "Pub/Sub",
+    "Cloud Tasks",
+    "Cloud Scheduler",
+    "Cloud Run"
+   ],
+   "statement": "Design the flow for: (1) an order event fans out to email and analytics; (2) emails are rate-limited to 100/s; (3) a daily digest runs at 08:00 on weekdays. Name each service, the auth between hops and the failure handling.",
+   "hints": [
+    "Fan-out is Pub/Sub.",
+    "Rate limits belong to queue settings.",
+    "Scheduler uses cron and an OIDC token."
+   ],
+   "expected": "Pub/Sub topic with two subscriptions; email worker enqueues Cloud Tasks with `--max-dispatches-per-second=100`; Scheduler job `0 8 * * 1-5` calling Cloud Run with OIDC; dead-letter topic and alerting.",
+   "checklist": [
+    "Fan-out solved",
+    "Rate limit solved",
+    "Cron expression correct",
+    "OIDC/run.invoker"
+   ],
+   "solution": [
+    {
+     "t": "md",
+     "text": "- Order service publishes to `order-events`; subscriptions `email` and `analytics` (push to Cloud Run with `--push-auth-service-account`).\n- The email handler creates a Cloud Task per email; queue `--max-dispatches-per-second=100`, `--max-attempts=5`.\n- Scheduler `0 8 * * 1-5` HTTP job with `--oidc-service-account-email`, SA has `roles/run.invoker`.\n- Dead-letter topic plus alert for exhausted retries; idempotent handlers."
+    }
+   ],
+   "explanation": "Each service handles what it is built for.",
+   "extra": "How would you replay yesterday's events? (see `subscriptions seek` in the repo)"
+  }
+ ],
+ "interview": [
+  {
+   "id": "i1",
+   "level": 1,
+   "type": "conceptual",
+   "question": "Cloud Run vs GKE: when would you choose each?",
+   "hint": "Operational burden vs control.",
+   "answer": "Cloud Run for stateless HTTP services and jobs with minimal operations and scale-to-zero. GKE (Autopilot first) when you need Kubernetes APIs, sidecars, custom networking or portability; Standard for GPUs or node control.",
+   "keyPoints": [
+    "Ops burden",
+    "Kubernetes features",
+    "Autopilot vs Standard"
+   ],
+   "commonWrong": [
+    {
+     "answer": "GKE is always better",
+     "why": "It adds cluster operations you may not need"
+    }
+   ],
+   "followups": [
+    {
+     "q": "What about Cloud Functions?",
+     "a": "2nd gen runs on Cloud Run; use it for small event handlers."
+    }
+   ]
+  },
+  {
+   "id": "i2",
+   "level": 2,
+   "type": "conceptual",
+   "question": "How do you authenticate a Pod to Google APIs without keys?",
+   "hint": "Workload Identity.",
+   "answer": "Enable the workload pool on the cluster, bind a KSA to a GSA with `roles/iam.workloadIdentityUser`, annotate the KSA, and set `serviceAccountName`. The Pod then uses ADC.",
+   "keyPoints": [
+    "Workload pool",
+    "KSA/GSA binding",
+    "Annotation",
+    "No key files"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Mount a JSON key as a secret",
+     "why": "Long-lived and leak-prone"
+    }
+   ],
+   "followups": [
+    {
+     "q": "Why least privilege on the GSA?",
+     "a": "The Pod inherits every role the GSA has."
+    }
+   ]
+  },
+  {
+   "id": "i3",
+   "level": 2,
+   "type": "scenario",
+   "question": "Design a zero-downtime release on Cloud Run with rollback.",
+   "hint": "Revisions and traffic.",
+   "answer": "Deploy with `--no-traffic --tag`, smoke-test the tag URL, shift a canary percentage, watch metrics, promote to 100%. Roll back by routing 100% to the previous revision.",
+   "keyPoints": [
+    "Tagged revision",
+    "Smoke test",
+    "Canary",
+    "Rollback by revision"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Delete and redeploy",
+     "why": "Causes downtime and loses rollback"
+    }
+   ],
+   "followups": [
+    {
+     "q": "Where do you see errors?",
+     "a": "Cloud Monitoring alert on 5xx rate (see the repo's alert policy)."
+    }
+   ]
+  },
+  {
+   "id": "i4",
+   "level": 3,
+   "type": "debugging",
+   "question": "Pub/Sub messages are processed twice. Is it a bug?",
+   "hint": "Delivery semantics.",
+   "answer": "Not necessarily: delivery is at-least-once. Causes include slow handlers exceeding the ack deadline, crashes before ack, and nacks. Fix by extending the deadline or flow control, and make handlers idempotent.",
+   "keyPoints": [
+    "At-least-once",
+    "Ack deadline",
+    "Idempotency",
+    "Dead-letter"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Switch to push to avoid duplicates",
+     "why": "Push is also at-least-once"
+    }
+   ]
+  },
+  {
+   "id": "i5",
+   "level": 3,
+   "type": "debugging",
+   "question": "A Cloud Build step that works locally fails with a substitution error. Why?",
+   "hint": "`$` handling.",
+   "answer": "Cloud Build interprets `$NAME` as substitution. Shell variables need `$$NAME`; user substitutions must start with `_`. `ALLOW_LOOSE` only skips the check.",
+   "keyPoints": [
+    "`$$` escaping",
+    "User substitutions start with `_`",
+    "ALLOW_LOOSE caveat"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Add sudo",
+     "why": "Unrelated"
+    }
+   ],
+   "followups": [
+    {
+     "q": "How do secrets appear in a step?",
+     "a": "Via `availableSecrets` and `secretEnv`, referenced as `$$NAME`."
+    }
+   ]
+  }
+ ],
+ "flashcards": [
+  {
+   "id": "f1",
+   "kind": "definition",
+   "front": "Artifact Registry",
+   "back": "Stores container images and other packages at REGION-docker.pkg.dev/PROJECT/REPO."
+  },
+  {
+   "id": "f2",
+   "kind": "concept",
+   "front": "Cloud Run revision",
+   "back": "Immutable snapshot of container plus configuration; traffic is split between revisions."
+  },
+  {
+   "id": "f3",
+   "kind": "concept",
+   "front": "Safe Cloud Run release",
+   "back": "Deploy --no-traffic with a tag, smoke test, promote; rollback by routing to the old revision."
+  },
+  {
+   "id": "f4",
+   "kind": "definition",
+   "front": "GKE Autopilot vs Standard",
+   "back": "Autopilot: Google manages nodes, billed per Pod; Standard: you manage node pools, billed per node."
+  },
+  {
+   "id": "f5",
+   "kind": "concept",
+   "front": "Workload Identity",
+   "back": "Pod's Kubernetes SA is bound to a Google SA via roles/iam.workloadIdentityUser; no key files."
+  },
+  {
+   "id": "f6",
+   "kind": "definition",
+   "front": "Pub/Sub delivery",
+   "back": "At-least-once; unacked messages are redelivered; use dead-letter topics."
+  },
+  {
+   "id": "f7",
+   "kind": "concept",
+   "front": "Cloud Tasks vs Pub/Sub",
+   "back": "Tasks: explicit queue with rate limits and retries; Pub/Sub: fan-out publish/subscribe."
+  },
+  {
+   "id": "f8",
+   "kind": "concept",
+   "front": "Cloud Scheduler",
+   "back": "Managed cron that calls HTTP targets or publishes to Pub/Sub, with OIDC auth."
+  },
+  {
+   "id": "f9",
+   "kind": "concept",
+   "front": "Escaping in cloudbuild.yaml",
+   "back": "Use $$VAR for shell variables; $VAR is parsed as a substitution."
+  }
+ ]
+}

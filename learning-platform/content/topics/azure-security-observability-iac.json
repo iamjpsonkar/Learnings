@@ -1,0 +1,1497 @@
+{
+  "id": "azure-security-observability-iac",
+  "summary": "Protect, observe and automate Azure: Key Vault and Defender for Cloud, Azure Monitor and Application Insights, Bicep and Terraform, tied together by the notes' four capstone projects.",
+  "minutes": 50,
+  "tags": [
+    "azure",
+    "key vault",
+    "defender for cloud",
+    "azure monitor",
+    "application insights",
+    "kql",
+    "bicep",
+    "terraform",
+    "capstone"
+  ],
+  "sources": [
+    {
+      "path": "Cloud-Learnings/06-azure/09-security/README.md",
+      "note": "Security service overview and AWS equivalents"
+    },
+    {
+      "path": "Cloud-Learnings/06-azure/09-security/key-vault.md",
+      "note": "Secrets, keys, certificates, RBAC model, soft delete, Python zero-credential pattern, private endpoint"
+    },
+    {
+      "path": "Cloud-Learnings/06-azure/09-security/defender.md",
+      "note": "CSPM vs CWPP, Defender plans, secure score, JIT VM access"
+    },
+    {
+      "path": "Cloud-Learnings/06-azure/10-observability/README.md",
+      "note": "Observability overview"
+    },
+    {
+      "path": "Cloud-Learnings/06-azure/10-observability/azure-monitor.md",
+      "note": "Metrics, Log Analytics, diagnostic settings, KQL, alerts, action groups, Azure Monitor Agent"
+    },
+    {
+      "path": "Cloud-Learnings/06-azure/10-observability/application-insights.md",
+      "note": "APM, OpenTelemetry, workspace-based Application Insights"
+    },
+    {
+      "path": "Cloud-Learnings/06-azure/11-iac/README.md",
+      "note": "IaC tool selection, workflow, GitHub Actions deploy"
+    },
+    {
+      "path": "Cloud-Learnings/06-azure/11-iac/bicep.md",
+      "note": "Bicep syntax, full example, modules, what-if deployment"
+    },
+    {
+      "path": "Cloud-Learnings/06-azure/11-iac/terraform-azure.md",
+      "note": "Provider and azurerm backend, state storage, main.tf resources"
+    },
+    {
+      "path": "Cloud-Learnings/06-azure/12-projects/README.md",
+      "note": "Four capstone projects and cost summary"
+    },
+    {
+      "path": "Cloud-Learnings/06-azure/12-projects/static-website.md",
+      "note": "Static website on Blob + CDN"
+    },
+    {
+      "path": "Cloud-Learnings/06-azure/12-projects/microservice-aks.md",
+      "note": "Microservice on AKS capstone"
+    }
+  ],
+  "recap": {
+    "summary": "Put secrets in Key Vault (RBAC model, soft delete and purge protection), let identities read them, and watch posture with Defender for Cloud. Send logs and metrics to Azure Monitor, query with KQL, alert through action groups, and trace with Application Insights. Define everything in Bicep or Terraform so changes are previewed and repeatable.",
+    "keyPoints": [
+      "Key Vault holds secrets, keys and certificates; use the RBAC authorization model for new vaults.",
+      "Soft delete and purge protection protect against accidental or malicious deletion.",
+      "Defender for Cloud = posture (CSPM, secure score) plus workload protection (CWPP plans per resource type).",
+      "Metrics are automatic and near real time; logs need diagnostic settings sent to a Log Analytics workspace.",
+      "KQL queries Log Analytics; metric alerts and log alerts notify through action groups.",
+      "Application Insights is workspace-based APM; OpenTelemetry is the recommended instrumentation.",
+      "Bicep (Azure-only, what-if) and Terraform (multi-cloud, state file, plan) both give previewable, repeatable deploys.",
+      "Store Terraform state remotely (Blob with versioning) and authenticate CI with OIDC, not static secrets."
+    ],
+    "definitions": [
+      {
+        "term": "Soft delete",
+        "meaning": "Deleted vault items stay recoverable for a retention period instead of vanishing immediately."
+      },
+      {
+        "term": "Purge protection",
+        "meaning": "Prevents permanent deletion of soft-deleted items until the retention period ends."
+      },
+      {
+        "term": "CSPM",
+        "meaning": "Cloud Security Posture Management: continuously assess configuration against benchmarks and report a secure score."
+      },
+      {
+        "term": "KQL",
+        "meaning": "Kusto Query Language, used to query Log Analytics and Application Insights data."
+      },
+      {
+        "term": "What-if / plan",
+        "meaning": "A dry run that shows what a deployment would change before it is applied."
+      },
+      {
+        "term": "Remote state",
+        "meaning": "Terraform's record of managed resources, stored centrally (here in Azure Blob Storage) so teams and CI share it."
+      }
+    ]
+  },
+  "sections": [
+    {
+      "id": "intro",
+      "kind": "intro",
+      "title": "Secure it, watch it, script it",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "A working Azure deployment is not finished until three things exist. **Security**: secrets and keys are protected (Key Vault) and misconfigurations are spotted (Defender for Cloud). **Observability**: you can see what is happening (Azure Monitor, Log Analytics, Application Insights). **Repeatability**: the whole setup is code (Bicep or Terraform) that can be previewed and re-applied. The repo's last section, `12-projects`, combines them into four capstone builds."
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "title": "How to read this lesson",
+          "text": "*Repo* sections follow `Cloud-Learnings/06-azure/09-security/` to `12-projects/`. *Supplement* sections add background. I checked CLI flags against Azure CLI 2.87.0 `--help` and compiled Bicep with Bicep CLI 0.49.2 on this machine; Terraform and Python SDK snippets were not executed. Prices, retention limits and SKU details change: check current docs."
+        }
+      ]
+    },
+    {
+      "id": "why",
+      "kind": "why",
+      "title": "Why this matters",
+      "level": "beginner",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "- **Secrets in code or config leak.** A vault with RBAC and audit logs is the control point.\n- **You cannot fix what you cannot see.** Without diagnostic settings, an incident leaves no logs to query.\n- **Click-built infrastructure drifts.** Code reviewed in a pull request, previewed with what-if or plan, and applied by a pipeline is how teams stay safe at scale."
+        }
+      ]
+    },
+    {
+      "id": "key-vault",
+      "kind": "concepts",
+      "title": "Key Vault",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Key Vault stores three kinds of object: **secrets** (passwords, connection strings, API keys), **keys** (RSA/EC keys for encryption and signing, optionally HSM-backed on the Premium SKU) and **certificates** (TLS certificates, with auto-renew through a supported CA). Access is controlled by Azure RBAC for new vaults, with legacy access policies still around."
+        },
+        {
+          "t": "compare",
+          "title": "Two ways to authorise access",
+          "columns": [
+            "Azure RBAC (recommended)",
+            "Access policies (legacy)"
+          ],
+          "rows": [
+            {
+              "label": "How",
+              "cells": [
+                "Standard role assignments at vault or object scope",
+                "Vault-level allow list per principal"
+              ]
+            },
+            {
+              "label": "Example roles",
+              "cells": [
+                "Key Vault Secrets User (read values), Secrets Officer (CRUD), Reader (metadata only), Administrator",
+                "Per-principal permissions such as secret get/list"
+              ]
+            },
+            {
+              "label": "Notes' advice",
+              "cells": [
+                "Use for new vaults",
+                "Migrate to RBAC"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "code",
+          "lang": "bash",
+          "caption": "A hardened vault. Flags adapted to Azure CLI 2.87.0 help; not run against a live subscription",
+          "code": "az keyvault create \\\n    --resource-group $RESOURCE_GROUP \\\n    --name $KV_NAME \\\n    --location $LOCATION \\\n    --sku premium \\\n    --enable-rbac-authorization true \\\n    --retention-days 90 \\\n    --enable-purge-protection true \\\n    --public-network-access Disabled\n\nKV_ID=$(az keyvault show --resource-group $RESOURCE_GROUP --name $KV_NAME --query id -o tsv)\n\naz role assignment create \\\n    --assignee $MY_OBJECT_ID \\\n    --role \"Key Vault Administrator\" \\\n    --scope $KV_ID"
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "title": "Two flags in key-vault.md are not in the current CLI",
+          "text": "`09-security/key-vault.md` uses `az keyvault create --enable-soft-delete true --soft-delete-retention-days 90`. In Azure CLI 2.87.0 neither appears in `az keyvault create --help`; the retention option is `--retention-days` (accepts 7 to 90) and the help says RBAC authorization is on by default. Use the snippet above and check your own CLI version."
+        },
+        {
+          "t": "reveal",
+          "prompt": "A vault has soft delete and purge protection. An admin deletes a production secret by mistake. What can you do, and what can an attacker with Owner rights not do?",
+          "hint": "Think recoverable versus permanent.",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "You can **recover** the secret during the retention period (soft delete). Purge protection means even a highly privileged user cannot permanently purge it until the retention period ends, which defeats a delete-then-purge attack. The notes' `az keyvault secret purge` is described as permanent and only possible after the soft-delete retention."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "zero-secret",
+      "kind": "how",
+      "title": "How an app reads a secret without a credential",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "stepper",
+          "title": "Zero-credential secret access",
+          "diagram": {
+            "direction": "LR",
+            "nodes": [
+              {
+                "id": "app",
+                "label": "App with managed identity",
+                "detail": "Runs on a VM, App Service, Function or AKS pod; uses DefaultAzureCredential.",
+                "group": "workload"
+              },
+              {
+                "id": "entra",
+                "label": "Entra ID",
+                "detail": "Issues a token for the identity.",
+                "group": "identity"
+              },
+              {
+                "id": "pe",
+                "label": "Private endpoint + DNS",
+                "detail": "Lets the app reach the vault over a private IP when public access is disabled.",
+                "group": "network"
+              },
+              {
+                "id": "kv",
+                "label": "Key Vault",
+                "detail": "Checks the token and the RBAC role (Key Vault Secrets User) before returning a value.",
+                "group": "vault"
+              }
+            ],
+            "edges": [
+              [
+                "app",
+                "entra",
+                "1 token"
+              ],
+              [
+                "entra",
+                "app",
+                "2 token"
+              ],
+              [
+                "app",
+                "pe",
+                "3 call"
+              ],
+              [
+                "pe",
+                "kv",
+                "4 private link"
+              ]
+            ]
+          },
+          "steps": [
+            {
+              "title": "Give the app an identity",
+              "text": "Enable a managed identity or workload identity on the resource.",
+              "highlight": [
+                "app"
+              ]
+            },
+            {
+              "title": "Grant a narrow role",
+              "text": "Assign *Key Vault Secrets User* at the vault scope; the app can read secret values but not change them.",
+              "highlight": [
+                "kv"
+              ]
+            },
+            {
+              "title": "Get a token",
+              "text": "DefaultAzureCredential requests a token from Entra ID using the platform identity.",
+              "highlight": [
+                "app",
+                "entra"
+              ]
+            },
+            {
+              "title": "Reach the vault privately",
+              "text": "With public access disabled, the vault needs a private endpoint and the `privatelink.vaultcore.azure.net` DNS zone linked to the VNet.",
+              "highlight": [
+                "pe",
+                "kv"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "md",
+          "text": "The notes' Python helper caches secrets with `functools.lru_cache`, which never expires. That is fast, but a rotated secret is not seen until the process restarts or you call `cache_clear`. A time-limited cache fixes this:"
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "caption": "A TTL cache so rotated secrets are picked up (fake clock keeps the test deterministic)",
+          "code": "import logging\nimport time\n\nlogging.basicConfig(level=logging.INFO, format='%(levelname)s %(message)s')\nlog = logging.getLogger('secret-cache')\n\nclass TtlSecretCache:\n    \"\"\"Cache secret values for ttl seconds so a rotated secret is picked up automatically.\"\"\"\n    def __init__(self, fetch, ttl_seconds=300, clock=time.monotonic):\n        self.fetch = fetch\n        self.ttl = ttl_seconds\n        self.clock = clock\n        self.items = {}\n\n    def get(self, name):\n        entry = self.items.get(name)\n        now = self.clock()\n        if entry and now - entry[1] < self.ttl:\n            log.info('cache hit name=%s', name)\n            return entry[0]\n        value = self.fetch(name)\n        self.items[name] = (value, now)\n        log.info('fetched name=%s (cache miss or expired)', name)\n        return value\n\nstore = {'db-password': 'v1'}\nnow = [0.0]\ncache = TtlSecretCache(lambda n: store[n], ttl_seconds=300, clock=lambda: now[0])\nassert cache.get('db-password') == 'v1'\nstore['db-password'] = 'v2'          # secret rotated in Key Vault\nnow[0] = 100\nassert cache.get('db-password') == 'v1'   # still cached inside the TTL\nnow[0] = 301\nassert cache.get('db-password') == 'v2'   # TTL expired, rotation picked up\nprint('ok')"
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "title": "A past expiry date in the notes",
+          "text": "The notes' example sets a secret with `--expires \"2025-12-31T00:00:00Z\"`. That date is already past; copy the pattern but use a future date, and plan rotation before expiry."
+        }
+      ]
+    },
+    {
+      "id": "defender",
+      "kind": "concepts",
+      "title": "Defender for Cloud",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Defender for Cloud has two pillars. **CSPM** (posture management) continuously assesses resources against benchmarks and gives a **secure score** from 0 to 100 plus recommendations. **CWPP** (workload protection) adds real-time threat detection through per-resource **plans** billed separately."
+        },
+        {
+          "t": "tabs",
+          "tabs": [
+            {
+              "label": "Servers",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "VMs and Arc servers: just-in-time (JIT) VM access, vulnerability scanning, file integrity monitoring. JIT keeps RDP (3389) and SSH (22) closed and opens them for a limited time on request."
+                }
+              ]
+            },
+            {
+              "label": "Containers",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "AKS, ACR and Arc Kubernetes: image scanning, runtime threat detection and Kubernetes audit-log analysis."
+                }
+              ]
+            },
+            {
+              "label": "Data",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "Storage (malware scanning, anomalous access), SQL (injection and anomaly detection) and Key Vault (suspicious access, unusual geography, high query rate)."
+                }
+              ]
+            },
+            {
+              "label": "Control plane",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "Resource Manager plan: suspicious ARM operations and privilege escalation; App Service plan: web attack detection. Defender CSPM (enhanced) adds attack paths and governance rules subscription-wide."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "t": "code",
+          "lang": "bash",
+          "caption": "Enable plans (pattern from defender.md; the CLI help marks --tier as required)",
+          "code": "az security pricing create --name VirtualMachines --tier Standard\naz security pricing create --name Containers      --tier Standard\naz security pricing create --name KeyVaults       --tier Standard\n\naz security pricing list --query '[*].{Plan:name,Tier:pricingTier}' --output table"
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "title": "The notes disagree about the monitoring agent",
+          "text": "`defender.md` and `01-account-setup` enable auto-provisioning of the `mma` agent, while `azure-monitor.md` calls the Azure Monitor Agent \"the modern replacement for the legacy MMA/OMS agent\". The notes contradict each other here; check current Microsoft docs for how Defender plans collect data today."
+        }
+      ]
+    },
+    {
+      "id": "monitor",
+      "kind": "concepts",
+      "title": "Azure Monitor: metrics, logs, alerts",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "**Metrics** are numeric time series that Azure resources emit every minute with no setup. **Logs** are richer records that you must route yourself: a **diagnostic setting** sends a resource's logs to a **Log Analytics workspace**, where you query them with **KQL**. **Alerts** watch metrics or log queries and tell people through **action groups**."
+        },
+        {
+          "t": "diagram",
+          "title": "From resource to notification",
+          "direction": "LR",
+          "nodes": [
+            {
+              "id": "res",
+              "label": "Azure resource",
+              "detail": "VM, AKS, storage account, subscription Activity Log.",
+              "group": "source"
+            },
+            {
+              "id": "metrics",
+              "label": "Metrics",
+              "detail": "Collected automatically about once a minute.",
+              "group": "data"
+            },
+            {
+              "id": "diag",
+              "label": "Diagnostic setting",
+              "detail": "Routes selected log categories and metrics to a destination such as a workspace.",
+              "group": "config"
+            },
+            {
+              "id": "law",
+              "label": "Log Analytics workspace",
+              "detail": "Stores logs; queried with KQL.",
+              "group": "data"
+            },
+            {
+              "id": "alert",
+              "label": "Alert rule",
+              "detail": "Metric alert or scheduled-query (log) alert.",
+              "group": "action"
+            },
+            {
+              "id": "ag",
+              "label": "Action group",
+              "detail": "Email, SMS, webhook (for example PagerDuty), Logic App.",
+              "group": "action"
+            }
+          ],
+          "edges": [
+            [
+              "res",
+              "metrics",
+              ""
+            ],
+            [
+              "res",
+              "diag",
+              "logs"
+            ],
+            [
+              "diag",
+              "law",
+              ""
+            ],
+            [
+              "metrics",
+              "alert",
+              ""
+            ],
+            [
+              "law",
+              "alert",
+              "query"
+            ],
+            [
+              "alert",
+              "ag",
+              "fires"
+            ]
+          ]
+        },
+        {
+          "t": "compare",
+          "title": "Metric alert vs log alert",
+          "columns": [
+            "Metric alert",
+            "Log (scheduled query) alert"
+          ],
+          "rows": [
+            {
+              "label": "Watches",
+              "cells": [
+                "A numeric metric, e.g. avg Percentage CPU",
+                "The result of a KQL query"
+              ]
+            },
+            {
+              "label": "Example in notes",
+              "cells": [
+                "avg Percentage CPU > 80, window PT5M, every PT1M",
+                "Count of failed AzureActivity events in 5 minutes"
+              ]
+            },
+            {
+              "label": "CLI",
+              "cells": [
+                "az monitor metrics alert create",
+                "az monitor scheduled-query create"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "code",
+          "lang": "text",
+          "caption": "KQL from the notes: failed Activity Log operations per resource group",
+          "code": "AzureActivity\n| where ActivityStatusValue == \"Failure\"\n| where TimeGenerated > ago(7d)\n| summarize ErrorCount=count() by ResourceGroup, OperationNameValue\n| top 10 by ErrorCount",
+          "file": "Cloud-Learnings/06-azure/10-observability/azure-monitor.md"
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "caption": "Why a metric alert has a window: one spike does not fire",
+          "code": "import logging\n\nlogging.basicConfig(level=logging.INFO, format='%(levelname)s %(message)s')\nlog = logging.getLogger('alert')\n\ndef evaluate_metric_alert(samples, threshold, window):\n    \"\"\"Fire when the average of the last `window` samples is above threshold\n    (models: avg Percentage CPU > 80 over a 5-minute window, one sample a minute).\"\"\"\n    if len(samples) < window:\n        return False\n    avg = sum(samples[-window:]) / window\n    fired = avg > threshold\n    log.info('avg=%.1f threshold=%s fired=%s', avg, threshold, fired)\n    return fired\n\nassert not evaluate_metric_alert([95, 20, 30, 40, 50], 80, 5)      # one spike does not fire\nassert evaluate_metric_alert([85, 90, 82, 88, 91], 80, 5)          # sustained high CPU fires\nassert not evaluate_metric_alert([99, 99], 80, 5)                  # not enough data yet\nprint('ok')"
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "title": "The log-alert command in the notes does not match the CLI's syntax",
+          "text": "`azure-monitor.md` passes `--condition \"count > 0\"` and `--condition-query \"AzureActivity | ...\"`. The CLI help for `az monitor scheduled-query create` (extension `scheduled-query`, preview) shows `--condition` takes a query placeholder (for example `count \"placeholder\" > 0`) and says placeholders are defined in `--condition-query`. The notes' version has no placeholder. Check the help for your CLI version before copying it."
+        },
+        {
+          "t": "reveal",
+          "prompt": "You enabled a diagnostic setting for AKS but KQL queries on the workspace return nothing for the control-plane logs. Name two things to check.",
+          "hint": "Categories and destination.",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "Check that the **categories** you need (for example `kube-apiserver`, `kube-audit`) are enabled in the diagnostic setting, and that the **destination workspace** is the one you are querying. Also allow time for ingestion and confirm the right table; the notes list those categories in their AKS diagnostic setting."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "appinsights",
+      "kind": "concepts",
+      "title": "Application Insights",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Application Insights is the **APM** part of Azure Monitor: distributed tracing, dependency tracking, live metrics, an application map and failure analysis. The notes recommend **workspace-based** Application Insights (data lands in your Log Analytics workspace) and **OpenTelemetry** instrumentation via `azure-monitor-opentelemetry`, configured with the **connection string** rather than the older instrumentation key."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "run": false,
+          "caption": "Configure once at startup (condensed from application-insights.md; needs the SDK and a real connection string)",
+          "file": "Cloud-Learnings/06-azure/10-observability/application-insights.md",
+          "code": "import os\nimport logging\nfrom azure.monitor.opentelemetry import configure_azure_monitor\nfrom opentelemetry import trace\n\nconfigure_azure_monitor(\n    connection_string=os.environ[\"APPLICATIONINSIGHTS_CONNECTION_STRING\"],\n    logger_name=\"my_app\",\n    logging_level=logging.INFO,\n)\n\nlogger = logging.getLogger(\"my_app\")\ntracer = trace.get_tracer(\"my_app\")\n\ndef process_order(order):\n    with tracer.start_as_current_span(\"process_order\") as span:\n        span.set_attribute(\"order.id\", order.get(\"orderId\", \"unknown\"))\n        logger.info(\"Processing order\")"
+        },
+        {
+          "t": "callout",
+          "tone": "tip",
+          "text": "Do not put personal data or secrets in span attributes or log messages. Attributes and logs are stored in the workspace and are visible to anyone with access to it."
+        }
+      ]
+    },
+    {
+      "id": "iac",
+      "kind": "concepts",
+      "title": "Infrastructure as code: Bicep and Terraform",
+      "level": "advanced",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "compare",
+          "title": "Bicep vs Terraform vs ARM JSON",
+          "columns": [
+            "Bicep",
+            "Terraform",
+            "ARM JSON"
+          ],
+          "rows": [
+            {
+              "label": "Language",
+              "cells": [
+                "Azure-only DSL",
+                "HCL, multi-cloud",
+                "JSON"
+              ]
+            },
+            {
+              "label": "State",
+              "cells": [
+                "Held by Azure Resource Manager",
+                "State file (here in Blob Storage)",
+                "Held by ARM"
+              ]
+            },
+            {
+              "label": "Preview",
+              "cells": [
+                "what-if",
+                "plan",
+                "what-if"
+              ]
+            },
+            {
+              "label": "Drift detection",
+              "cells": [
+                "Limited",
+                "Yes, via plan",
+                "Limited"
+              ]
+            },
+            {
+              "label": "Notes' pick",
+              "cells": [
+                "Azure-only deployments",
+                "Multi-cloud or existing Terraform",
+                "Compile target of Bicep"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "code",
+          "lang": "text",
+          "caption": "A small Bicep file. Compiled with Bicep CLI 0.49.2 with no errors or warnings. Note utcNow() as a parameter default",
+          "code": "@description('Storage account name (3-24 lowercase letters and digits).')\n@minLength(3)\n@maxLength(24)\nparam storageAccountName string\n\nparam location string = resourceGroup().location\n\n@allowed(['dev', 'prod'])\nparam environment string = 'dev'\n\n// utcNow() is only allowed as a parameter default value\nparam deployedAt string = utcNow()\n\nvar tags = {\n  Environment: environment\n  ManagedBy: 'Bicep'\n  DeployedAt: deployedAt\n}\n\nresource storage 'Microsoft.Storage/storageAccounts@2023-01-01' = {\n  name: storageAccountName\n  location: location\n  tags: tags\n  sku: {\n    name: environment == 'prod' ? 'Standard_ZRS' : 'Standard_LRS'\n  }\n  kind: 'StorageV2'\n  properties: {\n    minimumTlsVersion: 'TLS1_2'\n    allowBlobPublicAccess: false\n    supportsHttpsTrafficOnly: true\n  }\n}\n\noutput storageId string = storage.id"
+        },
+        {
+          "t": "code",
+          "lang": "bash",
+          "caption": "Preview, then deploy with a confirmation what-if (the flags exist in Azure CLI 2.87.0)",
+          "code": "az deployment group what-if \\\n    --resource-group $RESOURCE_GROUP \\\n    --template-file main.bicep \\\n    --parameters storageAccountName=stmyappdeveastus environment=dev\n\naz deployment group create \\\n    --resource-group $RESOURCE_GROUP \\\n    --template-file main.bicep \\\n    --parameters storageAccountName=stmyappdeveastus environment=dev \\\n    --confirm-with-what-if"
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "title": "utcNow() in a variable does not compile",
+          "text": "The syntax-basics example in `11-iac/bicep.md` defines `var tags = { ... DeployedAt: utcNow() }`. I compiled it with Bicep CLI 0.49.2 and got `Error BCP065: Function \"utcNow\" is not valid at this location. It can only be used as a parameter default value.` Put `utcNow()` in a `param` default and read the parameter, as in the snippet above. The notes' larger \"Full Example\" (storage, plan, web app, Application Insights, role assignment) compiled with no errors or warnings."
+        },
+        {
+          "t": "code",
+          "lang": "hcl",
+          "caption": "Terraform provider and Azure Blob backend with OIDC (from terraform-azure.md; not run here)",
+          "file": "Cloud-Learnings/06-azure/11-iac/terraform-azure.md",
+          "code": "terraform {\n  required_version = \">= 1.6\"\n\n  required_providers {\n    azurerm = {\n      source  = \"hashicorp/azurerm\"\n      version = \"~> 3.100\"\n    }\n  }\n\n  backend \"azurerm\" {\n    resource_group_name  = \"rg-terraform-state-prod\"\n    storage_account_name = \"stterraformstateprod\"\n    container_name       = \"tfstate\"\n    key                  = \"my-app/prod/terraform.tfstate\"\n    use_oidc             = true\n  }\n}\n\nprovider \"azurerm\" {\n  features {\n    key_vault {\n      purge_soft_delete_on_destroy    = false\n      recover_soft_deleted_key_vaults = true\n    }\n    resource_group {\n      prevent_deletion_if_contains_resources = true\n    }\n  }\n  use_oidc = true\n}"
+        },
+        {
+          "t": "reveal",
+          "prompt": "Why does the notes' Terraform provider block set `prevent_deletion_if_contains_resources = true` and `purge_soft_delete_on_destroy = false`?",
+          "hint": "What do you want `terraform destroy` to refuse or avoid?",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "They are safety rails. The first makes Terraform refuse to delete a resource group that still contains resources it does not know about. The second means destroying a Key Vault leaves it soft-deleted (recoverable) instead of purging it permanently."
+            }
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "Terraform state backend flags that do not match the CLI",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "`terraform-azure.md` enables blob protection with `az storage account blob-service-properties update --enable-versioning true --enable-soft-delete true --soft-delete-days 30`. In Azure CLI 2.87.0 that command has `--enable-versioning`, but the delete-retention options are `--enable-delete-retention` and `--delete-retention-days`; `--enable-soft-delete` and `--soft-delete-days` are not listed. Versioning is the important protection for state files."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "capstone",
+      "kind": "example",
+      "title": "Capstone: the four projects",
+      "level": "advanced",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "`12-projects/README.md` combines the services into four builds. Read them as exercises in choosing a *combination*, not as copy-paste scripts."
+        },
+        {
+          "t": "compare",
+          "title": "The four projects",
+          "columns": [
+            "Static website",
+            "Hub-and-spoke network",
+            "AKS microservice",
+            "Serverless API"
+          ],
+          "rows": [
+            {
+              "label": "Services",
+              "cells": [
+                "Blob static website, Azure CDN, DNS",
+                "VNets, peering, Azure Firewall, Bastion, NSG, private DNS",
+                "ACR, AKS, Key Vault, Monitor, Workload Identity",
+                "Functions, Cosmos DB, Service Bus, Key Vault, Application Insights"
+              ]
+            },
+            {
+              "label": "Core idea",
+              "cells": [
+                "Cheap global static hosting with cache control",
+                "All spoke traffic forced through a firewall by a user-defined route",
+                "Pods reach Key Vault through workload identity, scaled by an HPA",
+                "Secrets via Key Vault references; async work through Service Bus"
+              ]
+            },
+            {
+              "label": "Notes' cost view",
+              "cells": [
+                "Very low",
+                "Dominated by Azure Firewall",
+                "Dominated by node VMs",
+                "Traffic-dependent, low"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "diagram",
+          "title": "The AKS capstone, end to end",
+          "direction": "LR",
+          "nodes": [
+            {
+              "id": "git",
+              "label": "Git + CI",
+              "detail": "Builds the image and deploys; authenticates to Azure with OIDC, not a stored secret.",
+              "group": "delivery"
+            },
+            {
+              "id": "acr",
+              "label": "ACR",
+              "detail": "Private registry; AKS pulls with AcrPull.",
+              "group": "registry"
+            },
+            {
+              "id": "aks",
+              "label": "AKS pods + HPA",
+              "detail": "Deployment with topology spread across zones, probes, requests/limits and a CPU/memory HPA.",
+              "group": "runtime"
+            },
+            {
+              "id": "wi",
+              "label": "Workload identity",
+              "detail": "Federated credential linking the service account to a managed identity.",
+              "group": "identity"
+            },
+            {
+              "id": "kv",
+              "label": "Key Vault",
+              "detail": "Holds secrets, read via the Secrets User role.",
+              "group": "security"
+            },
+            {
+              "id": "mon",
+              "label": "Azure Monitor",
+              "detail": "Container Insights, metrics and alerts.",
+              "group": "observability"
+            },
+            {
+              "id": "iac",
+              "label": "Bicep / Terraform",
+              "detail": "Defines all of the above as reviewed code.",
+              "group": "delivery"
+            }
+          ],
+          "edges": [
+            [
+              "git",
+              "acr",
+              "push image"
+            ],
+            [
+              "acr",
+              "aks",
+              "pull"
+            ],
+            [
+              "aks",
+              "wi",
+              "token"
+            ],
+            [
+              "wi",
+              "kv",
+              "read secrets"
+            ],
+            [
+              "aks",
+              "mon",
+              "telemetry"
+            ],
+            [
+              "iac",
+              "aks",
+              "provisions"
+            ],
+            [
+              "iac",
+              "kv",
+              "provisions"
+            ]
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "title": "Gaps to know about in the hub-and-spoke project",
+          "text": "- The notes force `0.0.0.0/0` from the spoke through Azure Firewall with a route table but show no firewall rules. Azure Firewall denies traffic by default, so the spoke would lose outbound access until you add rules (my understanding; confirm in the Azure Firewall docs).\n- `12-projects/README.md` says Bastion needs a `/27` minimum, while `03-networking/README.md` and `vnet.md` say `/26`. Microsoft's current requirement is a documentation question: check current docs; the networking notes' `/26` is the safer choice.\n- The cost summary (for example Firewall about 900 dollars a month, total over 1,500) is the notes' estimate. Treat it as illustrative and check the Azure pricing calculator."
+        },
+        {
+          "t": "reveal",
+          "prompt": "The static-website note says `--allow-blob-public-access true  # Required for static website`, yet elsewhere the notes harden accounts with `false`. How would you decide which to use?",
+          "hint": "Verify, do not assume.",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "Treat it as an open question to confirm in the current Azure Storage static-website documentation and by testing in a scratch account. Prefer the hardened default (`false`) unless a test shows the site cannot be served without enabling anonymous blob access, and restrict what is exposed. The comment in the note is a claim, not evidence."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mistakes",
+      "kind": "mistakes",
+      "title": "Common mistakes",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Frequent errors are skipping purge protection, caching secrets forever, assuming logs flow without diagnostic settings, trusting unverified comments in copied scripts, and deploying infrastructure without a preview. See the interactive list."
+        }
+      ]
+    },
+    {
+      "id": "best-practices",
+      "kind": "best-practices",
+      "title": "Best practices",
+      "level": "advanced",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "- Key Vault: RBAC model, soft delete, purge protection, private endpoint, public access disabled, rotation plan.\n- Never hard-code secret values in scripts or history; read them from the vault.\n- Defender: enable the plans that match the resources you run and track the secure score.\n- Observability: diagnostic settings for every important resource, one shared workspace, workspace-based Application Insights, alerts routed through action groups.\n- IaC: preview first (what-if or plan), remote state with versioning, OIDC for CI, safety rails such as lifecycle and deletion protection.\n- Treat copied commands as drafts: run `--help` for your CLI version and compile or validate before use."
+        }
+      ]
+    },
+    {
+      "id": "advanced",
+      "kind": "advanced",
+      "title": "Going deeper: verified issues in the notes",
+      "level": "advanced",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "expand",
+          "title": "Broken line continuations in the project notes",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "`12-projects/static-website.md` has `--allow-blob-public-access true \\  # Required ...` and `--no-http true \\  # Force HTTPS`: a comment after the backslash ends the command in bash, so the following flags run as separate commands. I reproduced the shell behaviour with a small script. Move comments to their own lines."
+            }
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "Other things that look off, to double-check",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "- `az keyvault create --enable-soft-delete / --soft-delete-retention-days` and the blob-service soft-delete flags (see above) are not in Azure CLI 2.87.0 help.\n- `az monitor scheduled-query create` syntax in `azure-monitor.md` lacks a query placeholder.\n- Bicep `utcNow()` inside a variable fails with BCP065.\n- The Terraform Key Vault example sets `network_acls { default_action = \"Deny\" }`. A pipeline runner outside the allowed networks may then be unable to manage secrets (a data-plane operation) even with the right role. This is my reasoning from how the firewall works rather than something I tested."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "related",
+      "kind": "related",
+      "title": "Related topics",
+      "level": "beginner",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "This lesson builds on *Azure Identity and Networking* (RBAC, managed identities, private endpoints), *Observability and SRE* and *Infrastructure as Code*. For the same ground on another cloud see *GCP Security, Observability and IaC*."
+        }
+      ]
+    }
+  ],
+  "mistakes": [
+    {
+      "id": "m1",
+      "title": "Leaving purge protection off on production vaults",
+      "wrong": "Soft delete is enough protection.",
+      "why": "Without purge protection a privileged user can purge soft-deleted items immediately, so a mistake or attack becomes permanent.",
+      "fix": "Enable purge protection and a sensible retention period on production vaults."
+    },
+    {
+      "id": "m2",
+      "title": "Caching secrets forever",
+      "wrong": "Wrap get_secret in lru_cache so we never call Key Vault twice.",
+      "why": "A cache with no expiry never sees a rotated secret until the process restarts.",
+      "fix": "Use a TTL cache and handle authentication failures by refetching."
+    },
+    {
+      "id": "m3",
+      "title": "Assuming logs arrive automatically",
+      "wrong": "Metrics worked out of the box, so logs will too.",
+      "why": "Platform metrics are automatic; resource logs need a diagnostic setting pointing at a destination.",
+      "fix": "Create diagnostic settings (and a Log Analytics workspace) as part of your IaC."
+    },
+    {
+      "id": "m4",
+      "title": "Deploying without a preview",
+      "wrong": "The template compiled, so applying it is safe.",
+      "why": "Compiling checks syntax, not effect; an apply can modify or recreate live resources.",
+      "fix": "Run what-if (Bicep/ARM) or plan (Terraform) in review and apply the saved plan."
+    },
+    {
+      "id": "m5",
+      "title": "Trusting commands copied from notes",
+      "wrong": "If it is in the docs it runs as written.",
+      "why": "CLI flags change and comments or syntax can be wrong; several snippets in these notes fail on current tools.",
+      "fix": "Check --help, compile Bicep, run terraform validate, and test in a scratch subscription."
+    }
+  ],
+  "quiz": [
+    {
+      "id": "q1",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "For a new Key Vault the notes recommend the Azure RBAC authorization model over access policies.",
+      "answer": true,
+      "explain": "RBAC uses standard role assignments and is the recommended model; access policies are legacy.",
+      "hint": "Which one do the notes tell you to migrate to?"
+    },
+    {
+      "id": "q2",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "Which command previews what a Bicep deployment would change?",
+      "options": [
+        "az deployment group create --parameters",
+        "az bicep build",
+        "az deployment group what-if",
+        "az group delete --yes"
+      ],
+      "answer": 2,
+      "explain": "what-if shows the resource changes without applying them. create with --confirm-with-what-if previews then asks to proceed.",
+      "wrong": {
+        "0": "Without a what-if flag, create just deploys.",
+        "1": "build compiles Bicep to ARM JSON; it does not talk to Azure.",
+        "3": "That deletes a resource group."
+      },
+      "hint": "The term appears in the notes' comparison table."
+    },
+    {
+      "id": "q3",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "Azure platform metrics need a diagnostic setting before they are collected.",
+      "answer": false,
+      "explain": "Platform metrics are collected automatically about once a minute. Diagnostic settings are needed to route resource logs (and optionally metrics) elsewhere.",
+      "hint": "What does the notes' Metrics section say about configuration?"
+    },
+    {
+      "id": "q4",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 2,
+      "prompt": "A function app must read a database password without any credential in its settings. Which design is right?",
+      "options": [
+        "Managed identity with the Key Vault Secrets User role and a Key Vault reference or SDK call",
+        "Store the password in an app setting in plain text",
+        "Use the vault's admin key in code",
+        "Hard-code it and rotate the code yearly"
+      ],
+      "answer": 0,
+      "explain": "The identity gets a narrow read role on the vault and the platform resolves the secret, so no secret sits in config.",
+      "wrong": {
+        "1": "Plain text in settings is the problem being solved.",
+        "2": "Key Vault has no admin key to embed; access is by identity.",
+        "3": "Hard-coded secrets leak through source control."
+      },
+      "hint": "Which option stores nothing sensitive in the app?"
+    },
+    {
+      "id": "q5",
+      "type": "mcq",
+      "kind": "debug",
+      "difficulty": 2,
+      "prompt": "This Bicep fails to compile. What is the fix?",
+      "code": {
+        "lang": "text",
+        "code": "var tags = {\n  Environment: 'prod'\n  DeployedAt: utcNow()\n}"
+      },
+      "options": [
+        "Wrap utcNow() in a string interpolation",
+        "Declare param deployedAt string = utcNow() and use deployedAt in the variable",
+        "Move the variable below the resources",
+        "Replace var with output"
+      ],
+      "answer": 1,
+      "explain": "utcNow() is only valid as a parameter default value (error BCP065). Read the parameter in the variable.",
+      "wrong": {
+        "0": "Interpolation does not change where the function is allowed.",
+        "2": "Order does not matter in Bicep and the location rule still applies.",
+        "3": "An output is a value you emit, not a place to call utcNow()."
+      },
+      "hint": "Read the compiler message: where may utcNow() appear?"
+    },
+    {
+      "id": "q6",
+      "type": "multi",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "Which statements about Key Vault soft delete and purge protection are correct? Select all that apply.",
+      "options": [
+        "Soft delete keeps a deleted secret recoverable for the retention period",
+        "Purge protection lets an admin permanently purge an item immediately",
+        "With purge protection on, an item cannot be permanently deleted before the retention period ends",
+        "Soft delete and purge protection are the same setting"
+      ],
+      "answer": [
+        0,
+        2
+      ],
+      "explain": "Soft delete provides recovery; purge protection adds mandatory retention against permanent deletion.",
+      "wrong": {
+        "1": "Purge protection does the opposite: it blocks immediate purge.",
+        "3": "They are separate protections that work together."
+      },
+      "hint": "One enables recovery, the other prevents a bypass of recovery."
+    },
+    {
+      "id": "q7",
+      "type": "short",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "What is the name of the query language used for Log Analytics?",
+      "accept": [
+        "kql",
+        "kusto"
+      ],
+      "modelAnswer": "KQL (Kusto Query Language).",
+      "explain": "KQL queries Log Analytics tables such as AzureActivity.",
+      "hint": "Three letters; the notes have a section titled with its full name."
+    },
+    {
+      "id": "q8",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 3,
+      "prompt": "You need an alert whenever any failed Activity Log event appears in the last 5 minutes. Which alert type fits?",
+      "options": [
+        "A metric alert on Percentage CPU",
+        "A Defender secure score recommendation",
+        "An action group by itself",
+        "A log (scheduled query) alert on a KQL query against AzureActivity"
+      ],
+      "answer": 3,
+      "explain": "Failed events are log records, so you alert on a KQL query result; the action group is only the notification target.",
+      "wrong": {
+        "0": "CPU is a metric and unrelated to Activity Log failures.",
+        "1": "Secure score recommendations report posture, not individual failed operations.",
+        "2": "An action group defines who is notified; it does not evaluate anything."
+      },
+      "hint": "Is the signal a number or a record?"
+    },
+    {
+      "id": "q9",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 3,
+      "prompt": "Why does the notes' Terraform setup keep state in Blob Storage with versioning enabled?",
+      "options": [
+        "Terraform cannot run without Azure Storage",
+        "Blob Storage encrypts resources it manages",
+        "To share state between team and CI and recover an earlier version if state is damaged or deleted",
+        "To avoid needing a service principal or OIDC"
+      ],
+      "answer": 2,
+      "explain": "Remote state lets multiple runners share one source of truth, and versioning protects against accidental deletion or corruption.",
+      "wrong": {
+        "0": "Terraform can use local or other remote backends.",
+        "1": "State storage does not encrypt the resources Terraform manages.",
+        "3": "The backend still needs authentication; the notes use OIDC for it."
+      },
+      "hint": "Think about two engineers or a CI job running at once."
+    },
+    {
+      "id": "q10",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "Which Defender plan in the notes provides just-in-time VM access?",
+      "options": [
+        "Defender for Storage",
+        "Defender for Servers",
+        "Defender for Key Vault",
+        "Defender for Containers"
+      ],
+      "answer": 1,
+      "explain": "The notes list JIT VM access under Defender for Servers, alongside vulnerability scanning and file integrity monitoring.",
+      "wrong": {
+        "0": "Storage covers malware scanning and anomalous access.",
+        "2": "Key Vault covers suspicious vault access.",
+        "3": "Containers covers image scanning and runtime threats."
+      },
+      "hint": "JIT closes RDP and SSH on virtual machines."
+    }
+  ],
+  "exercises": [
+    {
+      "id": "e1",
+      "title": "Harden a vault",
+      "difficulty": 1,
+      "kind": "concept",
+      "objective": "Choose Key Vault settings and roles.",
+      "concepts": [
+        "Key Vault",
+        "RBAC",
+        "soft delete",
+        "purge protection"
+      ],
+      "statement": "A team will store a database password and a TLS certificate. List the vault settings you would enable, the role an app identity needs to read the password, and the role the operations team needs to manage secrets.",
+      "hints": [
+        "Which authorisation model do the notes recommend?",
+        "Which role reads values only?",
+        "Which setting prevents permanent deletion?"
+      ],
+      "expected": "RBAC model, soft delete with retention, purge protection, private endpoint with public access disabled; app: Key Vault Secrets User; ops: Key Vault Secrets Officer.",
+      "checklist": [
+        "RBAC model chosen",
+        "Purge protection enabled",
+        "App gets a read-only role",
+        "Network exposure addressed"
+      ],
+      "solution": [
+        {
+          "t": "md",
+          "text": "- Vault: RBAC authorization, retention (7 to 90 days per the CLI help), purge protection, public network access disabled with a private endpoint and `privatelink.vaultcore.azure.net` DNS.\n- App identity: **Key Vault Secrets User** on the vault.\n- Operations: **Key Vault Secrets Officer** (CRUD on secrets); keep **Key Vault Administrator** for a very small group."
+        }
+      ],
+      "explanation": "The app only needs to read values, so give it only that. Deletion protection and private access reduce the damage from mistakes and attacks.",
+      "extra": "How would you rotate the database password without downtime?"
+    },
+    {
+      "id": "e2",
+      "title": "Fix the Bicep tags",
+      "difficulty": 2,
+      "kind": "debug",
+      "objective": "Fix a compile error by understanding the rule behind it.",
+      "concepts": [
+        "Bicep",
+        "utcNow",
+        "parameters"
+      ],
+      "statement": "This Bicep fails to compile with BCP065. Fix it so the resource still gets a DeployedAt tag.",
+      "starter": {
+        "lang": "text",
+        "code": "param location string = resourceGroup().location\n\nvar tags = {\n  Environment: 'dev'\n  DeployedAt: utcNow()\n}\n\nresource storage 'Microsoft.Storage/storageAccounts@2023-01-01' = {\n  name: 'stmyappdeveastus'\n  location: location\n  tags: tags\n  sku: { name: 'Standard_LRS' }\n  kind: 'StorageV2'\n}"
+      },
+      "hints": [
+        "Where is utcNow() allowed?",
+        "Add a parameter.",
+        "Reference the parameter in the variable."
+      ],
+      "expected": "Compiles without errors; DeployedAt comes from a parameter whose default is utcNow().",
+      "checklist": [
+        "utcNow() only in a parameter default",
+        "Variable uses the parameter",
+        "Resource unchanged otherwise"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "text",
+          "code": "param location string = resourceGroup().location\nparam deployedAt string = utcNow()\n\nvar tags = {\n  Environment: 'dev'\n  DeployedAt: deployedAt\n}\n\nresource storage 'Microsoft.Storage/storageAccounts@2023-01-01' = {\n  name: 'stmyappdeveastus'\n  location: location\n  tags: tags\n  sku: { name: 'Standard_LRS' }\n  kind: 'StorageV2'\n}"
+        }
+      ],
+      "explanation": "Bicep restricts utcNow() to parameter defaults so deployments stay deterministic within one run. The same pattern compiled cleanly with Bicep CLI 0.49.2.",
+      "extra": "Why might a changing DeployedAt tag make what-if report a change on every run?"
+    },
+    {
+      "id": "e3",
+      "title": "Build a secret cache with a TTL",
+      "difficulty": 2,
+      "kind": "implementation",
+      "objective": "Fix a stale-secret bug with expiry.",
+      "concepts": [
+        "Key Vault",
+        "rotation",
+        "caching"
+      ],
+      "statement": "Write `TtlCache(fetch, ttl, clock)` with `get(name)` that returns a cached value until `ttl` seconds have passed, then calls `fetch(name)` again. The clock is injected so you can test it.",
+      "starter": {
+        "lang": "python",
+        "code": "class TtlCache:\n    def __init__(self, fetch, ttl, clock):\n        # your code here\n        pass\n\n    def get(self, name):\n        # your code here\n        pass\n\nstore = {'k': 'v1'}\nt = [0]\nc = TtlCache(lambda n: store[n], ttl=60, clock=lambda: t[0])\nassert c.get('k') == 'v1'\nstore['k'] = 'v2'\nt[0] = 30\nassert c.get('k') == 'v1'\nt[0] = 61\nassert c.get('k') == 'v2'"
+      },
+      "hints": [
+        "Store (value, fetched_at) per name.",
+        "Compare clock() - fetched_at with ttl.",
+        "Refetch and overwrite the entry on expiry."
+      ],
+      "expected": "All asserts pass.",
+      "checklist": [
+        "Within TTL returns cached value",
+        "After TTL refetches",
+        "Clock is injected, not read globally"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "class TtlCache:\n    def __init__(self, fetch, ttl, clock):\n        self.fetch = fetch\n        self.ttl = ttl\n        self.clock = clock\n        self.items = {}\n\n    def get(self, name):\n        now = self.clock()\n        entry = self.items.get(name)\n        if entry is not None and now - entry[1] < self.ttl:\n            return entry[0]\n        value = self.fetch(name)\n        self.items[name] = (value, now)\n        return value\n\nstore = {'k': 'v1'}\nt = [0]\nc = TtlCache(lambda n: store[n], ttl=60, clock=lambda: t[0])\nassert c.get('k') == 'v1'\nstore['k'] = 'v2'\nt[0] = 30\nassert c.get('k') == 'v1'\nt[0] = 61\nassert c.get('k') == 'v2'\nprint('ok')"
+        }
+      ],
+      "explanation": "The TTL bounds how stale a rotated secret can be, trading a few vault calls for correctness.",
+      "extra": "What should the app do if a downstream call fails with an authentication error?"
+    },
+    {
+      "id": "e4",
+      "title": "Design the observable, secure hub-and-spoke",
+      "difficulty": 3,
+      "kind": "design",
+      "objective": "Combine network, security, monitoring and IaC choices into one plan.",
+      "concepts": [
+        "hub and spoke",
+        "Azure Firewall",
+        "Key Vault",
+        "Azure Monitor",
+        "Terraform/Bicep"
+      ],
+      "statement": "Plan the hub-and-spoke project from the notes for production: what goes in the hub and spoke, how traffic is forced through the firewall, what must be added so the spoke still works, where logs go, how secrets are handled, and how the whole thing is deployed safely.",
+      "hints": [
+        "A user-defined route alone is not enough.",
+        "Where do diagnostic settings send logs?",
+        "How would a pipeline preview changes?"
+      ],
+      "expected": "A plan naming subnets, peering both ways, UDR, firewall rules, private endpoints, diagnostic settings, Key Vault with RBAC and a preview-then-apply IaC pipeline.",
+      "checklist": [
+        "Peering in both directions",
+        "Firewall rules to permit required egress",
+        "Central Log Analytics workspace",
+        "IaC with what-if or plan and OIDC",
+        "Bastion subnet sized per the networking notes"
+      ],
+      "solution": [
+        {
+          "t": "md",
+          "text": "- **Hub:** `AzureFirewallSubnet` (/26), `AzureBastionSubnet` (/26 per the networking notes), shared DNS. **Spoke:** app, data, private-endpoint subnets.\n- **Peering** in both directions; spoke route table sends `0.0.0.0/0` to the firewall's private IP.\n- **Firewall rules** allowing only required outbound destinations (the notes show none; Azure Firewall denies by default, confirm in docs).\n- **Private endpoints** and DNS zones for Key Vault, storage and database; public access disabled.\n- **Logs:** diagnostic settings for firewall, NSGs, Key Vault and the Activity Log to one Log Analytics workspace; alerts via an action group.\n- **Secrets:** Key Vault (RBAC, purge protection) with managed identities.\n- **IaC:** Bicep or Terraform in Git; pipeline runs what-if or plan on pull request and applies after approval, authenticating with OIDC; Terraform state in versioned Blob."
+        }
+      ],
+      "explanation": "Forcing traffic through a firewall, giving every resource logging and keeping secrets in a vault are all separate steps, and each can be forgotten without an error message.",
+      "extra": "Estimate which component dominates cost and where you would economise for dev."
+    }
+  ],
+  "interview": [
+    {
+      "id": "i1",
+      "level": 1,
+      "type": "conceptual",
+      "question": "How should an application access secrets in Azure, and why not use a connection string in config?",
+      "hint": "Identity plus Key Vault.",
+      "answer": "Store secrets in **Key Vault** and let the app read them with a **managed identity** holding a narrow role such as *Key Vault Secrets User*. No credential lives in code or settings, access is audited, and values can be rotated centrally. In Functions or App Service a Key Vault reference resolves the secret at runtime.",
+      "keyPoints": [
+        "Key Vault as the store",
+        "Managed identity, no stored credential",
+        "Narrow RBAC role",
+        "Central rotation and audit"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Encrypt the connection string in the config file.",
+          "why": "The key to decrypt it becomes the new secret to protect."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How does the app handle rotation?",
+          "a": "Refetch on a TTL or on an authentication failure instead of caching forever."
+        }
+      ]
+    },
+    {
+      "id": "i2",
+      "level": 1,
+      "type": "conceptual",
+      "question": "What is Defender for Cloud, and what are CSPM and CWPP?",
+      "hint": "Posture and protection.",
+      "answer": "A security platform with two parts: **CSPM** assesses configuration against benchmarks and produces recommendations and a secure score; **CWPP** provides threat detection for specific workloads through per-resource plans (servers, containers, storage, SQL, Key Vault, App Service, Resource Manager). Plans are billed per resource type.",
+      "keyPoints": [
+        "CSPM posture and secure score",
+        "CWPP workload plans",
+        "Plans per resource type",
+        "JIT VM access under servers"
+      ],
+      "commonWrong": [
+        {
+          "answer": "It is a firewall.",
+          "why": "It assesses and detects; Azure Firewall and NSGs enforce traffic rules."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What does JIT access do?",
+          "a": "Keeps management ports closed and opens them temporarily on approved request."
+        }
+      ]
+    },
+    {
+      "id": "i3",
+      "level": 2,
+      "type": "scenario",
+      "question": "A service is slow in production. How do you investigate with Azure Monitor and Application Insights?",
+      "hint": "Metrics, traces, logs.",
+      "answer": "Start with metrics (CPU, memory, request rate) for a quick view, then Application Insights: the application map and the Performance and Failures blades to find slow dependencies, and a distributed trace for one slow request. Drill into Log Analytics with KQL to correlate logs by operation or request id, and check Defender or Activity Log for recent changes. Add or tune alerts afterwards.",
+      "keyPoints": [
+        "Metrics first",
+        "Traces and dependency timing",
+        "KQL for correlation",
+        "Check recent changes",
+        "Add alert to catch recurrence"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Add more logging everywhere and redeploy.",
+          "why": "Slow and noisy; use existing telemetry first."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What if there are no logs?",
+          "a": "Diagnostic settings or SDK instrumentation was not configured; add it through IaC."
+        },
+        {
+          "q": "Metric alert or log alert for a spike in 5xx?",
+          "a": "A metric if a platform metric exists; otherwise a log alert on a query of request logs."
+        }
+      ]
+    },
+    {
+      "id": "i4",
+      "level": 2,
+      "type": "conceptual",
+      "question": "Compare Bicep and Terraform for Azure.",
+      "hint": "State, scope, preview, ecosystem.",
+      "answer": "**Bicep** is an Azure-only DSL compiled to ARM; Azure Resource Manager holds deployment state and you preview with what-if; new Azure features arrive quickly. **Terraform** uses HCL, supports many clouds and providers, keeps a state file (here in Blob Storage with versioning) and previews with plan, with better drift detection. Choose Bicep for Azure-only teams and Terraform for multi-cloud or existing Terraform workflows.",
+      "keyPoints": [
+        "Azure-only vs multi-cloud",
+        "Where state lives",
+        "what-if vs plan",
+        "Drift detection differences"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Terraform has no state so it cannot drift.",
+          "why": "Terraform's state file is central, and losing it is a major risk."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How do you protect Terraform state?",
+          "a": "Remote backend, versioning and soft delete on the storage, restricted access, and locking."
+        },
+        {
+          "q": "Can Bicep and Terraform be mixed?",
+          "a": "Yes, but avoid managing the same resource with both."
+        }
+      ]
+    },
+    {
+      "id": "i5",
+      "level": 3,
+      "type": "scenario",
+      "question": "Design a CI/CD pipeline that deploys Azure infrastructure safely with no stored credentials.",
+      "hint": "OIDC, preview, approval, state.",
+      "answer": "Use GitHub Actions with **OIDC federation**: an app registration with a federated credential for the repo and branch, scoped RBAC at the narrowest scope (workflow needs `id-token: write`). On pull request run lint, validate and **what-if/plan** and post the result. On merge, require approval and apply the saved plan or deployment. Keep Terraform state in a private, versioned Blob container reached over a private endpoint if needed, add deletion protection (locks, `prevent_deletion_if_contains_resources`), and send deployment logs to Log Analytics.",
+      "keyPoints": [
+        "OIDC federated credential",
+        "Narrow RBAC scope",
+        "Preview on PR, apply after approval",
+        "Protected remote state",
+        "Safety rails and audit"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Store a client secret in the pipeline and rotate it yearly.",
+          "why": "A long-lived secret is exactly what federation removes."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What if the runner cannot reach a firewalled Key Vault?",
+          "a": "Use a self-hosted runner in the VNet or a private path; data-plane calls from outside the allowed network will fail."
+        }
+      ]
+    },
+    {
+      "id": "i6",
+      "level": 3,
+      "type": "debugging",
+      "question": "An alert rule you created never fires, although the condition is clearly met. What do you check?",
+      "hint": "Scope, signal, action group, window.",
+      "answer": "Check that the rule's **scope** is the right resource or workspace, the **condition** matches the signal (metric name, aggregation, threshold) and the **evaluation window** is long enough to see it; for log alerts verify the query returns rows in the window and that the rule syntax is valid for your CLI. Confirm the rule is enabled, and that the **action group** has working receivers; test it. Look at the alert history and Activity Log for evaluation errors.",
+      "keyPoints": [
+        "Scope and enabled state",
+        "Condition and window",
+        "Query returns rows (log alerts)",
+        "Action group receivers",
+        "Alert history and errors"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Lower the threshold until it fires.",
+          "why": "That hides a scope or syntax problem and creates noise."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How do you test an action group?",
+          "a": "Use its test option in the portal or send a test notification, and verify each receiver."
+        }
+      ]
+    }
+  ],
+  "flashcards": [
+    {
+      "id": "f1",
+      "kind": "concept",
+      "front": "Key Vault access model recommended for new vaults",
+      "back": "Azure RBAC (roles like Key Vault Secrets User/Officer/Administrator), not legacy access policies."
+    },
+    {
+      "id": "f2",
+      "kind": "definition",
+      "front": "Soft delete vs purge protection",
+      "back": "Soft delete keeps deleted items recoverable for a retention period. Purge protection blocks permanent deletion until that period ends."
+    },
+    {
+      "id": "f3",
+      "kind": "concept",
+      "front": "Why avoid lru_cache for secrets?",
+      "back": "It never expires, so a rotated secret is not seen until restart. Use a TTL cache."
+    },
+    {
+      "id": "f4",
+      "kind": "definition",
+      "front": "CSPM vs CWPP",
+      "back": "CSPM: posture assessment and secure score. CWPP: threat detection for workloads via per-resource plans."
+    },
+    {
+      "id": "f5",
+      "kind": "concept",
+      "front": "What does JIT VM access do?",
+      "back": "Keeps RDP (3389) and SSH (22) closed and opens them for a limited time on request (Defender for Servers)."
+    },
+    {
+      "id": "f6",
+      "kind": "concept",
+      "front": "Metrics vs logs in Azure Monitor",
+      "back": "Metrics: automatic numeric time series. Logs: need diagnostic settings to a Log Analytics workspace; queried with KQL."
+    },
+    {
+      "id": "f7",
+      "kind": "concept",
+      "front": "Metric alert vs log alert",
+      "back": "Metric alert watches a numeric metric. Log (scheduled query) alert watches the result of a KQL query. Both notify through action groups."
+    },
+    {
+      "id": "f8",
+      "kind": "concept",
+      "front": "Application Insights setup the notes recommend",
+      "back": "Workspace-based, OpenTelemetry via azure-monitor-opentelemetry, configured with the connection string."
+    },
+    {
+      "id": "f9",
+      "kind": "concept",
+      "front": "Bicep preview command",
+      "back": "az deployment group what-if (or create --confirm-with-what-if). Terraform equivalent: terraform plan."
+    },
+    {
+      "id": "f10",
+      "kind": "concept",
+      "front": "Where can utcNow() be used in Bicep?",
+      "back": "Only as a parameter default value (otherwise error BCP065)."
+    },
+    {
+      "id": "f11",
+      "kind": "concept",
+      "front": "Terraform state on Azure",
+      "back": "azurerm backend in a Blob container with versioning; authenticate CI with OIDC (use_oidc = true)."
+    }
+  ]
+}

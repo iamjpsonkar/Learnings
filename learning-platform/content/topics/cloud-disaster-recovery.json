@@ -1,0 +1,1142 @@
+{
+ "id": "cloud-disaster-recovery",
+ "summary": "Plan recovery from region loss, bad deploys and ransomware: RPO and RTO, backup rules, the four DR strategies, failover steps, runbooks and testing, with the numbers worked out.",
+ "minutes": 45,
+ "tags": [
+  "disaster recovery",
+  "RPO",
+  "RTO",
+  "backup",
+  "failover",
+  "runbooks"
+ ],
+ "sources": [
+  {
+   "path": "Cloud-Learnings/19-disaster-recovery/README.md",
+   "note": "DR vs HA, the four tiers"
+  },
+  {
+   "path": "Cloud-Learnings/19-disaster-recovery/rpo-rto.md",
+   "note": "RPO/RTO definitions, cost justification, availability targets"
+  },
+  {
+   "path": "Cloud-Learnings/19-disaster-recovery/backup-strategies.md",
+   "note": "3-2-1, AWS Backup, vault lock, S3 replication, RDS and DynamoDB backups"
+  },
+  {
+   "path": "Cloud-Learnings/19-disaster-recovery/failover-patterns.md",
+   "note": "Backup and restore, pilot light, warm standby, active-active, Route 53 health checks"
+  },
+  {
+   "path": "Cloud-Learnings/19-disaster-recovery/dr-runbooks.md",
+   "note": "Runbook principles, declaration criteria, region failover runbook, testing cadence"
+  }
+ ],
+ "recap": {
+  "summary": "Disaster recovery is the planned ability to restore service after a region-level failure, bad change or attack. RPO (data loss) and RTO (downtime) come from business impact, pick one of four strategies, and only tested runbooks and restores count.",
+  "keyPoints": [
+   "High availability prevents downtime from component failure; DR recovers from region or site loss. Backup is one part of DR, not DR itself.",
+   "RPO is the maximum acceptable data loss; RTO is the maximum acceptable downtime. Set them from business impact, not from what is easy.",
+   "Strategies trade cost for speed: backup and restore, pilot light, warm standby, active-active.",
+   "The 3-2-1 rule: 3 copies, 2 media types, 1 off-site. In the cloud: production, a replica, and a cross-region or cross-account backup.",
+   "Immutable, cross-account backups survive a compromised production account.",
+   "A runbook needs verifiable steps, owners, time checkpoints and a quarterly test.",
+   "Add the step timings of the runbook and compare them to the RTO; the sum is your real RTO until a drill proves better.",
+   "A backup you have never restored is a hope, not a backup."
+  ],
+  "definitions": [
+   {
+    "term": "RPO",
+    "meaning": "Recovery Point Objective: the maximum acceptable amount of data loss, measured in time."
+   },
+   {
+    "term": "RTO",
+    "meaning": "Recovery Time Objective: the maximum acceptable time to restore service."
+   },
+   {
+    "term": "Pilot light",
+    "meaning": "A DR strategy with only core infrastructure (such as a database replica) running, scaled up on failover."
+   },
+   {
+    "term": "Warm standby",
+    "meaning": "A scaled-down but fully working copy of the stack that you scale out on failover."
+   },
+   {
+    "term": "Immutable backup",
+    "meaning": "A backup that cannot be altered or deleted during its retention period."
+   },
+   {
+    "term": "Game day",
+    "meaning": "A rehearsal where the team practises a failure and a recovery."
+   }
+  ]
+ },
+ "sections": [
+  {
+   "id": "intro",
+   "kind": "intro",
+   "title": "Disaster recovery is not backup, and not HA",
+   "level": "beginner",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "**Disaster recovery (DR)** is the ability to restore service after hardware failure, a bad software release, human error or a regional outage. The repo is blunt: *DR is not backup; backup is one component of DR.*\n\nIt also separates DR from **high availability (HA)**. HA keeps you running through the loss of one component, automatically and in seconds. DR is a planned procedure for losing a whole region or site, taking minutes to hours."
+    },
+    {
+     "t": "compare",
+     "title": "High availability versus disaster recovery",
+     "columns": [
+      "High availability",
+      "Disaster recovery"
+     ],
+     "rows": [
+      {
+       "label": "Goal",
+       "cells": [
+        "Prevent downtime",
+        "Recover from failure"
+       ]
+      },
+      {
+       "label": "Scope",
+       "cells": [
+        "Component-level redundancy",
+        "Region or site-level failure"
+       ]
+      },
+      {
+       "label": "Response",
+       "cells": [
+        "Automatic, seconds",
+        "Planned procedure, minutes to hours"
+       ]
+      },
+      {
+       "label": "Repo example",
+       "cells": [
+        "Multi-AZ RDS failover",
+        "Restore into a different AWS region"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "why",
+   "kind": "why",
+   "title": "What actually goes wrong",
+   "level": "beginner",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Different disasters need different protection:\n\n- **A server or AZ fails:** HA handles it (Multi-AZ).\n- **A whole region is unavailable:** you need a second region.\n- **Someone deletes a table or a bad migration corrupts data:** replication copies the damage to the replica instantly; you need **point-in-time backups**.\n- **Ransomware or a compromised account:** backups in the same account can be deleted; you need **cross-account, immutable** copies.\n\nThis is why one mechanism is never enough, and why the repo covers backups, failover and runbooks as separate parts."
+    }
+   ]
+  },
+  {
+   "id": "rpo-rto",
+   "kind": "concepts",
+   "title": "RPO and RTO",
+   "level": "beginner",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "**RPO** (Recovery Point Objective) is the maximum data you can afford to lose, measured as time: RPO of 1 hour means the newest copy you restore may be up to 1 hour old. **RTO** (Recovery Time Objective) is the maximum downtime: RTO of 15 minutes means service must be back within 15 minutes of the failure. The repo's rule: set them from **business impact**, not from what is technically easy."
+    },
+    {
+     "t": "diagram",
+     "title": "RPO and RTO on a timeline",
+     "direction": "LR",
+     "nodes": [
+      {
+       "id": "lastcopy",
+       "label": "Last good copy",
+       "detail": "The newest backup or replicated write that survives the disaster.",
+       "group": "before"
+      },
+      {
+       "id": "disaster",
+       "label": "Disaster",
+       "detail": "The moment service stops. Data written after the last good copy is lost.",
+       "group": "event"
+      },
+      {
+       "id": "declared",
+       "label": "DR declared",
+       "detail": "A person applies the declaration criteria and decides to fail over.",
+       "group": "after"
+      },
+      {
+       "id": "restored",
+       "label": "Service restored",
+       "detail": "Users can work again, running on the DR copy.",
+       "group": "after"
+      }
+     ],
+     "edges": [
+      [
+       "lastcopy",
+       "disaster",
+       "RPO = this gap"
+      ],
+      [
+       "disaster",
+       "declared",
+       "detect and decide"
+      ],
+      [
+       "declared",
+       "restored",
+       "recover"
+      ],
+      [
+       "disaster",
+       "restored",
+       "RTO = this gap"
+      ]
+     ],
+     "caption": "RPO looks backward from the disaster; RTO looks forward."
+    },
+    {
+     "t": "md",
+     "text": "Two related metrics: **MTTR** (mean time to recover, measured per incident) and **MTBF** (mean time between failures). The repo gives availability = MTBF / (MTBF + MTTR). Measured MTTR tells you whether your RTO is realistic."
+    },
+    {
+     "t": "reveal",
+     "prompt": "A shop replicates its database asynchronously with about 20 seconds of lag and fails over by hand in about 40 minutes. Roughly what RPO and RTO does it really have?",
+     "hint": "Look at the lag for RPO and the end-to-end procedure for RTO.",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "**RPO is about 20 seconds** (up to that much recent data may be missing on the replica) and **RTO is about 40 minutes**. If the business wrote an RPO of 0 or an RTO of 15 minutes, the design does not meet it. The fix is a different strategy (synchronous replication, warm standby) and a drill, not a more optimistic document."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "strategies",
+   "kind": "concepts",
+   "title": "The four DR strategies",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "The repo orders DR designs by cost and speed. The RTO and RPO figures below are the repo's typical ranges for each tier, not guarantees; your measured numbers decide."
+    },
+    {
+     "t": "compare",
+     "title": "DR tiers (repo figures)",
+     "columns": [
+      "Backup and restore",
+      "Pilot light",
+      "Warm standby",
+      "Active-active"
+     ],
+     "rows": [
+      {
+       "label": "RTO",
+       "cells": [
+        "Hours to days",
+        "30-60 min",
+        "10-30 min",
+        "Seconds"
+       ]
+      },
+      {
+       "label": "RPO",
+       "cells": [
+        "Hours",
+        "Minutes",
+        "Seconds to minutes",
+        "Near zero"
+       ]
+      },
+      {
+       "label": "What runs in DR",
+       "cells": [
+        "Nothing; restore from backups",
+        "Core only: network, DB replica, images",
+        "Scaled-down full stack, always on",
+        "Full capacity in both regions"
+       ]
+      },
+      {
+       "label": "On failover",
+       "cells": [
+        "Restore DB, deploy via IaC, switch DNS",
+        "Promote replica, scale up DB, deploy services, switch DNS",
+        "Promote replica, scale services out, switch DNS",
+        "Routing adjusts; promote DB writer if needed"
+       ]
+      },
+      {
+       "label": "Cost",
+       "cells": [
+        "Lowest",
+        "Low",
+        "Medium",
+        "Highest"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "callout",
+     "tone": "note",
+     "title": "Active-active still has a single writer in the repo's design",
+     "text": "The repo's active-active diagram uses Aurora Global Database with one primary (writes) and a read replica in the other region that is promoted on failover. So the application tier runs in both regions, but writes still go to one region. True multi-writer designs need extra work (conflict handling) beyond what the repo shows."
+    },
+    {
+     "t": "md",
+     "text": "The repo maps services to strategies by tier: a payment API with RPO 0 and RTO 5 minutes gets active-active, an order API (RPO 1 min, RTO 15 min) warm standby, a profile API (1 h, 1 h) pilot light, and an analytics pipeline (24 h, 4 h) backup and restore. Matching strategy to each service avoids paying active-active prices for everything."
+    }
+   ]
+  },
+  {
+   "id": "backups",
+   "kind": "how",
+   "title": "Backups that survive a disaster",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "The **3-2-1 rule** says keep 3 copies of data, on 2 different media types, with 1 copy off-site. In cloud terms (repo): production, a replica, and a cross-region or cross-account backup. Pick the tool by the failure you are guarding against."
+    },
+    {
+     "t": "tabs",
+     "tabs": [
+      {
+       "label": "Region loss",
+       "blocks": [
+        {
+         "t": "md",
+         "text": "Copy data to a second region: **S3 cross-region replication** (needs versioning on both buckets, and the repo enables Replication Time Control with a 15-minute target), **RDS automated backup replication** and **snapshot copy** to the DR region, and **AWS Backup copy actions** into a vault in the DR region."
+        }
+       ]
+      },
+      {
+       "label": "Ransomware",
+       "blocks": [
+        {
+         "t": "md",
+         "text": "Keep backups in a **separate account** so a compromised production account cannot delete them, and make them **immutable**: **Backup Vault Lock** and **S3 Object Lock** (the repo uses COMPLIANCE mode for 30 days). The repo warns that vault lock becomes irreversible after its cool-off period, so test settings first."
+        }
+       ]
+      },
+      {
+       "label": "Bad data",
+       "blocks": [
+        {
+         "t": "md",
+         "text": "Replication copies a bad write immediately. For deleted or corrupted data use **point-in-time recovery**, such as the DynamoDB PITR the repo enables, plus scheduled snapshots with retention (the repo's plan keeps daily backups 35 days, weekly 90 days, monthly 365 days)."
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "t": "callout",
+     "tone": "tip",
+     "text": "The repo schedules a **monthly restore test**. A backup is only proven when you have restored it and checked the data is complete and recent."
+    }
+   ]
+  },
+  {
+   "id": "failover",
+   "kind": "how",
+   "title": "Failing over: the warm standby runbook",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "The repo's DR-001 runbook fails over a warm standby from one region to us-west-2. It begins with **declaration criteria** (for example API error rate above 50% for more than 10 minutes, or the primary database not connectable for more than 10 minutes) and also says what *not* to fail over for: elevated errors below 50%, a single-AZ failure that Multi-AZ already handles, or slowness without total failure."
+    },
+    {
+     "t": "stepper",
+     "title": "DR-001: region failover (warm standby)",
+     "diagram": {
+      "direction": "LR",
+      "nodes": [
+       {
+        "id": "assess",
+        "label": "Assess",
+        "detail": "Confirm the primary is really down, not just unreachable from your machine.",
+        "group": "decide"
+       },
+       {
+        "id": "notify",
+        "label": "Notify",
+        "detail": "Post in the incident channel and update the status page, in parallel.",
+        "group": "decide"
+       },
+       {
+        "id": "db",
+        "label": "Promote DB",
+        "detail": "Promote the read replica to a standalone primary and wait until it is available.",
+        "group": "recover"
+       },
+       {
+        "id": "scale",
+        "label": "Scale services",
+        "detail": "Raise the desired count of ECS services to production capacity.",
+        "group": "recover"
+       },
+       {
+        "id": "dns",
+        "label": "Switch DNS",
+        "detail": "Point the Route 53 record at the DR load balancer.",
+        "group": "recover"
+       },
+       {
+        "id": "verify",
+        "label": "Verify",
+        "detail": "Run health checks and watch error rate return to baseline.",
+        "group": "verify"
+       }
+      ],
+      "edges": [
+       [
+        "assess",
+        "notify"
+       ],
+       [
+        "notify",
+        "db"
+       ],
+       [
+        "db",
+        "scale"
+       ],
+       [
+        "scale",
+        "dns"
+       ],
+       [
+        "dns",
+        "verify"
+       ]
+      ]
+     },
+     "steps": [
+      {
+       "title": "Assess (5 min)",
+       "text": "Check the health endpoint, the provider status page and the Route 53 health check results; expected is failure from more than 2 checker regions.",
+       "highlight": [
+        "assess"
+       ]
+      },
+      {
+       "title": "Notify (under 2 min)",
+       "text": "Tell stakeholders and update the status page while you continue.",
+       "highlight": [
+        "notify"
+       ]
+      },
+      {
+       "title": "Promote the DR database (10-15 min)",
+       "text": "Promote the replica; promotion stops replication, so this is a one-way step. The runbook escalates to the DB lead if it is not available after 20 minutes.",
+       "highlight": [
+        "db"
+       ]
+      },
+      {
+       "title": "Scale services (5 min)",
+       "text": "Set each service to production capacity (5 tasks in the repo) and wait for them to be stable.",
+       "highlight": [
+        "scale"
+       ]
+      },
+      {
+       "title": "Switch DNS (2 min)",
+       "text": "Update the record. The repo says to pre-set a low TTL (60 seconds) so clients move quickly.",
+       "highlight": [
+        "dns"
+       ]
+      },
+      {
+       "title": "Verify (3 min)",
+       "text": "Check the ready, live and status endpoints; expect elevated errors during the transition, normalising within 5 minutes.",
+       "highlight": [
+        "verify"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "callout",
+     "tone": "warn",
+     "title": "Repo note error: a comment after a backslash breaks the warm standby command",
+     "text": "In `failover-patterns.md` the warm standby failover has `--desired-count 5 \\     # Match production capacity`. In bash, a backslash followed by spaces and a comment does not continue the line, so the command ends there. I reproduced this with a small bash test. Put the comment on its own line. Also, the Tier 1 Route 53 example uses hosted zone ID `Z35SXDOTRQ7X7K` for a us-west-2 load balancer, while the active-active example in the same file uses `Z1H1FL5HABSF5` for us-west-2; the alias hosted zone ID is region-specific, so look up the right value in the AWS load balancer endpoint table before using either."
+    }
+   ]
+  },
+  {
+   "id": "numbers",
+   "kind": "code",
+   "title": "Doing the arithmetic",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Two calculations matter. First, is DR worth its cost? The repo compares expected annual loss with the annual DR bill. Second, how much downtime does an availability target allow?"
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "caption": "Cost justification (from rpo-rto.md) with the repo's example inputs",
+     "code": "def calculate_dr_cost_justification(\n    hourly_revenue_usd, data_loss_cost_per_hour_usd,\n    replication_cost_monthly_usd, standby_cost_monthly_usd,\n    outage_probability_per_year, average_outage_hours,\n):\n    expected_loss = (hourly_revenue_usd + data_loss_cost_per_hour_usd) \\\n        * average_outage_hours * outage_probability_per_year\n    annual_dr_cost = (replication_cost_monthly_usd + standby_cost_monthly_usd) * 12\n    roi = expected_loss / annual_dr_cost if annual_dr_cost > 0 else float('inf')\n    return {'expected_loss': round(expected_loss, 2),\n            'dr_cost': round(annual_dr_cost, 2),\n            'roi': round(roi, 2), 'justified': roi > 1.0}\n\nprint(calculate_dr_cost_justification(50_000, 10_000, 500, 3_000, 0.2, 4))\n# (50,000 + 10,000) x 4 h x 0.2 = 48,000 ; (500 + 3,000) x 12 = 42,000 ; 48,000 / 42,000 = 1.14"
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "caption": "Downtime allowed per year by an availability target (365.25-day year)",
+     "code": "MIN_PER_YEAR = 365.25 * 24 * 60   # 525,960 minutes\n\nfor pct in (99.0, 99.9, 99.99, 99.999):\n    minutes = MIN_PER_YEAR * (1 - pct / 100)\n    print(f'{pct}% -> {minutes:9.2f} min/year = {minutes / 60:6.2f} h')"
+    },
+    {
+     "t": "callout",
+     "tone": "warn",
+     "title": "Repo note error: the nines counter in calculate_availability is wrong",
+     "text": "The `calculate_availability` helper in `rpo-rto.md` counts nines with `nines = -1; val = availability; while val >= 0.9: val = (val - 0.9) * 10; nines += 1`. I ran it: it returns 0 for 0.99, 1 for 0.999, 2 for 0.9999 and 4 for 0.99999 (floating-point drift on the last), where the correct counts are 2, 3, 4 and 5. A reliable version is `int(-math.log10(1 - availability) + 1e-9)`, which gives 2, 3, 4, 5."
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "caption": "A corrected nines counter",
+     "code": "import math\n\ndef nines(availability):\n    return int(-math.log10(1 - availability) + 1e-9)\n\nfor a in (0.99, 0.999, 0.9999, 0.99999):\n    print(a, nines(a))   # 2, 3, 4, 5"
+    }
+   ]
+  },
+  {
+   "id": "advanced",
+   "kind": "advanced",
+   "title": "Runbooks, testing and failback",
+   "level": "advanced",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "The repo's runbook principles: store runbooks **outside the affected system**, make every step **verifiable**, assign a **decision owner**, add **time checkpoints** (escalate if a step overruns) and **test quarterly**."
+    },
+    {
+     "t": "timeline",
+     "items": [
+      {
+       "label": "Monthly",
+       "text": "Backup restore test: restore an RDS snapshot to a test instance and check completeness and recency (DB team, 1 hour)."
+      },
+      {
+       "label": "Quarterly",
+       "text": "Partial failover simulation of a non-critical service (platform team, 2 hours)."
+      },
+      {
+       "label": "Semi-annually",
+       "text": "Full DR drill running DR-001 end to end, without skipping steps (4 hours)."
+      },
+      {
+       "label": "Annually",
+       "text": "Chaos day: an unannounced simulated regional failure; compare measured MTTR with the RTO."
+      }
+     ]
+    },
+    {
+     "t": "reveal",
+     "prompt": "The order API has an RTO of 15 minutes. DR-001 says: assess 5, database 10-15, scale 5, DNS 2, verify 3 (notify runs in parallel). Does it meet the RTO?",
+     "hint": "Add the best and worst cases.",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "Best case 5 + 10 + 5 + 2 + 3 = **25 minutes**; worst case 5 + 15 + 5 + 2 + 3 = **30 minutes** (the repo's own header says 20-30 minutes and ends with a 1-minute communication step). Both exceed 15 minutes, so as written the runbook does **not** meet a 15-minute RTO. Options: automate the assess and DNS steps, use Route 53 health-check failover, or move to active-active."
+      }
+     ]
+    },
+    {
+     "t": "expand",
+     "title": "Failback and the one-way promotion",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "Promoting a read replica stops replication and makes it an independent database. The runbook's rollback (point DNS back to the primary) is safe only if no writes landed in DR; otherwise returning to the old primary would lose DR-region writes, and the two databases have diverged. Plan failback as a deliberate data re-sync (the repo does not cover it, so treat this as supplement guidance): replicate DR back to the original, verify, then switch."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "mistakes",
+   "kind": "mistakes",
+   "title": "Common mistakes",
+   "level": "intermediate",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Typical failures are confusing replication with backup, setting RPO and RTO from a wish list, never restoring a backup, and trusting a runbook whose steps do not add up to the target. The interactive list covers each."
+    }
+   ]
+  },
+  {
+   "id": "best-practices",
+   "kind": "best-practices",
+   "title": "Best practices",
+   "level": "intermediate",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "- Derive RPO and RTO per service from impact (revenue per hour, regulation, data value).\n- Match the strategy to the tier rather than one pattern for everything.\n- Keep at least one backup copy in another account and make it immutable.\n- Pre-lower DNS TTLs (the repo suggests 60 seconds) and rehearse the switch.\n- Time every runbook step in drills and sum them against the RTO.\n- Keep runbooks and contacts outside the system they recover.\n- Treat each drill as a source of fixes: update the runbook the same week."
+    }
+   ]
+  },
+  {
+   "id": "related",
+   "kind": "related",
+   "title": "Related topics",
+   "level": "beginner",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Detection and decision quality come from monitoring and SLOs in *Observability and SRE*. Moving workloads between environments shares many of the same data-copy steps; see *Cloud Migration Strategies*."
+    }
+   ]
+  }
+ ],
+ "mistakes": [
+  {
+   "id": "m1",
+   "title": "Treating replication as a backup",
+   "wrong": "We replicate to another region, so we are covered.",
+   "why": "A deleted table or corrupted write replicates immediately. Replication helps with availability and some disasters; it does not give you a past version.",
+   "fix": "Add point-in-time recovery or versioned snapshots with retention, and test restores."
+  },
+  {
+   "id": "m2",
+   "title": "Setting RPO and RTO from what is easy",
+   "wrong": "Our nightly backup gives RPO 24 hours, so that is our RPO.",
+   "why": "Objectives should come from business impact (the repo says so). An easy number may be far worse than the business can accept.",
+   "fix": "Ask what an hour of downtime and data loss costs, then choose the strategy that meets it."
+  },
+  {
+   "id": "m3",
+   "title": "Never restoring a backup",
+   "wrong": "The backup job shows green, so the data is safe.",
+   "why": "A successful job does not prove the data is complete, restorable or recent enough.",
+   "fix": "Run a scheduled restore test (monthly in the repo) and check the data."
+  },
+  {
+   "id": "m4",
+   "title": "Backups in the same account as production",
+   "wrong": "Copies in the same account are fine; they are in another region.",
+   "why": "A compromised account or ransomware can delete everything it can reach.",
+   "fix": "Copy to a separate account and use vault lock or object lock for immutability."
+  },
+  {
+   "id": "m5",
+   "title": "Failing over for every slowdown",
+   "wrong": "Error rates are up 10%, so declare DR.",
+   "why": "Failover is slow, one-way for the database and risky. The repo says not to invoke it for elevated errors below 50% or a single-AZ failure.",
+   "fix": "Use written declaration criteria and investigate first when failure is partial."
+  }
+ ],
+ "quiz": [
+  {
+   "id": "q1",
+   "type": "tf",
+   "kind": "concept",
+   "difficulty": 1,
+   "prompt": "RPO is the maximum acceptable downtime after a disaster.",
+   "answer": false,
+   "explain": "RPO is the maximum acceptable data loss, measured in time. The maximum acceptable downtime is the RTO.",
+   "hint": "P stands for point: a point in time you can recover to."
+  },
+  {
+   "id": "q2",
+   "type": "mcq",
+   "kind": "concept",
+   "difficulty": 1,
+   "prompt": "Which is an example of disaster recovery rather than high availability?",
+   "options": [
+    "Multi-AZ RDS failing over to its standby",
+    "Restoring the service into a different AWS region",
+    "Two web servers behind one load balancer",
+    "Autoscaling adding instances under load"
+   ],
+   "answer": 1,
+   "explain": "DR handles region or site loss with a planned procedure. The others are component-level redundancy or scaling.",
+   "wrong": {
+    "0": "This is the repo's HA example: automatic and within one region.",
+    "2": "Redundant servers in one location is HA.",
+    "3": "Scaling is capacity management, not recovery."
+   },
+   "hint": "Which one survives losing a whole region?"
+  },
+  {
+   "id": "q3",
+   "type": "mcq",
+   "kind": "scenario",
+   "difficulty": 2,
+   "prompt": "A developer drops a production table by mistake. The database is replicated to a standby in another region. What gets you the data back?",
+   "options": [
+    "The standby, because it is a full copy",
+    "Promoting the standby to primary",
+    "Point-in-time recovery or a snapshot from before the drop",
+    "Switching the DNS to the DR region"
+   ],
+   "answer": 2,
+   "explain": "Replication copied the DROP to the standby. Only a backup from before the mistake, or point-in-time recovery, contains the data.",
+   "wrong": {
+    "0": "The standby applied the same drop moments later.",
+    "1": "Promotion makes the standby primary, still without the table.",
+    "3": "DNS only decides where traffic goes."
+   },
+   "hint": "What does replication do with a destructive write?"
+  },
+  {
+   "id": "q4",
+   "type": "mcq",
+   "kind": "concept",
+   "difficulty": 2,
+   "prompt": "In the repo's tiers, which strategy keeps a scaled-down but fully working copy of the stack running in the DR region?",
+   "options": [
+    "Backup and restore",
+    "Pilot light",
+    "Active-active",
+    "Warm standby"
+   ],
+   "answer": 3,
+   "explain": "Warm standby runs a full stack at reduced capacity and scales out on failover. Pilot light runs only core pieces.",
+   "wrong": {
+    "0": "Nothing runs in DR; you restore from backups.",
+    "1": "Only core infrastructure such as the database replica runs.",
+    "2": "Both regions run at full capacity."
+   },
+   "hint": "Which tier only needs to scale out, not deploy?"
+  },
+  {
+   "id": "q5",
+   "type": "multi",
+   "kind": "concept",
+   "difficulty": 2,
+   "prompt": "Which measures protect backups against ransomware in a compromised production account? Select all that apply.",
+   "options": [
+    "Copy backups to a separate account",
+    "Enable Backup Vault Lock or S3 Object Lock",
+    "Add a second copy in the same account and the same vault",
+    "Replicate to another region inside the same account without any lock"
+   ],
+   "answer": [
+    0,
+    1
+   ],
+   "explain": "A separate account removes the attacker's reach, and immutability stops deletion during retention.",
+   "wrong": {
+    "2": "An attacker with account access can delete both copies.",
+    "3": "Another region does not stop deletion by the same credentials."
+   },
+   "hint": "Think about what an attacker with production credentials can reach."
+  },
+  {
+   "id": "q6",
+   "type": "short",
+   "kind": "scenario",
+   "difficulty": 3,
+   "prompt": "Using the repo's availability table, how many minutes of downtime per year does 99.99% allow (answer to the nearest minute)?",
+   "accept": [
+    "53",
+    "52.6",
+    "52.5",
+    "52.596"
+   ],
+   "modelAnswer": "About 52.6 minutes per year: 525,960 minutes x 0.0001.",
+   "explain": "A 365.25-day year has 525,960 minutes; multiply by the allowed 0.01% (0.0001).",
+   "hint": "Minutes in a year multiplied by 1 minus the availability."
+  },
+  {
+   "id": "q7",
+   "type": "mcq",
+   "kind": "debug",
+   "difficulty": 3,
+   "prompt": "Why does this repo helper report the wrong number of nines?",
+   "code": {
+    "lang": "python",
+    "code": "def nines(availability):\n    n = -1\n    val = availability\n    while val >= 0.9:\n        val = (val - 0.9) * 10\n        n += 1\n    return n\n\nprint(nines(0.999))   # prints 1, expected 3"
+   },
+   "options": [
+    "It starts n at 0 instead of -1",
+    "The threshold should be 0.99",
+    "Python cannot compare floats with >=",
+    "Each loop strips only one digit and the -1 start undercounts; the correct count is int(-log10(1 - a))"
+   ],
+   "answer": 3,
+   "explain": "Running it gives 1 for 0.999, 2 for 0.9999 and 4 for 0.99999, so the logic is wrong, not just an offset. The number of nines is -log10(1 - availability), rounded down with a small epsilon for float error.",
+   "wrong": {
+    "0": "Starting at 0 would still give 2 for 0.999, not 3, and breaks other inputs.",
+    "1": "Changing the threshold does not fix the counting scheme.",
+    "2": "Float comparison works; float drift is a smaller problem."
+   },
+   "hint": "Run it on 0.99, 0.999 and 0.9999 and compare with what you expect."
+  },
+  {
+   "id": "q8",
+   "type": "tf",
+   "kind": "concept",
+   "difficulty": 1,
+   "prompt": "A backup job that reports success proves the data can be restored.",
+   "answer": false,
+   "explain": "Only an actual restore test shows the data is complete and recent enough. The repo schedules a monthly restore test.",
+   "hint": "What does a green job actually verify?"
+  },
+  {
+   "id": "q9",
+   "type": "mcq",
+   "kind": "scenario",
+   "difficulty": 3,
+   "prompt": "An order API has RTO 15 minutes. Its runbook steps total 25 to 30 minutes in drills. What is the right conclusion?",
+   "options": [
+    "The RTO is met because the repo's header says 20-30 minutes",
+    "The RTO is met if notify runs in parallel",
+    "Nothing to do until a real disaster shows the true time",
+    "The RTO is not met; reduce steps by automation or change strategy, then re-drill"
+   ],
+   "answer": 3,
+   "explain": "Measured step times are the best estimate of the real RTO until a drill shows otherwise. 25-30 minutes exceeds 15.",
+   "wrong": {
+    "0": "The header is the runbook's estimate, which is itself above 15 minutes.",
+    "1": "Notify was already excluded from the total.",
+    "2": "Finding this in a real disaster is the failure drills exist to prevent."
+   },
+   "hint": "Compare the sum of the steps with the objective."
+  }
+ ],
+ "exercises": [
+  {
+   "id": "e1",
+   "title": "Match services to strategies",
+   "difficulty": 1,
+   "kind": "concept",
+   "objective": "Pick a DR strategy from RPO and RTO.",
+   "concepts": [
+    "RPO",
+    "RTO",
+    "DR tiers"
+   ],
+   "statement": "Using the repo's tiers, choose a strategy for each service and justify it in one line: (a) checkout service, RPO 0, RTO 5 min; (b) internal wiki, RPO 24 h, RTO 8 h; (c) search service, RPO 5 min, RTO 45 min.",
+   "hints": [
+    "Compare the required RTO with each tier's range.",
+    "RPO of 0 means no data loss at all.",
+    "Do not pay for a faster tier than required."
+   ],
+   "expected": "(a) active-active (synchronous or near-zero RPO), (b) backup and restore, (c) pilot light.",
+   "checklist": [
+    "Each choice cites RPO and RTO",
+    "I avoided over-engineering (b)",
+    "I noted what (a) costs"
+   ],
+   "solution": [
+    {
+     "t": "md",
+     "text": "(a) **Active-active**: RTO of seconds and near-zero RPO are only in the top tier (verify RPO 0 needs synchronous replication). (b) **Backup and restore**: hours-to-days RTO and hours of RPO are acceptable. (c) **Pilot light**: its 30-60 minute RTO and minutes of RPO fit 45 min and 5 min; warm standby would also work but costs more than needed."
+    }
+   ],
+   "explanation": "Strategy is chosen per service from the objectives; the highest tier is for the few services that truly need it.",
+   "extra": "How would the answer to (c) change if the RTO became 15 minutes?"
+  },
+  {
+   "id": "e2",
+   "title": "Is DR worth it?",
+   "difficulty": 2,
+   "kind": "code",
+   "objective": "Compute a cost justification and test how sensitive it is.",
+   "concepts": [
+    "cost justification",
+    "expected loss"
+   ],
+   "statement": "A service earns $20,000 per hour, data loss costs $5,000 per hour, outage probability is 10% per year and the average outage lasts 6 hours. A warm standby costs $2,000 per month in total. Compute the expected annual loss, the annual DR cost, the ratio, and whether DR is justified.",
+   "starter": {
+    "lang": "python",
+    "code": "hourly, loss_per_hour, p, hours = 20_000, 5_000, 0.10, 6\nmonthly_dr = 2_000\n# compute expected_loss, annual_dr, ratio\n"
+   },
+   "hints": [
+    "Expected loss = (revenue + data loss) x hours x probability.",
+    "Annual DR cost is monthly x 12.",
+    "Justified if the ratio is above 1."
+   ],
+   "expected": "Expected loss $15,000; DR cost $24,000; ratio 0.625; not justified on these numbers alone.",
+   "checklist": [
+    "Expected loss is 15,000",
+    "DR cost is 24,000",
+    "I commented on non-financial reasons"
+   ],
+   "solution": [
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "hourly, loss_per_hour, p, hours = 20_000, 5_000, 0.10, 6\nmonthly_dr = 2_000\nexpected_loss = (hourly + loss_per_hour) * hours * p\nannual_dr = monthly_dr * 12\nratio = expected_loss / annual_dr\nprint(expected_loss, annual_dr, round(ratio, 3), ratio > 1)"
+    }
+   ],
+   "explanation": "(25,000 x 6 x 0.10) = 15,000 against 24,000. The formula ignores regulation, reputation and tail risk, so a failed ratio is an input to a decision, not the decision.",
+   "extra": "At what outage probability does the ratio reach 1?  (0.16: 24,000 / (25,000 x 6).)"
+  },
+  {
+   "id": "e3",
+   "title": "Audit a runbook against its RTO",
+   "difficulty": 3,
+   "kind": "scenario",
+   "objective": "Find why a DR plan will miss its RTO and fix it.",
+   "concepts": [
+    "runbooks",
+    "RTO",
+    "drills"
+   ],
+   "statement": "Your payment service has RTO 10 minutes. Its runbook: detect and decide 8 min (human), promote database 10 min, scale services 5 min, switch DNS 2 min (TTL 300 s), verify 3 min. A drill last year succeeded but was never timed. (1) Compute the total. (2) Compute the effect of the DNS TTL. (3) Propose three changes that could meet the RTO, and the evidence you would collect to prove it.",
+   "hints": [
+    "Add all step times, then add how long clients may cache the old DNS answer.",
+    "Which steps can be automated or removed?",
+    "Think about a strategy where the database is already writable, and about health-check failover."
+   ],
+   "expected": "Total 28 minutes, plus up to 5 more for clients holding a cached answer (TTL 300 s). Changes: automate detection and failover with health checks, lower TTL to 60 s ahead of time, move to a strategy without a promotion step (such as active-active or a pre-scaled warm standby), then time a full drill.",
+   "checklist": [
+    "Total is 28 min (not 20)",
+    "TTL effect up to 5 min",
+    "At least one structural change, not just faster typing",
+    "Evidence is a timed drill"
+   ],
+   "solution": [
+    {
+     "t": "md",
+     "text": "1. 8 + 10 + 5 + 2 + 3 = **28 minutes**, nearly three times the RTO.\n2. A 300-second TTL means some clients can keep the old address for up to **5 more minutes**, so the worst case is about 33 minutes.\n3. Changes: (a) health-check driven automatic failover instead of human decision for clear-cut cases; (b) TTL of 60 s set in advance; (c) an architecture with no promote-and-scale step in the critical path, such as running full capacity in both regions with a promoted writer prepared. Prove it with a timed drill and the measured MTTR."
+    }
+   ],
+   "explanation": "RTO is end to end, including detection, decision and client caching. Shaving seconds from steps is not enough when a 10-minute step is structural.",
+   "extra": "Which steps in your improved plan would you still keep manual, and why?"
+  }
+ ],
+ "interview": [
+  {
+   "id": "i1",
+   "level": 1,
+   "type": "conceptual",
+   "question": "Explain RPO and RTO, and how you would set them for a service.",
+   "hint": "One is about data, one about time; both come from the business.",
+   "answer": "**RPO** is how much data you can lose (time between the last recoverable copy and the disaster). **RTO** is how long you can be down. Set them with the business: estimate the cost per hour of downtime and per hour of lost data, regulatory needs, and reputation, then choose the cheapest strategy that meets both.",
+   "keyPoints": [
+    "RPO is data loss, RTO is downtime",
+    "Set from business impact",
+    "Per service, not global",
+    "Choose the cheapest strategy that meets them"
+   ],
+   "commonWrong": [
+    {
+     "answer": "RPO is how fast we recover.",
+     "why": "That is RTO. RPO is about how much data is lost."
+    }
+   ],
+   "followups": [
+    {
+     "q": "Can RPO be zero?",
+     "a": "Only with synchronous replication or equivalent, at the cost of write latency and complexity."
+    }
+   ]
+  },
+  {
+   "id": "i2",
+   "level": 2,
+   "type": "conceptual",
+   "question": "Compare backup and restore, pilot light, warm standby and active-active.",
+   "hint": "What is running in the DR region in each?",
+   "answer": "Backup and restore runs nothing (cheapest, hours to days). Pilot light keeps core infrastructure, like a database replica and networking, and deploys the rest on failover. Warm standby runs a scaled-down full stack that you scale out. Active-active serves traffic from both regions at once. Moving up lowers RTO and RPO and raises cost and complexity. Use the repo's RTO ranges as typical, then measure your own.",
+   "keyPoints": [
+    "What runs in DR",
+    "Cost versus RTO/RPO",
+    "Failover steps differ",
+    "Per-service choice"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Active-active is always best.",
+     "why": "It is the most expensive and complex; many services do not justify it."
+    }
+   ],
+   "followups": [
+    {
+     "q": "Does active-active mean multi-writer?",
+     "a": "Not necessarily. The repo's example has one writer region and promotes the secondary on failover."
+    },
+    {
+     "q": "What changes between pilot light and warm standby on failover?",
+     "a": "Pilot light must deploy services and scale the database; warm standby already has services running and only scales out."
+    }
+   ]
+  },
+  {
+   "id": "i3",
+   "level": 2,
+   "type": "scenario",
+   "question": "Ransomware encrypts production data and the attacker has admin on the production account. How should backups have been designed to survive?",
+   "hint": "Where can the attacker not reach?",
+   "answer": "Copies in a **separate account** with a vault resource policy allowing only copy-in from production, plus **immutability** (Backup Vault Lock, S3 Object Lock in compliance mode) so retention cannot be shortened. Keep multiple generations (daily, weekly, monthly) in case the infection was dormant, and rehearse restoring into a clean account.",
+   "keyPoints": [
+    "Separate account",
+    "Immutable retention",
+    "Multiple restore points",
+    "Restore rehearsed"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Cross-region replication protects us.",
+     "why": "Replication under the same credentials can be deleted or overwritten with the encrypted data."
+    }
+   ],
+   "followups": [
+    {
+     "q": "What is the risk of vault lock?",
+     "a": "After the cool-off period it is irreversible, so retention misconfiguration cannot be undone."
+    }
+   ]
+  },
+  {
+   "id": "i4",
+   "level": 3,
+   "type": "scenario",
+   "question": "Your primary region fails and you promote the DR database. Two hours later the primary region returns. How do you fail back?",
+   "hint": "What changed in each database while they were apart?",
+   "answer": "Do not just flip DNS back. Promotion stopped replication, so the DR database holds writes the old primary never saw. Plan: keep running in DR, rebuild the original as a replica of DR (or restore from DR), let it catch up, verify data, choose a quiet window, switch writers and DNS, and re-establish DR replication. Document the steps and test them, because they are rarely rehearsed.",
+   "keyPoints": [
+    "Databases have diverged",
+    "Re-sync before switching",
+    "Choose a low-traffic window",
+    "Re-establish DR afterwards"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Point DNS back to the original primary immediately.",
+     "why": "It loses everything written in DR and may cause split-brain."
+    }
+   ],
+   "followups": [
+    {
+     "q": "Why is failback risky?",
+     "a": "It is a second outage-prone cutover that teams rarely rehearse."
+    }
+   ]
+  },
+  {
+   "id": "i5",
+   "level": 3,
+   "type": "debugging",
+   "question": "A drill shows you recovered in 45 minutes against a 15-minute RTO. How do you investigate?",
+   "hint": "Break the 45 minutes down by step.",
+   "answer": "Build a timeline from timestamps: detection, decision, each runbook step, DNS propagation, verification. Find the largest gaps (often human decision, database promotion and manual steps). For each, decide whether to automate, parallelise, pre-provision or change strategy, then re-drill and record the new total. Update the runbook and the stated RTO honestly if it cannot be met.",
+   "keyPoints": [
+    "Timeline with timestamps",
+    "Attack the largest gaps",
+    "Automate or pre-provision",
+    "Re-drill",
+    "Report the real RTO"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Tell people to type faster and follow the runbook closely.",
+     "why": "Structural delays (promotion time, TTL) will not disappear with speed."
+    }
+   ],
+   "followups": []
+  },
+  {
+   "id": "i6",
+   "level": 1,
+   "type": "conceptual",
+   "question": "Why is high availability not a substitute for disaster recovery?",
+   "hint": "What kinds of failure does HA cover?",
+   "answer": "HA covers component or AZ failure inside a region, automatically. It does not cover region loss, data corruption (which is replicated), human error or an attack. DR adds a plan for those, usually with copies in another region or account and tested procedures.",
+   "keyPoints": [
+    "Different scopes",
+    "Replication copies bad data",
+    "DR needs separate copies and a plan"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Multi-AZ means we do not need backups.",
+     "why": "Multi-AZ replicates deletes and corruption; it does not protect against them."
+    }
+   ],
+   "followups": [
+    {
+     "q": "Give an example of each.",
+     "a": "HA: Multi-AZ database failover. DR: restore or fail over to another region."
+    }
+   ]
+  }
+ ],
+ "flashcards": [
+  {
+   "id": "f1",
+   "kind": "definition",
+   "front": "RPO",
+   "back": "Recovery Point Objective: the maximum acceptable data loss, expressed as time."
+  },
+  {
+   "id": "f2",
+   "kind": "definition",
+   "front": "RTO",
+   "back": "Recovery Time Objective: the maximum acceptable time to restore service after a failure."
+  },
+  {
+   "id": "f3",
+   "kind": "concept",
+   "front": "HA versus DR",
+   "back": "HA prevents downtime from component failure automatically. DR recovers from region or site loss with a planned procedure."
+  },
+  {
+   "id": "f4",
+   "kind": "concept",
+   "front": "The 3-2-1 rule",
+   "back": "3 copies of data, on 2 media types, with 1 copy off-site (cloud: production, replica, cross-region or cross-account backup)."
+  },
+  {
+   "id": "f5",
+   "kind": "concept",
+   "front": "Four DR strategies by cost, cheapest first",
+   "back": "Backup and restore, pilot light, warm standby, active-active."
+  },
+  {
+   "id": "f6",
+   "kind": "concept",
+   "front": "Why is replication not a backup?",
+   "back": "It replicates deletes and corruption immediately; you need point-in-time or versioned copies."
+  },
+  {
+   "id": "f7",
+   "kind": "concept",
+   "front": "How do you protect backups from ransomware?",
+   "back": "Store them in a separate account and make them immutable (vault lock or object lock)."
+  },
+  {
+   "id": "f8",
+   "kind": "concept",
+   "front": "Downtime per year at 99.9% and 99.99%",
+   "back": "About 8.77 hours and 52.6 minutes (365.25-day year)."
+  },
+  {
+   "id": "f9",
+   "kind": "concept",
+   "front": "How do you estimate real RTO from a runbook?",
+   "back": "Add the timed steps, include detection, decision and DNS caching; confirm with a timed drill."
+  },
+  {
+   "id": "f10",
+   "kind": "concept",
+   "front": "Why is failback tricky after promoting a replica?",
+   "back": "Promotion stops replication, so the databases diverge; re-sync before switching back."
+  }
+ ]
+}

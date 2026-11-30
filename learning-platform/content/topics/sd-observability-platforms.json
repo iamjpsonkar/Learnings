@@ -1,0 +1,1542 @@
+{
+  "id": "sd-observability-platforms",
+  "summary": "Design logging, metrics, tracing and alerting backends: durable ingest, cardinality and sampling control, immutable storage, honest query results and fenced alert state, with exact capacity math.",
+  "minutes": 55,
+  "tags": [
+    "system design",
+    "logging",
+    "metrics",
+    "tracing",
+    "alerting",
+    "sampling",
+    "cardinality",
+    "observability"
+  ],
+  "sources": [
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/54-log-aggregation-platform/README.md",
+      "note": "Scope, architecture sketch and key trade-off for logs"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/54-log-aggregation-platform/SOLUTION.md",
+      "note": "Capacity, envelope, agent spool, dedupe/ACK, index segments, query, retention, failures"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/55-metrics-platform/README.md",
+      "note": "Scope, architecture sketch and cardinality trade-off"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/55-metrics-platform/SOLUTION.md",
+      "note": "Series identity, WAL/quorum ingest, blocks, counter and histogram math, downsampling, rules"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/56-distributed-tracing-platform/README.md",
+      "note": "Scope and head versus tail sampling trade-off"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/56-distributed-tracing-platform/SOLUTION.md",
+      "note": "Context propagation, sampling, assembly, trace blocks, critical path, late spans"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/57-alerting-system/README.md",
+      "note": "Scope and sensitivity versus noise trade-off"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/57-alerting-system/SOLUTION.md",
+      "note": "Alert state machine, fencing, grouping, inhibition, routing, notification retry"
+    }
+  ],
+  "recap": {
+    "summary": "Logs, metrics, traces and alerts are four pipelines with one skeleton: authenticate and limit at the edge, acknowledge only after a durable buffer or WAL write, process into immutable blocks published atomically, and make queries declare their completeness. They differ in their unit of cost: bytes for logs, series for metrics, sampled traces for tracing, and transitions for alerts.",
+    "keyPoints": [
+      "Acknowledge only after a durable write (regional buffer for logs, quorum WAL for metrics, durable buffer for spans) and delete agent spool only after that ACK.",
+      "Delivery is at-least-once; stable identities (stream+sequence, series+timestamp, tenant+trace+span, rule+labels) make retries idempotent.",
+      "The repo's log estimate: 5 PB/day is about 57.87 GB/s; at 500-byte records that is 10 trillion records/day (about 115.7 million/s), not ten billion.",
+      "Metrics: 10M active series at 15 s is 666,667 samples/s (2M/s at 3x peak); cardinality, not volume, is the primary limit.",
+      "Counter increase must handle resets; fleet percentiles come from summed histogram buckets, never averaged p95s.",
+      "Tracing: deterministic head sampling is cheap, tail sampling keeps errors and slow traces but must buffer whole traces partitioned by trace ID.",
+      "An alert whose data source fails keeps its state; source failure is evaluation health, not a false condition.",
+      "Immutable blocks, atomic manifests, quotas and explicit completeness labels recur in all four designs."
+    ],
+    "definitions": [
+      {
+        "term": "Cardinality",
+        "meaning": "The number of distinct label-value combinations (series) a metric produces; every new combination is a new time series with its own cost."
+      },
+      {
+        "term": "Head sampling",
+        "meaning": "Deciding at request start, usually from a hash of the trace ID, whether to record a trace; cheap but blind to the outcome."
+      },
+      {
+        "term": "Tail sampling",
+        "meaning": "Deciding after the whole trace is assembled, so errors and slow traces can be kept; needs buffering and trace-ID partitioning."
+      },
+      {
+        "term": "Watermark",
+        "meaning": "A statement of how far ingestion or indexing has progressed, attached to results so readers know what data they cover."
+      },
+      {
+        "term": "Outbox",
+        "meaning": "A table or log written in the same transaction as a state change so notifications are replayable consequences of durable state."
+      },
+      {
+        "term": "Fencing epoch",
+        "meaning": "A monotonically increasing number attached to a lease so a stale evaluator's writes are rejected."
+      }
+    ]
+  },
+  "sections": [
+    {
+      "id": "intro",
+      "kind": "intro",
+      "title": "Four platforms, one skeleton",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "This lesson covers how to **build** the systems that other lessons assume you can *use*. The repository documents four designs under `SYSTEM_DESIGN/system-design-examples/`: `54-log-aggregation-platform`, `55-metrics-platform`, `56-distributed-tracing-platform` and `57-alerting-system`. Each has a short README with scope and one key trade-off, and a long `SOLUTION.md`.\n\nInstead of summarising four documents in turn, we teach the **shared skeleton** first (durable acknowledgment, idempotent retries, immutable blocks, budgets, honest completeness), then the part that makes each platform different: what its unit of cost is and what must never happen."
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "title": "Where this fits",
+          "text": "The existing lesson *Observability and SRE* teaches what to measure (RED, USE, SLOs, burn rates) and how to instrument. This lesson starts where that one stops: how you would design the backend that ingests, stores, queries and alerts on that data at scale. Sections marked *repo* come from the eight files listed in sources; Python snippets are supplement code I wrote and ran."
+        }
+      ]
+    },
+    {
+      "id": "why",
+      "kind": "why",
+      "title": "Why interviewers ask for these designs",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Observability backends are a favourite because they are **write-heavy, bursty and self-referential**: the system you design must keep working during the outage it exists to report. They also expose classic distributed-systems topics in a small space: durable buffering, at-least-once delivery, immutable storage, multi-tenancy, cost control and approximate answers.\n\nA strong answer picks the **cost driver first**. Logs cost bytes, metrics cost distinct series, traces cost whole assembled traces, and alerts cost state transitions and notifications. Everything else follows from controlling that driver."
+        },
+        {
+          "t": "reveal",
+          "prompt": "Before reading on: you can only put one limit on each platform to protect it from a runaway tenant. What would you limit for logs, metrics, traces and alerts?",
+          "hint": "Think about what grows without bound in each.",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "- **Logs:** bytes per second per tenant, plus the number of indexed fields and unique values.\n- **Metrics:** active series and new series per minute (cardinality), not just samples per second.\n- **Traces:** bytes retained per tenant after sampling, with per-trace span and byte caps.\n- **Alerts:** rules and evaluation cost, and notification volume with capacity reserved for critical severity.\n\nThe repo's four solutions all express exactly this kind of per-tenant budget."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "skeleton",
+      "kind": "concepts",
+      "title": "The shared skeleton",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Across the four solutions the same ideas recur. The log solution states them most explicitly: a **durable partitioned buffer** sits between ingest and everything else, and archive and index consumers **checkpoint independently**, so search lag does not block durable ingest. The metrics solution acknowledges after a **write quorum's WAL**. The tracing solution acknowledges spans into a **durable span log**. The alerting solution persists state and an **outbox** in one transaction.\n\nThe diagram is a synthesis of those architectures (not a single figure from the repo). Click a node for its role."
+        },
+        {
+          "t": "diagram",
+          "title": "Synthesised skeleton shared by the four platforms",
+          "direction": "LR",
+          "nodes": [
+            {
+              "id": "src",
+              "label": "Agents, SDKs, scrapers",
+              "detail": "Run next to the workload, batch and compress, attach identity and sequence, and spool locally when the backend is unreachable.",
+              "group": "edge"
+            },
+            {
+              "id": "gw",
+              "label": "Ingest gateway",
+              "detail": "Authenticates, binds the tenant from the credential (never from the payload), validates, charges quotas and appends to the durable buffer before acknowledging.",
+              "group": "edge"
+            },
+            {
+              "id": "buf",
+              "label": "Durable partitioned buffer",
+              "detail": "A replicated log or WAL. Partition keys differ: tenant plus stream for logs, series hash for metrics, trace ID for spans.",
+              "group": "core"
+            },
+            {
+              "id": "proc",
+              "label": "Validate, redact, process",
+              "detail": "Parse, redact secrets, enforce cardinality and size limits, decide sampling. Bad input is quarantined, not allowed to crash the partition.",
+              "group": "core"
+            },
+            {
+              "id": "hot",
+              "label": "Hot index or head",
+              "detail": "Recent data that must be queryable within seconds: index segments, head chunks, live trace cache or current alert state.",
+              "group": "store"
+            },
+            {
+              "id": "obj",
+              "label": "Immutable blocks in object storage",
+              "detail": "Compressed, checksummed, written fully and then published atomically through a manifest or locator so readers never see half a block.",
+              "group": "store"
+            },
+            {
+              "id": "qry",
+              "label": "Query planner",
+              "detail": "Enforces tenant, time range and cost budgets, prunes before scanning, merges partial results and labels completeness.",
+              "group": "read"
+            },
+            {
+              "id": "ctl",
+              "label": "Control plane",
+              "detail": "Tenants, schemas, quotas, retention, sampling and rule policies. Data planes cache versioned policy so a control-plane outage does not stop ingestion.",
+              "group": "control"
+            }
+          ],
+          "edges": [
+            [
+              "src",
+              "gw",
+              "batches"
+            ],
+            [
+              "gw",
+              "buf",
+              "ACK after durable append"
+            ],
+            [
+              "buf",
+              "proc"
+            ],
+            [
+              "proc",
+              "hot"
+            ],
+            [
+              "proc",
+              "obj"
+            ],
+            [
+              "hot",
+              "qry"
+            ],
+            [
+              "obj",
+              "qry"
+            ],
+            [
+              "ctl",
+              "gw",
+              "limits"
+            ],
+            [
+              "ctl",
+              "qry",
+              "policy"
+            ]
+          ],
+          "caption": "Control plane and data plane are separate in every solution; only the partition key and the hot store change."
+        },
+        {
+          "t": "compare",
+          "title": "What changes per platform (repo solutions)",
+          "columns": [
+            "Logs",
+            "Metrics",
+            "Traces",
+            "Alerts"
+          ],
+          "rows": [
+            {
+              "label": "Unit of data",
+              "cells": [
+                "Log envelope (tenant, source, time, body)",
+                "Sample on a labeled series",
+                "Span in a trace",
+                "Alert instance per rule and label set"
+              ]
+            },
+            {
+              "label": "Durable ACK means",
+              "cells": [
+                "Batch appended to regional buffer",
+                "Sample in quorum WAL (2 of 3 replicas)",
+                "Span in durable span log",
+                "State plus outbox event committed"
+              ]
+            },
+            {
+              "label": "Identity for dedupe",
+              "cells": [
+                "stream generation plus sequence; ingest_id",
+                "full series key plus timestamp",
+                "tenant, trace_id, span_id",
+                "hash of tenant, rule ID, canonical labels"
+              ]
+            },
+            {
+              "label": "Cost driver",
+              "cells": [
+                "Bytes and indexed fields",
+                "Active series (cardinality)",
+                "Retained trace bytes",
+                "Evaluations and notifications"
+              ]
+            },
+            {
+              "label": "Key trade-off (README)",
+              "cells": [
+                "Index every field vs selective schema plus raw archive",
+                "Rich labels vs unbounded series cost",
+                "Head sampling vs tail sampling",
+                "Fast sensitive rules vs noise"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "estimation",
+      "kind": "concepts",
+      "title": "Estimation with exact arithmetic",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Each solution starts from numbers. The code below recomputes them from the repo's stated assumptions: logs 5 PB/day raw input, 5:1 compression, 500-byte records; metrics 10 million active series, 15 s interval, 3x peak, 300 GB/day effective storage, 30 raw days; traces 10 million spans/s at 500 compressed bytes per span; alerting one million evaluations per minute."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "# Capacity arithmetic for the four observability platforms (repo assumptions).\nDAY = 86_400\n\n# Logs: 5 PB/day raw, 500-byte records, 5:1 compression\nraw = 5 * 10**15\nprint(\"logs GB/s average      :\", round(raw / DAY / 1e9, 2))\nrecords_per_day = raw // 500\nprint(\"logs records/day       :\", f\"{records_per_day:,}\")\nprint(\"logs records/s         :\", f\"{records_per_day // DAY:,}\")\nprint(\"logs archive PB/day    :\", raw / 5 / 10**15)\nprint(\"logs 15-min spool GB   :\", 1 * 15 * 60, \"(at 1 GB/s)\")\n\n# Metrics: 10M active series, 15 s interval, 3x peak, 300 GB/day, 30 days raw\nseries, interval = 10_000_000, 15\navg = series / interval\nprint(\"metrics samples/s avg  :\", round(avg))\nprint(\"metrics samples/s peak :\", round(3 * avg))\nprint(\"metrics raw TB (30 d)  :\", 300 * 30 / 1000)\nprint(\"metrics bytes/sample   :\", round(300e9 / (avg * DAY), 2))\n\n# Traces: 10M spans/s, 500 B/span\ningress = 10_000_000 * 500\nprint(\"traces GB/s            :\", ingress / 1e9)\nprint(\"traces TB/day          :\", ingress * DAY / 1e12)\nfor pct in (0.01, 0.03):\n    print(f\"traces kept {pct:.0%} TB/day :\", round(ingress * DAY * pct / 1e12, 2))\n\n# Alerting: 1M evaluations/minute\nprint(\"alert evals/s avg      :\", round(1_000_000 / 60))\nprint(\"alert evals/s 3x peak  :\", round(3 * 1_000_000 / 60))",
+          "caption": "Recomputes the repo's capacity figures. The bytes/sample line is derived by me from the repo's 300 GB/day; the repo does not state it."
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "title": "Verified error in the log note (54-log-aggregation-platform/SOLUTION.md)",
+          "text": "The note says that at a 500-byte average record, ingest *exceeds ten billion records/day (~116,000/s)*. The arithmetic gives 5 x 10^15 bytes / 500 = 10^13 = **10 trillion** records/day, which is about **115.7 million records/s**. The repo's own figures (10 billion/day is about 115,741/s) would correspond to only 5 TB/day. The following claim in the note, that small logs can reach millions/s, is consistent with the corrected number. The other quoted figures (57.87 GB/s, 1 PB/day archive, 900 GB spool, 9 TB, 5 GB/s, 432 TB/day, 4.3 to 13 TB/day, 16,700/s, 50,000/s) check out."
+        },
+        {
+          "t": "reveal",
+          "prompt": "A regional outage lasts 15 minutes while agents keep producing 1 GB/s (the repo's example). How much aggregate spool is needed, and what should an agent do when its disk quota is exhausted?",
+          "hint": "15 minutes is 900 seconds.",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "**900 GB** aggregate (1 GB/s x 900 s). The repo says the spool uses a quota and reserved disk with priorities; on unavoidable overflow it **drops by explicit policy and emits durable gap counters**, never pretending success."
+            }
+          ]
+        },
+        {
+          "t": "reveal",
+          "prompt": "The traces note keeps about 1 to 3 percent after sampling. Why is the durable bus sized for the *pre-decision* volume rather than the 4.3 to 13 TB/day that is stored?",
+          "hint": "When is the keep/drop decision made?",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "Tail sampling decides only after a trace is assembled, so every span must sit in the durable log (and assembler memory) until the root-end grace period or hard timeout. The repo says the bus must cover peak input during the tail-sampling decision window. Stored volume is what survives the decision, not what had to be buffered."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "logs",
+      "kind": "how",
+      "title": "Logs: never lose an acknowledged byte",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The log design promises: five PB/day raw input, seconds from source to search, p99 ingest ACK below 500 ms, p99 ordinary query below two seconds and **no silent loss after durable ACK**. Delivery is *at least once*, with source and batch identity used to dedupe where affordable. Walk through the life of one batch."
+        },
+        {
+          "t": "stepper",
+          "title": "Life of a log batch",
+          "steps": [
+            {
+              "title": "Agent frames and spools",
+              "text": "The agent reads from its checkpoint offset, frames multiline records, applies mandatory edge redaction, assigns sequence numbers and appends to the spool. It advances its read offset only after the spool write is durable.",
+              "highlight": [
+                "agent",
+                "spool"
+              ]
+            },
+            {
+              "title": "Batch is sent",
+              "text": "Contiguous spool records are compressed and checksummed and sent to the regional gateway over mTLS.",
+              "highlight": [
+                "spool",
+                "gw"
+              ]
+            },
+            {
+              "title": "Gateway dedupes and appends",
+              "text": "The gateway checks certificate binding, size, rate and checksum. If it has seen this stream and first sequence, it must match the stored hash and returns the prior ACK. Otherwise it appends to the buffer by quorum.",
+              "highlight": [
+                "gw",
+                "buf"
+              ]
+            },
+            {
+              "title": "ACK and spool trim",
+              "text": "Only after the buffer's high watermark does the gateway return the highest durable sequence; the agent then deletes spool through that sequence. A lost ACK simply causes a replay of the same batch.",
+              "highlight": [
+                "gw",
+                "spool"
+              ]
+            },
+            {
+              "title": "Pipeline processes",
+              "text": "Records are normalized, parsed with an immutable parser version and redacted centrally. Failures are quarantined, not fatal for the partition.",
+              "highlight": [
+                "buf",
+                "pipe"
+              ]
+            },
+            {
+              "title": "Archive and index diverge",
+              "text": "The archive writer and the index builder consume the same buffer with independent checkpoints. Index lag does not block durable ingest unless a contractual backlog limit is hit.",
+              "highlight": [
+                "pipe",
+                "arch",
+                "idx"
+              ]
+            },
+            {
+              "title": "Query",
+              "text": "The broker enforces tenant and time bounds, prunes segments by min/max, Bloom filters and dictionaries, and reports watermark and partial status.",
+              "highlight": [
+                "idx",
+                "arch",
+                "qb"
+              ]
+            }
+          ],
+          "diagram": {
+            "direction": "LR",
+            "nodes": [
+              {
+                "id": "agent",
+                "label": "Agent",
+                "detail": "Tails files with a stable file identity and byte offset, frames multiline records, redacts mandatory secrets, then appends to a local spool.",
+                "group": "edge"
+              },
+              {
+                "id": "spool",
+                "label": "Local encrypted spool",
+                "detail": "Durable on the host; deleted only after the gateway ACKs the highest durable sequence.",
+                "group": "edge"
+              },
+              {
+                "id": "gw",
+                "label": "Regional gateway",
+                "detail": "Verifies certificate-to-tenant binding, checksum and quota, dedupes by stream and first sequence, appends to the buffer, then ACKs.",
+                "group": "core"
+              },
+              {
+                "id": "buf",
+                "label": "Durable buffer",
+                "detail": "Partitioned by tenant plus stream or source hash; archive and index consumers checkpoint independently.",
+                "group": "core"
+              },
+              {
+                "id": "pipe",
+                "label": "Parse and redact",
+                "detail": "Versioned parsers and redaction rules; bad records go to bounded quarantine with a sanitized body.",
+                "group": "core"
+              },
+              {
+                "id": "arch",
+                "label": "Archive writer",
+                "detail": "Immutable compressed columnar objects with a catalog entry and checksum.",
+                "group": "store"
+              },
+              {
+                "id": "idx",
+                "label": "Index builder",
+                "detail": "Indexes allowlisted fields into immutable segments and atomically publishes a manifest with a watermark.",
+                "group": "store"
+              },
+              {
+                "id": "qb",
+                "label": "Query broker",
+                "detail": "Requires tenant and time range, prunes segments, fans out to shard workers, stable-merges and marks partial or truncated results.",
+                "group": "read"
+              }
+            ],
+            "edges": [
+              [
+                "agent",
+                "spool"
+              ],
+              [
+                "spool",
+                "gw",
+                "batch"
+              ],
+              [
+                "gw",
+                "buf",
+                "append"
+              ],
+              [
+                "buf",
+                "pipe"
+              ],
+              [
+                "pipe",
+                "arch"
+              ],
+              [
+                "pipe",
+                "idx"
+              ],
+              [
+                "idx",
+                "qb"
+              ],
+              [
+                "arch",
+                "qb"
+              ]
+            ]
+          }
+        },
+        {
+          "t": "md",
+          "text": "The idempotent-ACK rule in the repo's pseudocode is small enough to run. This is my simplified model, not repo code: a replayed batch returns the same ACK without a second append, and the same key with different bytes is rejected."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import hashlib\n\nclass Gateway:\n    \"\"\"At-least-once ingest: a replayed batch gets the same ACK, a conflicting one is rejected.\"\"\"\n    def __init__(self):\n        self.seen = {}      # (stream, first_seq) -> (payload_hash, last_seq)\n        self.buffer = []    # stands in for the durable partitioned log\n\n    def ingest(self, stream, first_seq, records):\n        h = hashlib.sha256(\"\\n\".join(records).encode()).hexdigest()\n        key = (stream, first_seq)\n        if key in self.seen:\n            prior_hash, last = self.seen[key]\n            if prior_hash != h:\n                raise ValueError(\"same stream/sequence with different bytes\")\n            return last                      # replay after a lost ACK: no second append\n        self.buffer.extend(records)          # durable append happens before the ACK\n        last = first_seq + len(records) - 1\n        self.seen[key] = (h, last)\n        return last\n\ng = Gateway()\nprint(g.ingest(\"host1:app\", 1, [\"a\", \"b\", \"c\"]))   # ACK 3\nprint(g.ingest(\"host1:app\", 1, [\"a\", \"b\", \"c\"]))   # lost ACK, agent replays: ACK 3 again\nprint(len(g.buffer), \"records in the buffer\")\ntry:\n    g.ingest(\"host1:app\", 1, [\"x\"])\nexcept ValueError as e:\n    print(\"rejected:\", e)",
+          "caption": "Supplement: idempotent batch ingest keyed by (stream, first sequence)."
+        },
+        {
+          "t": "callout",
+          "tone": "tip",
+          "title": "Cardinality applies to logs too",
+          "text": "Index only allowlisted typed fields. Unknown or dynamic keys stay in the archive. One random UUID field indexed as a term can explode the index, so request, session and user IDs are not indexed unless designed for it. This is the repo's key trade-off: indexing every field aids exploration but drives cost, whereas a selective schema plus raw archive keeps flexibility."
+        },
+        {
+          "t": "expand",
+          "title": "Segments, manifests and why queries pin a generation",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "The index builder writes all objects of a segment (columns, postings, dictionaries, min/max and Bloom or zone maps), verifies them, and only then adds the segment to a **manifest** atomically. Background compaction merges small segments and swaps the manifest. A query pins a generation, so a compaction mid-query cannot change its results; if a segment retires, a cursor reports data-gone instead of returning shifted pages. Late logs go to delta segments for their original event-time partition within an allowed horizon.\n\nIf a segment object is written but the manifest update fails, the object is an orphan that a sweeper removes or reuses (checksummed)."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "metrics",
+      "kind": "how",
+      "title": "Metrics: series, cardinality and honest math",
+      "level": "advanced",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "A metrics platform stores **time series**, each identified by a tenant, a metric name and a sorted set of label pairs. The repo uses a 128-bit hash of that key for fast lookup but says the hash is *not identity*: collisions compare the full canonical key. An exact retry of `(series, timestamp, value)` is idempotent; a different value at the same timestamp is a conflict.\n\nThe write path hashes each series to three zone-separated ingesters and **acknowledges after two durable WAL appends**. Before that, the distributor charges budgets: new series per minute, label count and length, samples per second. `request_id` and `user_id` as labels are rejected or removed at collection."
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "title": "Why cardinality, not volume, is the limit",
+          "text": "Ten million series at 15 s is 666,667 samples/s. A single label with a million distinct values multiplies series by a million for every metric that carries it, and every series needs head memory, an index entry and chunks. The README states the trade-off directly: high-cardinality labels aid diagnosis but create unbounded series cost; quotas and pre-aggregation intentionally limit flexibility."
+        },
+        {
+          "t": "md",
+          "text": "Correct query semantics are as important as storage. Counters reset when a process restarts, so the increase over a range adds the positive differences and, on a decrease, adds the new value (the counter started again at zero). Fleet percentiles must come from **summed cumulative histogram buckets**, then interpolation. The repo says never average per-instance p95 values."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "# Counter increase with resets, and why per-instance p95 values must not be averaged.\ndef counter_increase(samples):\n    total = 0\n    for prev, cur in zip(samples, samples[1:]):\n        total += cur - prev if cur >= prev else cur  # reset: a new counter started at 0\n    return total\n\nsamples = [100, 150, 200, 30, 80]          # the process restarted between 200 and 30\nprint(\"naive last-first :\", samples[-1] - samples[0])\nprint(\"with resets      :\", counter_increase(samples))\nprint(\"rate over 240 s  :\", counter_increase(samples) / 240, \"per second\")\n\nBOUNDS = [10, 50, 100, 500, 1000]           # upper bounds in ms (cumulative histogram)\n\ndef quantile(q, cum):\n    \"\"\"cum[i] = observations <= BOUNDS[i]; linear interpolation inside the bucket.\"\"\"\n    total = cum[-1]\n    rank = q * total\n    prev_cum, lower = 0, 0\n    for upper, c in zip(BOUNDS, cum):\n        if c >= rank:\n            return lower + (upper - lower) * (rank - prev_cum) / (c - prev_cum)\n        prev_cum, lower = c, upper\n\na = [990, 990, 990, 990, 990]               # 990 fast requests (<= 10 ms)\nb = [0, 0, 0, 0, 10]                        # 10 slow requests (500-1000 ms)\npa, pb = quantile(0.95, a), quantile(0.95, b)\nmerged = [x + y for x, y in zip(a, b)]      # sum bucket by bucket across instances\nprint(\"p95 A\", round(pa, 2), \"p95 B\", round(pb, 2))\nprint(\"average of p95s  :\", round((pa + pb) / 2, 2), \"ms  (wrong)\")\nprint(\"merged-bucket p95:\", round(quantile(0.95, merged), 2), \"ms (right)\")",
+          "caption": "Supplement: reset-aware counter increase and merged-bucket quantile. Boundary extrapolation that the repo mentions is deliberately omitted."
+        },
+        {
+          "t": "reveal",
+          "prompt": "Instance A served 990 fast requests (10 ms or less); instance B served 10 slow ones (500 to 1000 ms). Why does averaging their p95 values mislead, and what does the merged histogram say?",
+          "hint": "Think about how many requests each instance represents.",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "A's p95 is 9.5 ms and B's is 975 ms, so the average is **492.25 ms**, which describes no real request. Adding buckets gives 1,000 requests of which 990 are fast, so the fleet p95 is **9.6 ms** (the slow tail is only 1%). Percentiles are not additive; bucket counts are."
+            }
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "Downsampling keeps what an average destroys",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "The repo's gauge rollups keep `count, sum, min, max, first, last`; counter rollups keep first, last, reset-adjusted increase and reset count; histogram rollups keep mergeable buckets, sum and count. An average alone cannot reconstruct min/max or a counter rate. Its example retention is raw for 30 days, five-minute rollups for 180 days and one-hour rollups for two years. The planner uses a coarser resolution only when the needed semantics can be reconstructed, and lifecycle deletion starts only after rollup verification."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "traces",
+      "kind": "how",
+      "title": "Traces: sampling is the whole design",
+      "level": "advanced",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "At 10 million spans/s and 500 bytes per span, raw ingress is 5 GB/s or 432 TB/day, so **keeping everything is impractical**. The repo combines two stages: deterministic *head* sampling at the first trusted edge (a hash of the trace ID compared with a threshold, so every service reaches the same decision) and budgeted *tail* sampling after assembly, which keeps errors, slow traces and a deterministic share of the rest. Its estimate is roughly 1 to 3 percent retained long term."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import hashlib\nimport random\n\ndef unit_hash(*parts):\n    \"\"\"Deterministic value in [0, 1) from the given parts.\"\"\"\n    digest = hashlib.sha256(\"|\".join(map(str, parts)).encode()).digest()\n    return int.from_bytes(digest[:8], \"big\") / 2**64\n\ndef head_keep(trace_id, rate):\n    return unit_hash(trace_id) < rate\n\ndef tail_decision(trace, policy):\n    \"\"\"Decide once the trace is assembled; errors and slow traces are always candidates.\"\"\"\n    if trace[\"error\"]:\n        return \"KEEP\"\n    if trace[\"duration_ms\"] > policy[\"slow_ms\"]:\n        return \"KEEP\"\n    return \"KEEP\" if unit_hash(trace[\"id\"], policy[\"version\"]) < policy[\"rate\"] else \"DROP\"\n\nrng = random.Random(7)\nids = [f\"{rng.getrandbits(128):032x}\" for _ in range(100_000)]\n\n# Every service computes the same answer for the same trace id, with no coordination.\nsvc_a = [head_keep(t, 0.10) for t in ids]\nsvc_b = [head_keep(t, 0.10) for t in ids]\nassert svc_a == svc_b\nshare = sum(svc_a) / len(ids)\nassert abs(share - 0.10) < 0.01\nprint(\"head-kept share ~10%:\", round(share, 3))\n\npolicy = {\"version\": 3, \"rate\": 0.10, \"slow_ms\": 2000}\nprint(tail_decision({\"id\": ids[0], \"error\": True, \"duration_ms\": 40}, policy))\nprint(tail_decision({\"id\": ids[1], \"error\": False, \"duration_ms\": 5000}, policy))\nrest = [tail_decision({\"id\": t, \"error\": False, \"duration_ms\": 50}, policy) for t in ids[:20000]]\nprint(\"healthy fast traces kept:\", round(rest.count(\"KEEP\") / len(rest), 2))",
+          "caption": "Supplement: deterministic head sampling and a tail decision. The repo's tail logic also persists each decision and applies per-rule rate budgets, which this sketch omits."
+        },
+        {
+          "t": "compare",
+          "title": "Head versus tail sampling",
+          "columns": [
+            "Head",
+            "Tail"
+          ],
+          "rows": [
+            {
+              "label": "Decision point",
+              "cells": [
+                "Request start, from the trace ID hash",
+                "After the trace is assembled (root end plus grace, or hard timeout)"
+              ]
+            },
+            {
+              "label": "Can keep all errors?",
+              "cells": [
+                "No, the outcome is unknown yet",
+                "Yes, within a per-tenant budget"
+              ]
+            },
+            {
+              "label": "Infrastructure",
+              "cells": [
+                "Almost none; deterministic and stateless",
+                "Durable log partitioned by trace ID, assemblers with bounded memory"
+              ]
+            },
+            {
+              "label": "Main risk",
+              "cells": [
+                "Misses rare failures",
+                "Buffer cost; an error storm must degrade to a reservoir, not exhaust storage"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "reveal",
+          "prompt": "Suppose head sampling keeps 10% of 5 GB/s and the tail decision window is 30 seconds (my assumption, the repo gives no window). How much trace data must the assemblers and log hold at minimum?",
+          "hint": "Multiply the post-head rate by the window.",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "0.5 GB/s x 30 s = **15 GB** of span data minimum, in addition to headroom for the hard timeout, hot traces and replication. A longer grace period scales the buffer linearly, which is the cost of tail sampling."
+            }
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "Critical path, late spans and completeness",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "**Critical path** is not the sum of all spans. For each span, merge overlapping child intervals, find the child chain that determines the parent's latest completion, and add uncovered self time. Async linked work is shown separately unless it blocks an explicit join.\n\n**Late spans:** the assembler accepts them within a bounded reopen window. For a kept trace it writes a patch object and advances the locator generation; for a dropped trace the persisted decision stops a late span from resurrecting it. Completeness is one of `ASSEMBLING`, `COMPLETE_ROOT_OBSERVED`, `TIMED_OUT_PARTIAL` or `TRUNCATED`, and root-observed is evidence, not proof that every span arrived."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "alerting",
+      "kind": "how",
+      "title": "Alerting: durable state, replayable notifications",
+      "level": "advanced",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Alerting evaluates rules and turns **state transitions** into notifications. The repo's central principles: durable, *fenced* state is the source of truth; notifications are replayable consequences carried by an outbox; and **a failed data source is not a false condition**, so an alert never resolves just because its query errored."
+        },
+        {
+          "t": "diagram",
+          "title": "Alert path (from the repo's architecture)",
+          "direction": "LR",
+          "nodes": [
+            {
+              "id": "cfg",
+              "label": "Versioned rules",
+              "detail": "Rules are validated, dry-run compiled, versioned and atomically activated.",
+              "group": "control"
+            },
+            {
+              "id": "sch",
+              "label": "Sharded scheduler",
+              "detail": "Assigns rule groups under leases with increasing epochs and jittered slots.",
+              "group": "core"
+            },
+            {
+              "id": "ev",
+              "label": "Evaluators",
+              "detail": "Query the data source at stable timestamps and classify the outcome as success, no-data or error.",
+              "group": "core"
+            },
+            {
+              "id": "st",
+              "label": "Alert state plus outbox",
+              "detail": "Compare-and-swap state and an outbox event are written in one transaction.",
+              "group": "store"
+            },
+            {
+              "id": "grp",
+              "label": "Grouping, silence, inhibition",
+              "detail": "Maps firing instances to stable incidents and applies silences and inhibition rules, recording the policy version.",
+              "group": "core"
+            },
+            {
+              "id": "rt",
+              "label": "Routing and escalation",
+              "detail": "A routing tree chooses receivers and escalation steps.",
+              "group": "core"
+            },
+            {
+              "id": "wk",
+              "label": "Channel workers",
+              "detail": "Separate workers per channel with reserved capacity for critical severity; idempotent jobs with retries.",
+              "group": "edge"
+            }
+          ],
+          "edges": [
+            [
+              "cfg",
+              "sch"
+            ],
+            [
+              "sch",
+              "ev",
+              "lease+epoch"
+            ],
+            [
+              "ev",
+              "st",
+              "transition"
+            ],
+            [
+              "st",
+              "grp",
+              "outbox"
+            ],
+            [
+              "grp",
+              "rt"
+            ],
+            [
+              "rt",
+              "wk"
+            ]
+          ],
+          "caption": "The repo's sketch: scheduler, evaluators, alert state, grouping and dedupe, routing, notification providers."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "INACTIVE, PENDING, FIRING = \"INACTIVE\", \"PENDING\", \"FIRING\"\n\nclass Alert:\n    def __init__(self, for_s, keep_firing_for_s):\n        self.for_s, self.keep_s = for_s, keep_firing_for_s\n        self.state, self.condition_since, self.last_true = INACTIVE, None, None\n        self.transitions = []\n\n    def evaluate(self, t, outcome):\n        \"\"\"outcome: True, False, or None when the data source failed (health, not truth).\"\"\"\n        if outcome is None:\n            return self.state                  # never false-resolve on a source error\n        old = self.state\n        if outcome:\n            if self.state == INACTIVE:\n                self.state, self.condition_since = PENDING, t\n            elif self.state == PENDING and t - self.condition_since >= self.for_s:\n                self.state = FIRING\n            self.last_true = t\n        else:\n            if self.state == FIRING and t - self.last_true < self.keep_s:\n                pass                           # keep_firing_for damps flapping\n            else:\n                self.state, self.condition_since = INACTIVE, None\n        if self.state != old:\n            self.transitions.append((t, old, self.state))\n        return self.state\n\na = Alert(for_s=180, keep_firing_for_s=150)\ntimeline = [(0, True), (60, True), (120, True), (180, True),\n            (240, None), (300, False), (360, False)]\nfor t, outcome in timeline:\n    print(t, outcome, \"->\", a.evaluate(t, outcome))\nprint(a.transitions)",
+          "caption": "Supplement: INACTIVE, PENDING, FIRING with for-duration, keep_firing_for and a source error. Fencing, CAS and the outbox are omitted."
+        },
+        {
+          "t": "reveal",
+          "prompt": "In the run above, the evaluation at t=240 failed to query its source and at t=300 the condition was false. Why is the alert still FIRING at 300, and when does it resolve?",
+          "hint": "Two different mechanisms are involved.",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "At 240 the outcome is *unknown*, so the state is left alone (never a false-resolve). At 300 the condition is false, but `keep_firing_for` is 150 s and the last true evaluation was at 180, so 120 s have passed and the alert holds. At 360, 180 s have passed and it resolves. A real system would also raise a separate data-source alert for the failed evaluation."
+            }
+          ]
+        },
+        {
+          "t": "md",
+          "text": "Noise control is layered. A new group waits `group_wait` so related symptoms arrive together, later changes wait `group_interval`, unchanged groups repeat after `repeat_interval`. **Silences** match full canonical labels in a time window. **Inhibition** suppresses a target only while a matching source alert is firing and equality labels match. Suppression stops notifications but not state persistence. The notification key `(receiver, incident fingerprint, transition, escalation step, policy version)` is inserted uniquely before sending, because provider timeouts are ambiguous and delivery is at least once."
+        }
+      ]
+    },
+    {
+      "id": "overload",
+      "kind": "advanced",
+      "title": "Overload, failure and trade-offs",
+      "level": "advanced",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The four designs spend more words on failure than on the happy path. The common pattern: **protect the writer, label the reader, never fake success.** Choose a tab to see how each platform sheds load."
+        },
+        {
+          "t": "tabs",
+          "tabs": [
+            {
+              "label": "Logs",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "Hierarchical per-tenant quotas at agents, gateways and buffer. Slow low-priority sources, raise batch size and compression, delay indexing, **preserve the archive**, and expose dropped, spooled and lag metrics. Reserve capacity for the platform's own logs to avoid recursive log storms. Sampling before archive saves cost but loses forensic detail; keep errors, security and audit logs, sample debug deterministically by trace or request ID."
+                }
+              ]
+            },
+            {
+              "label": "Metrics",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "Token budgets per tenant for active series, new series per minute and samples per second, per-tenant queues, shuffle sharding and query concurrency limits. If the object store is down, sealed local data is kept to a deadline and ingestion backpressures *before* disk is exhausted. Agents retry with jitter and a bounded disk queue."
+                }
+              ]
+            },
+            {
+              "label": "Traces",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "Bounded local queues protect applications: low-priority spans drop first and loss is counted. Per-trace span and byte limits truncate hot traces while retaining root, error and long spans. Policy-specific reservoirs stop 'keep all errors' from exhausting storage in an error storm. Backpressure goes to exporters, never request handlers."
+                }
+              ]
+            },
+            {
+              "label": "Alerts",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "Capacity is reserved by severity, because a regional outage can create hundreds of thousands of transitions. Tenant quotas, grouping, inhibition and a digest fallback protect critical pages. Critical jobs get reserved partitions and may fail over to a secondary provider."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "t": "compare",
+          "title": "Failure and the correct response",
+          "columns": [
+            "Situation",
+            "Correct behavior"
+          ],
+          "rows": [
+            {
+              "label": "Gateway dies after buffer append (logs)",
+              "cells": [
+                "Gateway died after durable append",
+                "Agent replays; batch dedupe means no loss and no double append"
+              ]
+            },
+            {
+              "label": "Ingester crash (metrics)",
+              "cells": [
+                "One of three replicas lost",
+                "Quorum writes continue; replacement replays its WAL"
+              ]
+            },
+            {
+              "label": "Assembler rebalance (traces)",
+              "cells": [
+                "Partition moves owner",
+                "Replay from committed offset; span upsert and persisted decisions make it safe"
+              ]
+            },
+            {
+              "label": "Evaluator crash (alerts)",
+              "cells": [
+                "Owner lost mid-evaluation",
+                "New owner takes a higher epoch; stale writes are fenced"
+              ]
+            },
+            {
+              "label": "Partial block or segment upload",
+              "cells": [
+                "Object exists, manifest not published",
+                "Invisible to readers; sweeper or retry republishes (all four designs)"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "HA scrape deduplication in the metrics design",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "HA agents attach a stable `cluster` label and a unique `replica` label. The distributor elects one replica per `(tenant, cluster)`, tracks a timestamp watermark and strips only `replica`. When the lease expires another replica wins, and overlap is deduplicated by timestamp; conflicting values are surfaced instead of silently picked."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "best-practices",
+      "kind": "best-practices",
+      "title": "Practices shared by all four designs",
+      "level": "advanced",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "**Best practices that appear in all four solutions:** tenant identity from authentication, never from payload; versioned policy that data planes cache; synthetic canaries that push known data through the whole path; and alerting on durability risk, freshness and error-budget burn rather than raw CPU. Every query response states its coverage (watermark, partial, sampling policy) so a degraded answer cannot pass as complete."
+        }
+      ]
+    },
+    {
+      "id": "mistakes",
+      "kind": "mistakes",
+      "title": "Common mistakes",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The interactive list below covers five traps: acknowledging too early, treating high-cardinality labels as free, averaging percentiles, treating a failing query as a healthy one, and sampling without recording how. All five show up as explicit rules in the repo's solutions."
+        }
+      ]
+    },
+    {
+      "id": "related",
+      "kind": "related",
+      "title": "Related lessons",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Revisit *Observability and SRE* for what to measure and how burn-rate alerts work, and *Services and Events* for delivery guarantees and outboxes. *Push, Email and Webhook Delivery* extends the notification-provider half of the alerting design."
+        }
+      ]
+    }
+  ],
+  "mistakes": [
+    {
+      "id": "m1",
+      "title": "Acknowledging before the write is durable",
+      "wrong": "The gateway or ingester replies OK once the data is in memory or has been queued locally.",
+      "why": "A crash after the ACK loses data the agent already deleted from its spool, which breaks the 'no silent loss after durable ACK' guarantee.",
+      "fix": "ACK only after a replicated buffer append (logs, spans) or a quorum WAL write (metrics); keep the agent spool until that ACK arrives."
+    },
+    {
+      "id": "m2",
+      "title": "Treating labels as free",
+      "wrong": "Add request_id, user_id or a UUID as a metric label or indexed log field so every request can be found.",
+      "why": "Each distinct value creates a new series or index term. Cost grows with the number of values, not with traffic, and can exhaust memory.",
+      "fix": "Keep such IDs in logs or traces, bound labels per series, and enforce new-series budgets at the distributor."
+    },
+    {
+      "id": "m3",
+      "title": "Averaging percentiles",
+      "wrong": "The fleet p95 is the mean of each instance's p95.",
+      "why": "Percentiles are not additive. Instances with 10 requests count as much as those with 990, and the result describes no real request.",
+      "fix": "Sum cumulative histogram buckets across instances, then interpolate the quantile."
+    },
+    {
+      "id": "m4",
+      "title": "Resolving an alert when the query fails",
+      "wrong": "If the evaluation returns an error or no data, treat the condition as false and resolve.",
+      "why": "The outage that broke the data source is exactly when the alert should keep firing. A false resolve hides the incident.",
+      "fix": "Record evaluation health separately, leave state unchanged on source errors, apply an explicit no-data policy and raise a meta-alert."
+    },
+    {
+      "id": "m5",
+      "title": "Sampling without recording the policy",
+      "wrong": "Report service graphs or error rates from sampled traces as if they were complete counts.",
+      "why": "Head sampling is uniform but tail sampling is biased towards errors and slow traces, so naive extrapolation overstates failures.",
+      "fix": "Store the sampling policy and version with each trace, weight counts by the known probability, and mark policy-biased samples."
+    }
+  ],
+  "quiz": [
+    {
+      "id": "q1",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "In the repo's log design, the gateway acknowledges a batch only after it has been parsed and indexed for search.",
+      "answer": false,
+      "explain": "The ACK follows the durable append to the regional buffer. Archive and index consumers checkpoint independently, so search lag does not block ingest.",
+      "hint": "Which step makes data safe against a gateway crash?"
+    },
+    {
+      "id": "q2",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "According to the repo's metrics design, what is the primary limit on the platform?",
+      "options": [
+        "Samples per second on the write path",
+        "Cardinality of label combinations",
+        "The number of dashboards",
+        "The length of the retention period"
+      ],
+      "answer": 1,
+      "explain": "The note says cardinality is the primary limit, so tenants get budgets for active series, new series per minute and label sizes.",
+      "wrong": {
+        "0": "Volume matters, but 10M series at 15 s (666,667/s) is manageable; unbounded series are not.",
+        "2": "Dashboards are readers; query budgets exist but are not the primary limit.",
+        "3": "Retention affects storage but is a policy knob, not the stated primary limit."
+      },
+      "hint": "Think about what grows when you add a label like user_id."
+    },
+    {
+      "id": "q3",
+      "type": "mcq",
+      "kind": "code",
+      "difficulty": 2,
+      "prompt": "What does a reset-aware counter increase return for these samples, assuming no extrapolation?",
+      "code": {
+        "lang": "python",
+        "code": "samples = [100, 150, 200, 30, 80]\ntotal = 0\nfor prev, cur in zip(samples, samples[1:]):\n    total += cur - prev if cur >= prev else cur"
+      },
+      "options": [
+        "-20",
+        "230",
+        "180",
+        "80"
+      ],
+      "answer": 2,
+      "explain": "50 + 50 + 30 (reset: the new value is added) + 50 = 180. Last minus first would give -20.",
+      "wrong": {
+        "0": "That is last minus first, which ignores the reset.",
+        "1": "230 does not match any sum of these differences.",
+        "3": "80 is just the final sample value."
+      },
+      "hint": "On a decrease, the counter restarted from zero."
+    },
+    {
+      "id": "q4",
+      "type": "multi",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "Which statements about head and tail sampling are true? Select all that apply.",
+      "options": [
+        "A hash of the trace ID against a threshold gives every service the same head decision without coordination.",
+        "Head sampling can guarantee that every error trace is kept.",
+        "Tail sampling needs all spans of a trace to reach one assembler, so spans are partitioned by trace ID.",
+        "Tail sampling removes the need to buffer spans."
+      ],
+      "answer": [
+        0,
+        2
+      ],
+      "explain": "Hash-based head sampling is deterministic across services. Tail sampling needs whole traces assembled in one place, which means buffering and trace-ID partitioning.",
+      "wrong": {
+        "1": "At request start the outcome is unknown, so head sampling cannot select errors.",
+        "3": "The opposite is true: tail sampling is the approach that must buffer."
+      },
+      "hint": "Ask what information exists at the moment of each decision."
+    },
+    {
+      "id": "q5",
+      "type": "mcq",
+      "kind": "debug",
+      "difficulty": 2,
+      "prompt": "This evaluator causes an incident to be hidden during a metrics outage. What is the bug?",
+      "code": {
+        "lang": "python",
+        "code": "def evaluate(alert, result):\n    if result.error:\n        alert.state = \"INACTIVE\"   # query failed\n        return\n    alert.state = \"FIRING\" if result.value > alert.threshold else \"INACTIVE\""
+      },
+      "options": [
+        "The threshold comparison should be >=",
+        "Alert state should be stored in memory",
+        "The state should be set to PENDING on errors",
+        "A source error is treated as a false condition and resolves the alert"
+      ],
+      "answer": 3,
+      "explain": "A failed query says nothing about the condition. The repo's rule is to record evaluation health, keep the old state and optionally fire a separate data-source alert.",
+      "wrong": {
+        "0": "The comparison operator is not the reason an outage hides a firing alert.",
+        "1": "The repo persists state durably; memory would be worse.",
+        "2": "PENDING would also change state without evidence; the right move is to leave it unchanged."
+      },
+      "hint": "What does an error tell you about the underlying condition?"
+    },
+    {
+      "id": "q6",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "In the metrics design, a retry of the same series, timestamp and identical value is idempotent, while a different value at the same timestamp is a conflict.",
+      "answer": true,
+      "explain": "The repo counts exact duplicates and rejects a different value for the same series and timestamp as a conflict.",
+      "hint": "Think about what makes a retry safe."
+    },
+    {
+      "id": "q7",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 3,
+      "prompt": "The metrics backend that your alert rules query is unavailable for 10 minutes while several alerts are FIRING. What should the evaluators do?",
+      "options": [
+        "Resolve them, since no data means the problem is gone",
+        "Keep their state, record evaluation errors and raise a separate data-source alert",
+        "Delete the alert instances and recreate them later",
+        "Switch all rules to PENDING"
+      ],
+      "answer": 1,
+      "explain": "Source failure is evaluation health, not a transition. Keeping state avoids false resolves and a meta-alert surfaces the blind spot.",
+      "wrong": {
+        "0": "This is exactly the false resolve the repo forbids.",
+        "2": "Deleting loses condition_since and history, and may re-notify later.",
+        "3": "Moving to PENDING changes state without evidence."
+      },
+      "hint": "Which is worse: a late resolve or a false one?"
+    },
+    {
+      "id": "q8",
+      "type": "short",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "Name one label that the metrics design rejects or removes at collection because every value would create a new series.",
+      "accept": [
+        "request_id",
+        "user_id",
+        "request id",
+        "user id",
+        "requestid",
+        "userid"
+      ],
+      "modelAnswer": "request_id (or user_id). IDs like these have unbounded distinct values, so they belong in logs or traces, not metric labels.",
+      "explain": "The repo names request_id and user_id as labels rejected or removed at collection.",
+      "hint": "Think of identifiers unique per request or person."
+    },
+    {
+      "id": "q9",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 3,
+      "prompt": "An error storm hits the trace platform and the policy 'keep every error trace' starts exhausting storage. What does the repo's design do?",
+      "options": [
+        "Turn off tail sampling until the storm ends",
+        "Increase the head sampling rate to catch more errors",
+        "Delete the oldest healthy traces to make room",
+        "Degrade to a deterministic reservoir under a per-rule and per-tenant byte budget"
+      ],
+      "answer": 3,
+      "explain": "Every rule has a rate budget, and 'keep all errors' degrades to deterministic reservoir sampling during a storm instead of exhausting storage.",
+      "wrong": {
+        "0": "Disabling tail sampling would lose the error preference entirely and increase buffering.",
+        "1": "More head sampling increases ingest, the opposite of protection.",
+        "2": "Retention and sampling are separate; the design bounds intake instead."
+      },
+      "hint": "The design wants a bounded, still deterministic answer."
+    },
+    {
+      "id": "q10",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 3,
+      "prompt": "A segment (or trace block) object is written to storage but the manifest or locator publish step fails. What happens in the repo's designs?",
+      "options": [
+        "Readers ignore it because it is unpublished; a sweeper removes or republishes the orphan",
+        "Readers see partial data with a warning",
+        "The write is retried forever by the query layer",
+        "The agent re-sends everything from its spool"
+      ],
+      "answer": 0,
+      "explain": "All the storage designs write and verify immutable objects first and publish atomically through a manifest or locator, so unpublished objects are invisible and later reconciled.",
+      "wrong": {
+        "1": "Atomic publish exists specifically to prevent partial visibility.",
+        "2": "Query layers do not retry writes; reconciliation is a background job.",
+        "3": "The agent's spool was already trimmed after the earlier ACK."
+      },
+      "hint": "What does atomic publish guarantee for readers?"
+    }
+  ],
+  "exercises": [
+    {
+      "id": "e1",
+      "title": "Size a metrics ingest path",
+      "difficulty": 1,
+      "kind": "concept",
+      "objective": "Turn series count and scrape interval into sample rates and daily volume.",
+      "concepts": [
+        "cardinality",
+        "capacity"
+      ],
+      "statement": "A tenant has 2,000,000 active series scraped every 10 seconds. Use the repo's 3x peak factor. Compute: (a) average samples/s, (b) peak samples/s, (c) samples per day, and (d) how many active series would produce the repo's 2,000,000 samples/s *average* at a 15 s interval.",
+      "hints": [
+        "samples/s = series / interval.",
+        "A day has 86,400 seconds.",
+        "For (d) rearrange: series = rate x interval."
+      ],
+      "expected": "(a) 200,000/s (b) 600,000/s (c) 17,280,000,000 (d) 30,000,000 series.",
+      "checklist": [
+        "I divided by the interval, not multiplied",
+        "I applied 3x only for the peak",
+        "I used 86,400 seconds per day",
+        "I rearranged the formula for (d)"
+      ],
+      "solution": [
+        {
+          "t": "md",
+          "text": "(a) 2,000,000 / 10 = **200,000** samples/s.\n(b) 3 x 200,000 = **600,000** samples/s.\n(c) 200,000 x 86,400 = **17,280,000,000** samples/day.\n(d) 2,000,000 x 15 = **30,000,000** series."
+        }
+      ],
+      "explanation": "Ingest rate is proportional to series count and inversely proportional to the interval. Halving the interval doubles write volume without adding a single series, whereas adding a high-cardinality label multiplies series.",
+      "extra": "If the effective storage were 5.21 bytes per sample (derived from the repo's 300 GB/day figure), what would (c) cost per day?"
+    },
+    {
+      "id": "e2",
+      "title": "Fix the counter rate",
+      "difficulty": 2,
+      "kind": "debug",
+      "objective": "Write reset-aware counter math and test it.",
+      "concepts": [
+        "counter reset",
+        "rate"
+      ],
+      "statement": "The function below returns a negative rate whenever a process restarts. Fix it so that it handles resets as described in the lesson, and add asserts for a reset, a flat counter and a normal ramp.",
+      "starter": {
+        "lang": "python",
+        "code": "def counter_increase(samples):\n    return samples[-1] - samples[0]\n\ndef rate(samples, seconds):\n    return counter_increase(samples) / seconds\n"
+      },
+      "hints": [
+        "Look at adjacent pairs, not just the ends.",
+        "What does a decrease tell you about the counter?",
+        "On a decrease add the current value, not the difference."
+      ],
+      "expected": "counter_increase([100,150,200,30,80]) == 180 and a non-negative rate.",
+      "checklist": [
+        "Iterates over adjacent pairs",
+        "Adds the current value on a decrease",
+        "Includes at least three asserts",
+        "Never returns a negative value"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "def counter_increase(samples):\n    total = 0\n    for prev, cur in zip(samples, samples[1:]):\n        if cur >= prev:\n            total += cur - prev\n        else:            # reset: the counter restarted from zero\n            total += cur\n    return total\n\ndef rate(samples, seconds):\n    return counter_increase(samples) / seconds\n\nassert counter_increase([100, 150, 200, 30, 80]) == 180\nassert counter_increase([5, 5, 5]) == 0\nassert counter_increase([10, 20, 5]) == 15\nassert rate([0, 60, 120], 120) == 1.0\nprint(\"ok\")",
+          "caption": "Reset-aware counter increase."
+        }
+      ],
+      "explanation": "A decrease between two counter samples means the process restarted and the counter began again at zero, so the new value is itself the increase since the restart. Real systems also extrapolate at range boundaries, which this exercise omits.",
+      "extra": "Add a second function that merges two instances' cumulative histogram buckets and returns the fleet quantile."
+    },
+    {
+      "id": "e3",
+      "title": "Design an alert that survives a metrics outage",
+      "difficulty": 3,
+      "kind": "design",
+      "objective": "Combine state machine, fencing, outbox and idempotent notification into one coherent design.",
+      "concepts": [
+        "alert state",
+        "outbox",
+        "fencing",
+        "idempotency"
+      ],
+      "statement": "Design the alert 'payment error rate above 2% for 5 minutes' so that: (1) a metrics-store outage never resolves it, (2) an evaluator crash during a transition neither loses nor duplicates the page, and (3) a flapping signal does not page every minute. Name the states, the stored fields, the keys and the order of operations.",
+      "hints": [
+        "Think of for, keep_firing_for, and a separate evaluation-health signal.",
+        "Which two writes must happen atomically?",
+        "What key makes a retried notification safe?"
+      ],
+      "expected": "A design with INACTIVE, PENDING, FIRING; a durable store with compare-and-swap and a fencing epoch; an outbox; a unique notification key; grouping and a data-source meta-alert.",
+      "checklist": [
+        "Source error leaves state unchanged and triggers a separate alert",
+        "State change and outbox event are in one transaction",
+        "Stale evaluators are rejected by epoch",
+        "Notification has a unique key before sending",
+        "Flapping handled by for, keep_firing_for and grouping"
+      ],
+      "solution": [
+        {
+          "t": "md",
+          "text": "**State:** `AlertInstance(rule_id, rule_version, label_fingerprint, state, condition_since, last_true, last_eval, epoch)` with states INACTIVE, PENDING, FIRING.\n\n**Evaluation:** the scheduler gives the group a lease with a higher epoch on takeover. The evaluator queries at the scheduled timestamp. On source error it records evaluation health and returns, leaving state unchanged, and a *separate* data-source alert covers the blind spot. On success it applies `for: 5m` (PENDING until true across five minutes, FIRING after) and `keep_firing_for` so brief dips do not resolve."
+        },
+        {
+          "t": "md",
+          "text": "**Atomicity:** in one transaction, compare-and-swap on the previous version (rejecting stale epochs) and insert an outbox row with a stable transition ID. A crash before commit loses nothing; a crash after commit is replayed from the outbox.\n\n**Notification:** the grouping engine maps the instance to an incident, waits `group_wait`, applies silences and inhibition, and routes. The notification key `(receiver, incident fingerprint, transition, escalation step, policy version)` is inserted uniquely before sending, so replays collapse; provider timeouts reuse the provider idempotency key where supported, otherwise delivery is documented as at-least-once."
+        }
+      ],
+      "explanation": "This mirrors the repo's state machine: durable fenced state is the truth, notifications are replayable consequences, and a failing source is health, not falseness.",
+      "extra": "How would you simulate this rule against last week's data before activating it?"
+    },
+    {
+      "id": "e4",
+      "title": "Buffer sizing for tail sampling",
+      "difficulty": 2,
+      "kind": "scenario",
+      "objective": "Estimate the memory/log cost of a tail-sampling window.",
+      "concepts": [
+        "tail sampling",
+        "buffering"
+      ],
+      "statement": "Raw span ingress is 5 GB/s (repo figure). Head sampling keeps 10%. Your tail policy waits for the root to end plus a 20 second grace period, and traces last up to 10 seconds. Estimate the minimum span data held for assembly at steady state, then state what happens to the number if the grace period doubles.",
+      "hints": [
+        "Post-head rate is 0.5 GB/s.",
+        "Data is held roughly for trace duration plus grace.",
+        "Doubling a grace window scales the held data linearly."
+      ],
+      "expected": "About 0.5 GB/s x 30 s = 15 GB minimum; with a 40 s grace it is about 25 GB (0.5 x 50).",
+      "checklist": [
+        "Applied the head rate before the window",
+        "Added trace duration to the grace period",
+        "Noted that this is a lower bound before replication and hot traces"
+      ],
+      "solution": [
+        {
+          "t": "md",
+          "text": "Post-head rate: 5 GB/s x 10% = 0.5 GB/s. Holding time for a typical trace is about 10 s (duration) + 20 s (grace) = 30 s, so the minimum is 0.5 x 30 = **15 GB**. Doubling the grace to 40 s gives 0.5 x 50 = **25 GB**, a 67% increase. Hot traces, the hard timeout and replication add more."
+        }
+      ],
+      "explanation": "The estimate is a steady-state average (arrival rate times residence time), which is Little's law. The repo gives no window, so the 10 s and 20 s here are assumptions of this exercise.",
+      "extra": "Which per-trace limits in the repo's design bound the worst case?"
+    }
+  ],
+  "interview": [
+    {
+      "id": "i1",
+      "level": 1,
+      "type": "conceptual",
+      "question": "Why do logs, metrics and traces each need a different storage design?",
+      "hint": "Think about the unit of data and what you query by.",
+      "answer": "They have different shapes and cost drivers. **Logs** are large, free-form events: an immutable compressed archive plus a selectively indexed hot tier, because indexing everything is too expensive. **Metrics** are numeric time series identified by labels: a WAL plus compressed chunks and a postings index, where *cardinality* is the limit. **Traces** are graphs of spans retrieved by trace ID or a few attributes: immutable trace blocks with a direct locator and a small search index, with sampling controlling volume.",
+      "keyPoints": [
+        "Log cost is bytes and indexed fields",
+        "Metric cost is active series",
+        "Trace cost is retained sampled traces",
+        "Each stores immutable blocks plus a small index",
+        "Queries are bounded by tenant and time"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Put all three into one Elasticsearch-style index.",
+          "why": "Series cardinality and trace assembly have different semantics; a single full-text index makes costs unbounded and loses metric math such as counter resets."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What would you index for logs?",
+          "a": "Only allowlisted typed fields such as service, severity and tenant; keep dynamic keys in the archive."
+        },
+        {
+          "q": "How do you find a trace from a log line?",
+          "a": "Log the trace ID as a field; a direct locator index maps trace ID to a block and offset."
+        }
+      ]
+    },
+    {
+      "id": "i2",
+      "level": 2,
+      "type": "scenario",
+      "question": "Design log ingestion so that no acknowledged log is lost, even when gateways crash and networks flap.",
+      "hint": "Where does the agent keep data, and when may it delete it?",
+      "answer": "Agents tail files with a stable identity and offset, redact mandatory secrets, assign per-stream sequence numbers and append to a **local encrypted spool** before advancing offsets. Batches are compressed and checksummed and sent to a regional gateway, which authenticates, validates and quotas, dedupes by (stream, first sequence) with a hash check, appends to a **replicated partitioned buffer** and only then returns the highest durable sequence. The agent trims its spool through that sequence. A lost ACK means a replayed batch that the gateway recognises. Delivery is at least once; stable IDs let downstream dedupe.",
+      "keyPoints": [
+        "Spool before send, trim after ACK",
+        "ACK after replicated buffer append",
+        "Batch dedupe keyed by stream and sequence with hash check",
+        "Bounded spool with explicit drop policy and gap counters",
+        "At-least-once plus idempotent downstream"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Use exactly-once delivery end to end.",
+          "why": "The repo explicitly settles for at-least-once with measured duplicate rate because exactly-once everywhere is prohibitively costly."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What if the spool disk fills?",
+          "a": "Drop by explicit priority policy and emit durable local and remote gap counters; never report success for dropped data."
+        },
+        {
+          "q": "How do you handle file rotation?",
+          "a": "Track file identity (not just name) and detect truncation by size below the checkpoint offset; finish the old handle and start a new generation at offset 0."
+        }
+      ]
+    },
+    {
+      "id": "i3",
+      "level": 2,
+      "type": "conceptual",
+      "question": "A team adds user_id as a label to a request counter. What happens and how does the platform defend itself?",
+      "hint": "Count series.",
+      "answer": "Every distinct user creates a new series for that metric and for each other label combination, so series count grows with users, not traffic. Head memory, index size and query cost grow; the platform risks OOM and slow queries. Defences: reject or strip such labels at the collector, enforce per-tenant budgets for active series, new series per minute, labels per series and label length at the distributor, and return stable reason codes. Per-user detail belongs in logs or traces, with exemplars for linking.",
+      "keyPoints": [
+        "Series multiply per label value",
+        "Budgets at the distributor",
+        "Reason codes for rejected samples",
+        "Use logs or traces for high-cardinality detail",
+        "Pre-aggregate with recording rules"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Just add more ingester memory.",
+          "why": "Cardinality is unbounded by design; capacity only delays the failure and lets one tenant hurt others."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How do you keep one tenant from affecting others?",
+          "a": "Per-tenant token budgets and queues, shuffle sharding and query concurrency limits."
+        }
+      ]
+    },
+    {
+      "id": "i4",
+      "level": 3,
+      "type": "scenario",
+      "question": "Design sampling for a tracing platform at 10 million spans/s that must keep errors and slow requests.",
+      "hint": "Two stages, and a place to buffer.",
+      "answer": "Use **deterministic head sampling** at the first trusted edge: compare a hash of the trace ID with a threshold so all services agree without coordination. Then **tail sampling**: spans flow into a durable log partitioned by trace ID, an assembler builds each trace until the root ends plus a grace period (or hard timeout), and a versioned policy keeps errors, slow traces and a deterministic share of the rest, all under per-tenant byte and per-rule rate budgets. Persist the decision so replays and late spans behave deterministically. Raw ingress is 5 GB/s (432 TB/day), so the design retains about 1 to 3%.",
+      "keyPoints": [
+        "Head sampling is hash-based and deterministic",
+        "Tail needs trace-ID partitioning and bounded buffering",
+        "Per-rule and per-tenant budgets with reservoir fallback",
+        "Persisted decisions and a late-span window",
+        "Record policy version so counts can be weighted"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Sample each span independently at 1%.",
+          "why": "That breaks traces: most traces become incomplete. Decisions must be per trace."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What does an error storm do to 'keep all errors'?",
+          "a": "It must degrade to deterministic reservoir sampling under a budget so storage is not exhausted."
+        },
+        {
+          "q": "How do you compute a service graph from sampled data?",
+          "a": "Aggregate edges per bucket with counts weighted by the known sampling probability and mark policy-biased samples that cannot be naively extrapolated."
+        }
+      ]
+    },
+    {
+      "id": "i5",
+      "level": 2,
+      "type": "debugging",
+      "question": "During an incident, the on-call notices a critical alert had stopped firing even though the service was still down. The metrics store had briefly timed out. What went wrong and how do you fix the design?",
+      "hint": "What state does a failed query leave behind?",
+      "answer": "Most likely the evaluator treated the failed or empty query as a false condition and resolved the alert. Fix: classify each evaluation as success, no-data or error; on error record evaluation health and keep state; apply an explicit no-data policy per rule; raise a separate data-source alert; and never let incomplete input silently resolve. Also check `keep_firing_for` and persisted `condition_since` so restarts do not reset a pending alert.",
+      "keyPoints": [
+        "Source error is health, not falseness",
+        "Explicit no-data policy",
+        "Meta-alert on evaluation failures",
+        "Persist condition_since across restarts"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Increase the query timeout.",
+          "why": "A longer timeout reduces but never eliminates failures; the semantics of failure must be handled."
+        }
+      ],
+      "followups": []
+    },
+    {
+      "id": "i6",
+      "level": 3,
+      "type": "coding",
+      "question": "Write a function that returns the fleet-wide quantile from several instances' cumulative histogram buckets, and explain why you do not average per-instance quantiles.",
+      "hint": "Sum, then interpolate.",
+      "answer": "Sum counts bucket by bucket (the buckets must share bounds), then find the first bucket whose cumulative count reaches `q * total` and interpolate linearly between its lower and upper bound.\n\n```python\ndef merged_quantile(q, bounds, instances):\n    cum = [sum(col) for col in zip(*instances)]\n    rank = q * cum[-1]\n    prev_c, lower = 0, 0\n    for upper, c in zip(bounds, cum):\n        if c >= rank:\n            return lower + (upper - lower) * (rank - prev_c) / (c - prev_c)\n        prev_c, lower = c, upper\n```\n\nAveraging per-instance quantiles ignores how many requests each instance handled and is not a statistic of the combined distribution.",
+      "keyPoints": [
+        "Buckets must share bounds",
+        "Sum cumulative counts first",
+        "Linear interpolation within the bucket",
+        "Percentiles are not additive"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Average the p95 values weighted by traffic.",
+          "why": "Weighted averages of quantiles still do not equal the quantile of the union."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What about native histograms?",
+          "a": "They merge only when schemas are compatible; mergeable buckets are the point."
+        }
+      ]
+    }
+  ],
+  "flashcards": [
+    {
+      "id": "f1",
+      "kind": "concept",
+      "front": "When may a log agent delete its spooled data?",
+      "back": "Only after the gateway ACKs the highest durable sequence, which is returned after the batch is appended to the replicated regional buffer."
+    },
+    {
+      "id": "f2",
+      "kind": "definition",
+      "front": "Cardinality",
+      "back": "The number of distinct label-value combinations a metric produces; each is a separate series with its own memory, index and chunk cost."
+    },
+    {
+      "id": "f3",
+      "kind": "concept",
+      "front": "Metrics ACK in the repo design",
+      "back": "After two durable WAL appends out of three zone-separated replicas (a write quorum)."
+    },
+    {
+      "id": "f4",
+      "kind": "concept",
+      "front": "5 PB/day at 500-byte records",
+      "back": "10^13 = 10 trillion records/day, about 115.7 million records/s (the note's 'ten billion, ~116,000/s' is wrong by a factor of 1,000)."
+    },
+    {
+      "id": "f5",
+      "kind": "concept",
+      "front": "Counter increase across a reset",
+      "back": "Add positive differences; on a decrease add the new value, because the counter restarted from zero."
+    },
+    {
+      "id": "f6",
+      "kind": "concept",
+      "front": "Fleet p95 from many instances",
+      "back": "Sum cumulative histogram buckets across instances, then interpolate. Never average per-instance p95s."
+    },
+    {
+      "id": "f7",
+      "kind": "definition",
+      "front": "Head sampling vs tail sampling",
+      "back": "Head: hash of trace ID at request start, cheap but blind to outcome. Tail: decide after assembly, keeps errors and slow traces, needs buffering partitioned by trace ID."
+    },
+    {
+      "id": "f8",
+      "kind": "concept",
+      "front": "What must an evaluator do when the data source errors?",
+      "back": "Record evaluation health, leave alert state unchanged, apply an explicit no-data policy and optionally fire a separate data-source alert."
+    },
+    {
+      "id": "f9",
+      "kind": "definition",
+      "front": "Outbox",
+      "back": "An event row written in the same transaction as a state change, so notifications are replayable consequences of durable state."
+    },
+    {
+      "id": "f10",
+      "kind": "concept",
+      "front": "Alert notification idempotency key",
+      "back": "(receiver, incident fingerprint, transition, escalation step, policy version), inserted uniquely before sending."
+    },
+    {
+      "id": "f11",
+      "kind": "concept",
+      "front": "Why publish blocks through a manifest?",
+      "back": "Objects are fully written and verified first; the atomic manifest or locator update makes them visible, so readers never see partial data and orphans can be swept."
+    }
+  ]
+}

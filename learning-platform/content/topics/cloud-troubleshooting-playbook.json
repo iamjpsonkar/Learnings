@@ -1,0 +1,1151 @@
+{
+ "id": "cloud-troubleshooting-playbook",
+ "summary": "A repeatable method for cloud incidents: what changed, blast radius, metrics, logs, minimal test, then layer-by-layer checks for network, containers, databases, CI/CD and latency.",
+ "minutes": 45,
+ "tags": [
+  "troubleshooting",
+  "incident response",
+  "debugging",
+  "AWS",
+  "kubernetes",
+  "latency",
+  "methodology"
+ ],
+ "sources": [
+  {
+   "path": "Cloud-Learnings/23-troubleshooting/README.md",
+   "note": "Diagnostic framework and symptom map"
+  },
+  {
+   "path": "Cloud-Learnings/23-troubleshooting/aws-networking.md",
+   "note": "Connectivity flow, security groups, routes, NACLs, flow logs, ALB"
+  },
+  {
+   "path": "Cloud-Learnings/23-troubleshooting/containers-k8s.md",
+   "note": "ECS and Kubernetes pod failures, OOMKilled, image pulls"
+  },
+  {
+   "path": "Cloud-Learnings/23-troubleshooting/databases.md",
+   "note": "Connection exhaustion, slow queries, replication lag, failover"
+  },
+  {
+   "path": "Cloud-Learnings/23-troubleshooting/cicd.md",
+   "note": "OIDC role assumption, ECR, ECS deploys, Terraform locks, rollback"
+  },
+  {
+   "path": "Cloud-Learnings/23-troubleshooting/performance.md",
+   "note": "Latency, cold starts, autoscaling lag, pool sizing, memory leaks"
+  }
+ ],
+ "recap": {
+  "summary": "Troubleshooting is a method: observe, hypothesise, test, confirm. Start with what changed and how wide the damage is, read metrics before logs, narrow to one component with a minimal test, and walk the stack layer by layer instead of guessing.",
+  "keyPoints": [
+   "The repo's six questions: what changed, blast radius, metrics, logs, reproduce, minimal test.",
+   "Blast radius (one service, one region, all users) points to the layer: wide means shared infrastructure, narrow means code or config.",
+   "For connectivity walk the path: listening, security group, route, NACL (stateless), subnet, flow logs.",
+   "Container states (Pending, CrashLoopBackOff, OOMKilled, ImagePullBackOff) each map to a short list of causes and one first command.",
+   "Connection limits multiply: instances x (pool size + overflow) must stay below the database limit with headroom.",
+   "Compare p50 with p99: a high p50 means the baseline is slow, a wide p99 gap means outliers.",
+   "Change one thing at a time and write down each hypothesis and result.",
+   "Fix the cause, then add the alert or test that would have caught it."
+  ],
+  "definitions": [
+   {
+    "term": "Blast radius",
+    "meaning": "How much of the system and how many users a fault affects."
+   },
+   {
+    "term": "Hypothesis",
+    "meaning": "A specific, testable guess about the cause, such as 'the security group blocks port 5432'."
+   },
+   {
+    "term": "Minimal test",
+    "meaning": "The smallest check that confirms or rejects one hypothesis, for example a TCP connect to one port."
+   },
+   {
+    "term": "Stateless firewall",
+    "meaning": "A filter, like a NACL, that evaluates each direction of traffic separately, so return traffic needs its own rule."
+   },
+   {
+    "term": "Cold start",
+    "meaning": "The extra latency when a serverless function runs in a new execution environment that must initialise first."
+   },
+   {
+    "term": "Replication lag",
+    "meaning": "How far a replica is behind its primary."
+   }
+  ]
+ },
+ "sections": [
+  {
+   "id": "intro",
+   "kind": "intro",
+   "title": "Troubleshooting is a method",
+   "level": "beginner",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "When production breaks, the temptation is to try the trick that worked last time. The repo says effective troubleshooting follows a method: **observe, hypothesise, test, confirm**. This lesson teaches that method first and then shows how the repo's playbooks (networking, containers, databases, CI/CD, performance) apply it.\n\nIt assumes you know the building blocks from *Linux for Cloud* (processes, ports, logs), *Networking Fundamentals* (TCP, DNS, routing) and *Observability and SRE* (metrics, logs, traces). Here we use them rather than re-teach them."
+    },
+    {
+     "t": "md",
+     "text": "The repo's six diagnostic questions:\n\n1. **What changed?** Deploy, config change, scheduled job, external event.\n2. **What is the blast radius?** One service, one region, all users, a subset.\n3. **What do the metrics say?** CPU, memory, network, error rate, latency.\n4. **What do the logs say?** Error messages, stack traces, connection errors.\n5. **Can you reproduce it?** Same input, same environment, consistent failure.\n6. **What is the minimal test?** Narrow the failure to one component."
+    }
+   ]
+  },
+  {
+   "id": "why",
+   "kind": "why",
+   "title": "Why method beats tricks",
+   "level": "beginner",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Random changes under pressure have three costs: they destroy evidence (a restart clears the memory state you needed), they add new variables (now two things changed), and they teach nothing, so the next incident starts from zero.\n\nA method turns an alarming symptom into a short loop: form one hypothesis, run the cheapest test that could prove it wrong, and record the result. Experienced engineers are not faster because they know more commands but because they cut the search space quickly and avoid repeating checks."
+    }
+   ]
+  },
+  {
+   "id": "loop",
+   "kind": "concepts",
+   "title": "The loop: narrow, test, confirm",
+   "level": "beginner",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "diagram",
+     "title": "A troubleshooting loop",
+     "direction": "LR",
+     "nodes": [
+      {
+       "id": "symptom",
+       "label": "Symptom",
+       "detail": "What users or alerts report, stated precisely with times, error text and who is affected.",
+       "group": "observe"
+      },
+      {
+       "id": "changed",
+       "label": "What changed?",
+       "detail": "Recent deploys, config, schedules and external events are the most likely causes.",
+       "group": "observe"
+      },
+      {
+       "id": "radius",
+       "label": "Blast radius",
+       "detail": "One service, one region or everyone: tells you which layer to suspect.",
+       "group": "observe"
+      },
+      {
+       "id": "hyp",
+       "label": "Hypothesis",
+       "detail": "One specific, testable cause drawn from metrics and logs.",
+       "group": "think"
+      },
+      {
+       "id": "test",
+       "label": "Minimal test",
+       "detail": "The smallest check that confirms or rejects the hypothesis.",
+       "group": "act"
+      },
+      {
+       "id": "fix",
+       "label": "Fix and verify",
+       "detail": "Change one thing, confirm the symptom is gone, then add a guard or alert.",
+       "group": "act"
+      }
+     ],
+     "edges": [
+      [
+       "symptom",
+       "changed"
+      ],
+      [
+       "changed",
+       "radius"
+      ],
+      [
+       "radius",
+       "hyp"
+      ],
+      [
+       "hyp",
+       "test"
+      ],
+      [
+       "test",
+       "fix",
+       "confirmed"
+      ],
+      [
+       "test",
+       "hyp",
+       "rejected: next hypothesis"
+      ]
+     ]
+    },
+    {
+     "t": "compare",
+     "title": "Reading the blast radius",
+     "columns": [
+      "One instance or pod",
+      "One service",
+      "One region or AZ",
+      "Everything"
+     ],
+     "rows": [
+      {
+       "label": "Likely layer",
+       "cells": [
+        "Host, node or bad replica",
+        "Code, config or its dependency",
+        "Regional or AZ infrastructure, routing",
+        "Shared dependency: DNS, identity, database, CI change"
+       ]
+      },
+      {
+       "label": "First move",
+       "cells": [
+        "Compare with healthy peers; replace it",
+        "Check last deploy and config; consider rollback",
+        "Check provider health dashboard; shift traffic",
+        "Check what is shared; check recent global changes"
+       ]
+      },
+      {
+       "label": "Evidence",
+       "cells": [
+        "Per-instance metrics and logs",
+        "Service dashboards, diffs",
+        "Per-AZ error rate, health checks",
+        "Dependency health, audit trail of changes"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "md",
+     "text": "The repo's symptom map gives quick entry points: `Connection refused` or timeout starts with networking; an ECS task that exits at once or `CrashLoopBackOff` with containers; `too many connections` with databases; a failing pipeline with CI/CD; high p99 latency or Lambda cold starts with performance; `ImagePullBackOff` or ECR 403 with containers; Route 53 giving the wrong IP with networking."
+    }
+   ]
+  },
+  {
+   "id": "network",
+   "kind": "how",
+   "title": "Layer by layer: connectivity",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "A connection fails somewhere along a path, so walk the path in order and stop at the first broken link. The repo's flow for *can't reach EC2, ECS or RDS from a client*:"
+    },
+    {
+     "t": "stepper",
+     "title": "Connectivity checks, in order",
+     "diagram": {
+      "direction": "LR",
+      "nodes": [
+       {
+        "id": "listen",
+        "label": "Listening?",
+        "detail": "Is the process bound to the port and address? Check on the target itself.",
+        "group": "target"
+       },
+       {
+        "id": "sg",
+        "label": "Security group",
+        "detail": "Does the target's security group allow the client's IP or security group on that port?",
+        "group": "filter"
+       },
+       {
+        "id": "route",
+        "label": "Route table",
+        "detail": "Does the subnet have a route to the destination (IGW, NAT, peering)?",
+        "group": "path"
+       },
+       {
+        "id": "nacl",
+        "label": "NACL",
+        "detail": "Stateless: allow both directions, including ephemeral return ports.",
+        "group": "filter"
+       },
+       {
+        "id": "subnet",
+        "label": "Right subnet",
+        "detail": "Is the instance in the public or private subnet you think it is?",
+        "group": "path"
+       },
+       {
+        "id": "flow",
+        "label": "Flow logs",
+        "detail": "Do VPC Flow Logs show REJECT for this traffic?",
+        "group": "evidence"
+       }
+      ],
+      "edges": [
+       [
+        "listen",
+        "sg"
+       ],
+       [
+        "sg",
+        "route"
+       ],
+       [
+        "route",
+        "nacl"
+       ],
+       [
+        "nacl",
+        "subnet"
+       ],
+       [
+        "subnet",
+        "flow"
+       ]
+      ]
+     },
+     "steps": [
+      {
+       "title": "Is the target listening?",
+       "text": "Use a session on the instance (the repo uses Systems Manager Session Manager, no SSH key needed) and list listening sockets. If nothing listens, no network setting matters.",
+       "highlight": [
+        "listen"
+       ]
+      },
+      {
+       "title": "Security group",
+       "text": "Security groups are stateful allow-lists. The repo's common fix: allow traffic from the ALB's security group to the ECS tasks.",
+       "highlight": [
+        "sg"
+       ]
+      },
+      {
+       "title": "Route table",
+       "text": "A private subnet needs a NAT route for outbound internet, a public subnet an internet gateway route, peering needs routes both ways.",
+       "highlight": [
+        "route"
+       ]
+      },
+      {
+       "title": "NACL",
+       "text": "NACLs are stateless, so the reply needs an outbound rule for the client's ephemeral port range (the repo uses 1024-65535).",
+       "highlight": [
+        "nacl"
+       ]
+      },
+      {
+       "title": "Subnet placement",
+       "text": "Check the instance's SubnetId and which route that subnet uses.",
+       "highlight": [
+        "subnet"
+       ]
+      },
+      {
+       "title": "Flow logs",
+       "text": "Confirm the guess with evidence: REJECT records show which interface and port a rule is dropping.",
+       "highlight": [
+        "flow"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "reveal",
+     "prompt": "A client connects to an app in a private subnet and SYN packets arrive, but the connection hangs. The security group is open and the app is listening. What do you check next and why?",
+     "hint": "Which control is stateless?",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "The **NACL**. Because it is stateless, the reply to the client leaves on an ephemeral port, and if the outbound rule does not allow that range the SYN-ACK is dropped and the client just times out. Security groups remember the connection, NACLs do not. VPC Flow Logs will show the REJECT on the return direction. A *refused* connection, by contrast, usually means nothing is listening, while a *timeout* means something is silently dropping packets."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "containers",
+   "kind": "example",
+   "title": "Worked example: containers that will not stay up",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "compare",
+     "title": "Four pod states and what to do first",
+     "columns": [
+      "Pending",
+      "CrashLoopBackOff",
+      "OOMKilled",
+      "ImagePullBackOff"
+     ],
+     "rows": [
+      {
+       "label": "Meaning (repo)",
+       "cells": [
+        "No node has capacity, or a PVC is not bound",
+        "Container crashes immediately on start",
+        "Ran out of memory (exit code 137)",
+        "Cannot pull the image"
+       ]
+      },
+      {
+       "label": "First command",
+       "cells": [
+        "kubectl describe pod, read Events",
+        "kubectl logs --previous",
+        "kubectl describe pod, check Last State",
+        "kubectl describe pod, read the exact error"
+       ]
+      },
+      {
+       "label": "Usual causes",
+       "cells": [
+        "Requests too large, node pool full, unbound volume",
+        "Missing env var, wrong command, read-only filesystem, probe too early",
+        "Memory limit below real use, or a leak",
+        "Wrong tag, registry auth or IRSA role, wrong region"
+       ]
+      },
+      {
+       "label": "Fix direction",
+       "cells": [
+        "Resize requests or add capacity",
+        "Fix config; add startupProbe or delay",
+        "Raise limit or fix the leak",
+        "Fix tag, permissions or role trust"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "code",
+     "lang": "bash",
+     "caption": "The repo's pod investigation sequence (namespace and names are examples)",
+     "code": "# 1. Status\nkubectl get pods -n prod -l app=order-api\n\n# 2. Events and last state\nkubectl describe pod -n prod <pod-name>\n\n# 3. Logs, including the crashed container\nkubectl logs -n prod <pod-name> --tail=100\nkubectl logs -n prod <pod-name> --previous\n\n# 4. If it runs but has no shell\nkubectl debug -it <pod-name> --image=busybox --target=<container-name>"
+    },
+    {
+     "t": "md",
+     "text": "Notice the pattern: **status gives the category, describe gives the reason, logs give the detail**. For ECS the same shape appears: service events, then the stopped task's `stopCode` and `stoppedReason`, then CloudWatch logs. Exit code 137 plus `OOMKilled` is the memory signal; otherwise a crash is almost always configuration, so `--previous` logs are the first read."
+    }
+   ]
+  },
+  {
+   "id": "capacity",
+   "kind": "code",
+   "title": "Databases and latency: the arithmetic of limits",
+   "level": "advanced",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Many outages are limits hit by multiplication. The repo's pool example: RDS `max_connections=200`, 10 pods, `pool_size=15`, `max_overflow=5`. Each pod can hold up to pool_size plus overflow connections, so the worst case is the product, not 10 x 15."
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "caption": "Worst-case connections and a safe pool size with headroom",
+     "code": "def worst_case(pods, pool_size, max_overflow):\n    return pods * (pool_size + max_overflow)\n\ndef max_per_pod(max_connections, pods, headroom=0.2):\n    \"\"\"Largest pool_size + max_overflow per pod, keeping a fraction free.\"\"\"\n    return int(max_connections * (1 - headroom) // pods)\n\nmax_conn = 200\nused = worst_case(10, 15, 5)\nprint(f'worst case: {used} of {max_conn} ({used / max_conn:.0%})')\nprint('safe per pod:', max_per_pod(max_conn, 10))        # 16\nprint('after a scale-out to 14 pods:', max_per_pod(max_conn, 14))   # 11"
+    },
+    {
+     "t": "callout",
+     "tone": "warn",
+     "title": "Repo note: the pool example leaves no headroom",
+     "text": "In `performance.md` the comment says pool_size should not exceed max_connections / num_pods (200 / 10 = 20) and then sets `pool_size=15` with `max_overflow=5`. That totals 20 per pod, so at full load the 10 pods use all 200 connections, leaving none for migrations, admin sessions or a replacement pod during a rolling deploy. The comment's own '(plus overhead)' is not enforced by the numbers. Budget with headroom (as above) and remember autoscaling adds pods."
+    },
+    {
+     "t": "md",
+     "text": "Latency has its own reading rule from the repo: compare **p50 with p99**. A high p50 means the baseline is slow (query, code). A large gap between p50 and p99 means outliers: cold starts, garbage collection, lock waits. Consistent slowness points to capacity; spiky slowness to pauses or noisy neighbours. All endpoints slow points to infrastructure; some endpoints to code or queries."
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "caption": "Classify a latency sample (milliseconds)",
+     "code": "import statistics\n\ndef read_latency(samples):\n    q = statistics.quantiles(samples, n=100)\n    p50, p99 = q[49], q[98]\n    if p50 > 500:\n        return p50, p99, 'baseline slow: look at queries and code'\n    if p99 > 10 * p50:\n        return p50, p99, 'outliers: look for cold starts, GC, locks'\n    return p50, p99, 'healthy spread'\n\nsteady = [50] * 100\nspiky = [50] * 95 + [2000] * 5\nslow = [900] * 100\nfor name, data in (('steady', steady), ('spiky', spiky), ('slow', slow)):\n    print(name, read_latency(data))"
+    },
+    {
+     "t": "reveal",
+     "prompt": "p99 spikes every day at 09:00 while p50 stays flat. Give three hypotheses and one minimal test for each.",
+     "hint": "What starts at 09:00: people, jobs, or scaling?",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "1. **Traffic ramp outpaces autoscaling**: check scaling activity history against the ramp. 2. **Connection pool saturation** as concurrency rises: look at pool timeouts and the database connection metric. 3. **A scheduled job** (cron, report, backup) competing for the database or CPU: compare the job schedule with the spike and look for lock waits. Each test is one query or one graph overlay, so you can reject hypotheses in minutes."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "cicd",
+   "kind": "how",
+   "title": "Pipelines and releases: auth, deploys, rollback",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "tabs",
+     "tabs": [
+      {
+       "label": "Role assumption",
+       "blocks": [
+        {
+         "t": "md",
+         "text": "Error `Not authorized to perform sts:AssumeRoleWithWebIdentity` from GitHub Actions has two repo-listed causes. (1) The role's **trust policy** does not match the workflow's `sub` claim (format `repo:ORG/REPO:ref:refs/heads/BRANCH`). (2) The job lacks `permissions: id-token: write` (plus `contents: read`). Check the trust policy with `aws iam get-role`, then compare to the claim. The repo's example uses `repo:myorg/myrepo:*`, which accepts any branch or event in that repo; prefer a narrower pattern for production roles."
+        }
+       ]
+      },
+      {
+       "label": "ECS deploys",
+       "blocks": [
+        {
+         "t": "md",
+         "text": "`TaskDefinition is inactive`: register a new revision. `Service deployment was found unsuccessful`: the deployment entered FAILED; read the service events and check whether the **circuit breaker** triggered a rollback (rollout states COMPLETED, FAILED, IN_PROGRESS)."
+        }
+       ]
+      },
+      {
+       "label": "Terraform",
+       "blocks": [
+        {
+         "t": "md",
+         "text": "`Error acquiring the state lock` means another process holds the lock; force-unlock only when you have confirmed the holder died. A version mismatch (`state snapshot was created by Terraform v1.x.x`) means pin the CI version to what created the state. Parallel jobs contending for one state need separate states or serialisation."
+        }
+       ]
+      },
+      {
+       "label": "Rollback",
+       "blocks": [
+        {
+         "t": "md",
+         "text": "Rolling back is a diagnostic tool too: if the symptom disappears when the previous ECS task definition revision or Kubernetes deployment revision is restored, the change is the cause. The repo shows rolling back an ECS service to the previous task definition revision and `kubectl` rollback with a verify step."
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "t": "callout",
+     "tone": "warn",
+     "title": "Repo note error: SnapStart is not Java 21 only",
+     "text": "In `performance.md`, the Lambda cold-start fix says 'Lambda SnapStart (Java 21 only)'. AWS documentation (checked during this lesson) says SnapStart supports Java 11 and later, Python 3.12 and later, and .NET 8 and later, and that it only works on published versions and aliases, not `$LATEST`. Supported runtimes change, so check the current Lambda docs."
+    }
+   ]
+  },
+  {
+   "id": "advanced",
+   "kind": "advanced",
+   "title": "Going deeper: evidence and discipline",
+   "level": "advanced",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "The first repo question, *what changed?*, is the most productive. If errors began at 14:07, list every change in the preceding window (deploys, config pushes, scaling events, certificate expiry, scheduled jobs, provider incidents). The nearest preceding change is the first suspect, not a verdict."
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "caption": "Find the first minute errors exceed a threshold and the nearest preceding change",
+     "code": "def first_breach(error_rates, threshold):\n    for minute, rate in enumerate(error_rates):\n        if rate > threshold:\n            return minute\n    return None\n\ndef suspect(changes, breach, window=15):\n    before = [(m, d) for m, d in changes if breach - window <= m <= breach]\n    return max(before) if before else None\n\nrates = [0.1, 0.2, 0.1, 0.2, 0.3, 4.0, 9.0, 12.0]   # percent per minute\nchanges = [(1, 'cron: nightly report'), (4, 'deploy order-api v42'), (6, 'scale-out to 8 pods')]\nb = first_breach(rates, threshold=3.0)\nprint('breach minute:', b, '| suspect:', suspect(changes, b))"
+    },
+    {
+     "t": "expand",
+     "title": "A hypothesis log keeps you honest",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "Write each hypothesis, the test, and the result, with timestamps: `14:12 H1 security group blocks 5432 / nc -zv from app host / connected, rejected`. It prevents repeating checks, makes handover to another responder easy, and becomes the skeleton of the postmortem. Change one variable at a time; if you must change two (to stop the bleeding), note it."
+      }
+     ]
+    },
+    {
+     "t": "expand",
+     "title": "Mitigate first, diagnose second",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "When users are hurt, restoring service (roll back, fail over, scale out, disable a feature flag) comes before finding the root cause. Capture evidence before you restart or replace things: logs, a thread dump or the pod description. This is general incident practice, not a repo claim; see *Observability and SRE* for incident roles and postmortems."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "mistakes",
+   "kind": "mistakes",
+   "title": "Common mistakes",
+   "level": "intermediate",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "The recurring mistakes are changing several things at once, restarting before collecting evidence, ignoring the blast radius, and treating a timeout like a refusal. The interactive list expands each."
+    }
+   ]
+  },
+  {
+   "id": "best-practices",
+   "kind": "best-practices",
+   "title": "Best practices",
+   "level": "advanced",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "- Start with *what changed* and the blast radius before opening a terminal.\n- Walk the stack in order and stop at the first failing layer.\n- Prefer the cheapest decisive test (`nc -zv`, a describe, a log search) over theorising.\n- Collect evidence before restarting.\n- Change one variable at a time and log it.\n- Budget limits with headroom (pool sizes, connection counts, quotas).\n- After the fix, add the alert, test or runbook line that would have caught it sooner.\n- Prefer roles and short-lived credentials when debugging access; do not paste secrets into tickets or chat."
+    }
+   ]
+  },
+  {
+   "id": "related",
+   "kind": "related",
+   "title": "Related topics",
+   "level": "beginner",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "The evidence sources used here come from *Observability and SRE*; deeper pod and cluster operations are in *Kubernetes Operations*. Recovery from the failures this method finds is covered by *Disaster Recovery and Resilience*."
+    }
+   ]
+  }
+ ],
+ "mistakes": [
+  {
+   "id": "m1",
+   "title": "Changing several things at once",
+   "wrong": "Restart the service, bump the instance size and edit the config in one go.",
+   "why": "If it recovers you do not know why, and if it worsens you cannot undo cleanly.",
+   "fix": "Change one variable at a time and record each change and result."
+  },
+  {
+   "id": "m2",
+   "title": "Restarting before collecting evidence",
+   "wrong": "Bounce the pod; we will look later.",
+   "why": "Restarts clear memory state, previous logs and in-flight conditions.",
+   "fix": "Capture logs (including --previous), describe output and metrics first, then mitigate."
+  },
+  {
+   "id": "m3",
+   "title": "Treating a timeout like a refusal",
+   "wrong": "Connection failed, so the app must be down.",
+   "why": "Refused usually means nothing is listening; a timeout means packets are being dropped or lost, such as a security group, NACL or route.",
+   "fix": "Read the error type and test the layers in order."
+  },
+  {
+   "id": "m4",
+   "title": "Ignoring the blast radius",
+   "wrong": "One user reports an error, so read that user's request logs for an hour.",
+   "why": "If everyone is affected the cause is shared; if only one instance is, replace it. Scope decides where to look.",
+   "fix": "Ask who is affected and compare healthy and unhealthy peers first."
+  },
+  {
+   "id": "m5",
+   "title": "Sizing limits without multiplication",
+   "wrong": "pool_size = max_connections / pods, so we are safe.",
+   "why": "Overflow connections, scale-out and rolling deploys exceed that budget and leave no room for admin sessions.",
+   "fix": "Compute the worst case with overflow and growth and keep headroom."
+  }
+ ],
+ "quiz": [
+  {
+   "id": "q1",
+   "type": "tf",
+   "kind": "concept",
+   "difficulty": 1,
+   "prompt": "In the repo's framework, 'what changed?' is the first question to ask.",
+   "answer": true,
+   "explain": "Recent deploys, config changes, scheduled jobs and external events are the most common causes, so the framework starts there.",
+   "hint": "Look at question number one in the list."
+  },
+  {
+   "id": "q2",
+   "type": "mcq",
+   "kind": "concept",
+   "difficulty": 1,
+   "prompt": "Which statement about NACLs is correct?",
+   "options": [
+    "They are stateful, so return traffic is allowed automatically",
+    "They are stateless, so both directions including ephemeral ports need rules",
+    "They only apply to instances with public IPs",
+    "They replace security groups"
+   ],
+   "answer": 1,
+   "explain": "NACLs evaluate each direction separately. Blocking ephemeral return ports is the repo's 'most common NACL mistake'.",
+   "wrong": {
+    "0": "That describes security groups.",
+    "2": "NACLs apply at the subnet boundary regardless of public IPs.",
+    "3": "They work alongside security groups, not instead of them."
+   },
+   "hint": "Which one needs rules for the reply?"
+  },
+  {
+   "id": "q3",
+   "type": "mcq",
+   "kind": "scenario",
+   "difficulty": 2,
+   "prompt": "A pod shows exit code 137 with Reason OOMKilled. What is the most direct meaning and first action?",
+   "options": [
+    "The image tag is wrong; fix the tag",
+    "The node ran out of disk; add storage",
+    "The readiness probe failed; lengthen the delay",
+    "The container exceeded its memory limit; check limit versus real usage, then raise it or fix a leak"
+   ],
+   "answer": 3,
+   "explain": "OOMKilled with 137 means the container was killed for memory use. Compare kubectl top and the limit.",
+   "wrong": {
+    "0": "A wrong tag gives ImagePullBackOff, not a kill.",
+    "1": "Disk pressure shows different symptoms (evictions).",
+    "2": "Probe failures show as not-ready or restarts without OOMKilled."
+   },
+   "hint": "What does the kernel do when a cgroup hits its memory limit?"
+  },
+  {
+   "id": "q4",
+   "type": "multi",
+   "kind": "concept",
+   "difficulty": 2,
+   "prompt": "Which are causes of CrashLoopBackOff listed in the repo? Select all that apply.",
+   "options": [
+    "Missing environment variable",
+    "Wrong command or entrypoint",
+    "Read-only root filesystem with no writable volume",
+    "An expired TLS certificate on the user's browser"
+   ],
+   "answer": [
+    0,
+    1,
+    2
+   ],
+   "explain": "The repo lists missing env vars, wrong command, read-only filesystem and probes that run before the app is ready.",
+   "wrong": {
+    "3": "A browser certificate problem does not make a container crash on start."
+   },
+   "hint": "Think about why a container would exit right after starting."
+  },
+  {
+   "id": "q5",
+   "type": "short",
+   "kind": "concept",
+   "difficulty": 2,
+   "prompt": "Which kubectl flag shows the logs of the previous crashed container?",
+   "accept": [
+    "--previous",
+    "previous"
+   ],
+   "modelAnswer": "kubectl logs <pod> --previous",
+   "explain": "After a crash the new container starts fresh; --previous reads the one that died.",
+   "hint": "It sounds like 'before'."
+  },
+  {
+   "id": "q6",
+   "type": "mcq",
+   "kind": "scenario",
+   "difficulty": 3,
+   "prompt": "10 pods each use pool_size=15 and max_overflow=5 against a database with max_connections=200. What happens at full load, and what is the lesson?",
+   "options": [
+    "Uses 150 connections; fine",
+    "Uses 75 connections because overflow is shared",
+    "Uses all 200 connections, leaving no headroom; budget with overflow and headroom",
+    "Uses 300 connections and the database rejects the pods at startup"
+   ],
+   "answer": 2,
+   "explain": "Each pod can hold 15 + 5 = 20 connections, so 10 pods can hold 200 = 100% of the limit.",
+   "wrong": {
+    "0": "That ignores the overflow connections.",
+    "1": "Overflow is per pool, not shared across pods.",
+    "3": "15 + 5 per pod over 10 pods is 200, not 300."
+   },
+   "hint": "Multiply (pool_size + max_overflow) by pods."
+  },
+  {
+   "id": "q7",
+   "type": "mcq",
+   "kind": "debug",
+   "difficulty": 3,
+   "prompt": "p50 latency is 50 ms and p99 is 2,000 ms for the same endpoint. This function says 'healthy spread'. Why is that wrong?",
+   "code": {
+    "lang": "python",
+    "code": "def verdict(p50, p99):\n    return 'baseline slow' if p50 > 500 else 'healthy spread'\n\nprint(verdict(50, 2000))"
+   },
+   "options": [
+    "p50 should be compared with 100 ms",
+    "It should use the average instead of p50",
+    "p99 is always noise",
+    "It ignores the p99 to p50 gap, which signals outliers such as cold starts or lock waits"
+   ],
+   "answer": 3,
+   "explain": "A 40x gap between p99 and p50 means a minority of requests are very slow. Check for cold starts, GC pauses and locks.",
+   "wrong": {
+    "0": "The threshold is not the issue; the missing check is.",
+    "1": "Averages hide exactly this pattern.",
+    "2": "A tail like this affects real users."
+   },
+   "hint": "Which number tells you about the slowest 1%?"
+  },
+  {
+   "id": "q8",
+   "type": "tf",
+   "kind": "concept",
+   "difficulty": 2,
+   "prompt": "A 'connection refused' error most often means packets are being silently dropped by a firewall.",
+   "answer": false,
+   "explain": "Refused usually means the target actively rejected because nothing is listening. Silent drops (security group, NACL, route) typically produce timeouts.",
+   "hint": "Who sends the rejection?"
+  },
+  {
+   "id": "q9",
+   "type": "mcq",
+   "kind": "scenario",
+   "difficulty": 2,
+   "prompt": "GitHub Actions fails with 'Not authorized to perform sts:AssumeRoleWithWebIdentity' only on feature branches, not on main. What should you check first?",
+   "options": [
+    "The Docker layer cache",
+    "The ECR token expiry",
+    "The role trust policy's sub condition, which may only match the main branch",
+    "The Terraform state lock"
+   ],
+   "answer": 2,
+   "explain": "The sub claim includes the ref (for example refs/heads/main). A trust policy that matches only main rejects feature branches.",
+   "wrong": {
+    "0": "Cache problems make builds slow, not unauthorised.",
+    "1": "ECR token issues appear later as push or pull failures.",
+    "3": "A state lock affects Terraform, not role assumption."
+   },
+   "hint": "What differs between branches in the token?"
+  }
+ ],
+ "exercises": [
+  {
+   "id": "e1",
+   "title": "Order the checks",
+   "difficulty": 1,
+   "kind": "concept",
+   "objective": "Apply the connectivity flow to a concrete symptom.",
+   "concepts": [
+    "connectivity",
+    "security groups",
+    "NACL"
+   ],
+   "statement": "A new ECS service cannot reach an RDS database; the client reports a **timeout**. List the checks in order, say what a 'refused' error would have meant instead, and name the evidence source that confirms a drop.",
+   "hints": [
+    "Start with whether the target is listening.",
+    "Timeout means packets vanish; refused means rejection.",
+    "Flow logs show REJECT."
+   ],
+   "expected": "Listening, security group (allow ECS tasks' SG on 5432), route table, NACL both directions, subnet placement, flow logs. Refused would suggest nothing listening or wrong port.",
+   "checklist": [
+    "Checks are in path order",
+    "I explained timeout versus refused",
+    "I named flow logs as evidence"
+   ],
+   "solution": [
+    {
+     "t": "md",
+     "text": "1. Database listening on 5432 (and reachable address)? 2. DB security group allows the tasks' security group on 5432. 3. Route between the subnets. 4. NACLs allow both directions including ephemeral ports. 5. Tasks and DB are in the intended subnets. 6. VPC Flow Logs REJECT entries confirm the drop. A refused error would point at a closed port or wrong endpoint rather than a filter."
+    }
+   ],
+   "explanation": "Walking the path in order isolates the first broken layer instead of guessing.",
+   "extra": "Which single command from an ECS task or instance gives a fast yes/no for TCP reachability?  (`nc -zv host 5432`, as in the repo.)"
+  },
+  {
+   "id": "e2",
+   "title": "Size a connection pool",
+   "difficulty": 2,
+   "kind": "code",
+   "objective": "Compute pool limits that survive scale-out.",
+   "concepts": [
+    "connection pools",
+    "limits",
+    "headroom"
+   ],
+   "statement": "A database allows 300 connections. You run 12 pods now and may autoscale to 20. Keep 25% headroom. Write `per_pod(max_conn, pods, headroom)` and print the safe total connections per pod (pool_size + max_overflow) at 12 and at 20 pods.",
+   "starter": {
+    "lang": "python",
+    "code": "def per_pod(max_conn, pods, headroom):\n    pass\n\nprint(per_pod(300, 12, 0.25), per_pod(300, 20, 0.25))"
+   },
+   "hints": [
+    "Usable connections = max_conn x (1 - headroom).",
+    "Divide by pods and round down.",
+    "Size for the maximum pod count."
+   ],
+   "expected": "18 at 12 pods and 11 at 20 pods; size the pool for 20 pods, so 11 total per pod.",
+   "checklist": [
+    "Rounds down",
+    "Uses headroom",
+    "I chose the worst-case pod count"
+   ],
+   "solution": [
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "def per_pod(max_conn, pods, headroom):\n    return int(max_conn * (1 - headroom) // pods)\n\nprint(per_pod(300, 12, 0.25), per_pod(300, 20, 0.25))   # 18 11"
+    }
+   ],
+   "explanation": "300 x 0.75 = 225; 225 / 12 = 18.75 rounds to 18; 225 / 20 = 11.25 rounds to 11. The pool must fit the maximum scale, otherwise autoscaling causes the outage.",
+   "extra": "Where would PgBouncer change this calculation?"
+  },
+  {
+   "id": "e3",
+   "title": "Diagnose an incident from evidence",
+   "difficulty": 3,
+   "kind": "scenario",
+   "objective": "Use the method to move from symptoms to a confirmed cause and a durable fix.",
+   "concepts": [
+    "method",
+    "blast radius",
+    "rollback",
+    "postmortem"
+   ],
+   "statement": "At 14:07 error rate on `order-api` jumps from 0.2% to 9%. Only requests that read the database fail; static endpoints are fine; one region is affected. A deploy of `order-api` v42 went out at 14:04 and a scale-out from 5 to 12 pods at 14:06. The database `max_connections` is 100 and each pod uses pool_size=8, max_overflow=4. (1) Compute worst-case connections. (2) State your hypothesis and the minimal test. (3) Give the mitigation and the lasting fix.",
+   "hints": [
+    "Compute pods x (pool_size + max_overflow) before and after the scale-out.",
+    "Which log line or metric would confirm connection exhaustion?",
+    "Mitigate first (reduce pods or pool, roll back), then fix the budget and add an alert."
+   ],
+   "expected": "Before: 5 x 12 = 60 (fine). After: 12 x 12 = 144 > 100, so exhaustion. Test: DatabaseConnections metric at max and `too many connections` errors. Mitigate by scaling back or lowering pool size; fix by sizing the pool for max pods with headroom (and PgBouncer), plus alerts on connections.",
+   "checklist": [
+    "Computed 60 and 144",
+    "Hypothesis is specific and testable",
+    "Mitigation precedes root-cause fix",
+    "A guard or alert is part of the fix"
+   ],
+   "solution": [
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "before = 5 * (8 + 4)\nafter = 12 * (8 + 4)\nprint(before, after, 'limit 100')\nusable = 100 * 0.8\nprint('safe per pod at 12 pods:', int(usable // 12))   # 6"
+    },
+    {
+     "t": "md",
+     "text": "The 14:06 scale-out, not the 14:04 deploy, pushed worst-case connections from 60 to 144, above the 100 limit, so database-reading requests fail while static ones work. Confirm with the connections metric and `too many connections` log lines. **Mitigate:** reduce pods or the pool size, or roll the scale-out back. **Fix:** size pool_size + overflow so max pods x total stays under about 80 connections (6 per pod at 12 pods), consider PgBouncer, add an alert on connection count, and note in the postmortem that the deploy was a coincidence of timing."
+    }
+   ],
+   "explanation": "The nearest change (deploy) was not the cause; the multiplication after the scale-out was. Evidence (metrics and error text) separates correlation from cause.",
+   "extra": "What would you check if the metric showed connections well below the limit?"
+  }
+ ],
+ "interview": [
+  {
+   "id": "i1",
+   "level": 1,
+   "type": "scenario",
+   "question": "Production is slow. Walk me through how you start.",
+   "hint": "Scope before tools.",
+   "answer": "Clarify the symptom (what, since when, who). Ask what changed (deploys, config, schedules, provider incidents). Establish the blast radius: one endpoint, one region, everyone? Then look at metrics (latency percentiles, errors, saturation) before logs, form one hypothesis, run a minimal test, and mitigate (roll back or scale) if users are hurt, keeping evidence.",
+   "keyPoints": [
+    "Symptom precision",
+    "What changed",
+    "Blast radius",
+    "Metrics then logs",
+    "One hypothesis, minimal test"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Restart everything first.",
+     "why": "It erases evidence and may not address the cause."
+    }
+   ],
+   "followups": [
+    {
+     "q": "How does blast radius change where you look?",
+     "a": "Everyone affected suggests shared dependencies; one instance suggests a bad host; one endpoint suggests code or queries."
+    },
+    {
+     "q": "When do you mitigate before diagnosing?",
+     "a": "When users are being harmed and a safe, reversible action (rollback, failover) exists."
+    }
+   ]
+  },
+  {
+   "id": "i2",
+   "level": 2,
+   "type": "debugging",
+   "question": "A service cannot connect to a database in the same VPC and the client times out. How do you debug?",
+   "hint": "Walk the path.",
+   "answer": "Check the database is listening, then the security group (does it allow the client's SG on the port), route tables, NACLs in both directions (stateless, ephemeral ports), subnet placement, and VPC Flow Logs for REJECT. Use `nc -zv host port` from the client. Timeout implies dropping; refused implies nothing listening.",
+   "keyPoints": [
+    "Ordered layers",
+    "Security group versus NACL state",
+    "Timeout versus refused",
+    "Flow logs as evidence"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Open the security group to 0.0.0.0/0 to see if it works.",
+     "why": "It widens exposure and does not test the other layers; use the specific SG reference."
+    }
+   ],
+   "followups": [
+    {
+     "q": "Why can a NACL break return traffic?",
+     "a": "It is stateless: the reply uses an ephemeral port and needs an explicit outbound rule."
+    }
+   ]
+  },
+  {
+   "id": "i3",
+   "level": 2,
+   "type": "scenario",
+   "question": "A pod is in CrashLoopBackOff. What do you do?",
+   "hint": "Status, describe, previous logs.",
+   "answer": "`kubectl describe pod` for the last state, exit code and events; `kubectl logs --previous` for the crashed container's output. Common causes: missing env var, wrong command, read-only filesystem with no writable volume, probes firing before the app is ready. Fix the config, add a startupProbe if slow to start, redeploy, and watch the restart count.",
+   "keyPoints": [
+    "describe for state and events",
+    "--previous logs",
+    "Typical causes list",
+    "startupProbe for slow starts"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Delete the pod repeatedly until it works.",
+     "why": "The controller recreates the same failing pod; the cause is in its config."
+    }
+   ],
+   "followups": [
+    {
+     "q": "Exit code 137?",
+     "a": "Killed, commonly OOMKilled; compare memory usage with the limit."
+    }
+   ]
+  },
+  {
+   "id": "i4",
+   "level": 3,
+   "type": "debugging",
+   "question": "Latency p99 spikes right when traffic ramps, p50 stays normal. What are your hypotheses?",
+   "hint": "Tail versus baseline.",
+   "answer": "A tail without a baseline shift suggests queuing or outliers: connection pool saturation (requests wait for a connection), autoscaling lag (new capacity arrives minutes late), cold starts, GC pauses or lock waits. Test with pool metrics and timeout logs, scaling activity history, and traces showing time per span. Fix the specific cause: pool sizing with headroom, lower cooldown or predictive scaling, provisioned concurrency or SnapStart where supported.",
+   "keyPoints": [
+    "p50 versus p99 reading",
+    "Pool saturation",
+    "Autoscaling lag",
+    "Cold starts",
+    "Trace to confirm"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Increase the instance size.",
+     "why": "It may not touch a pool or scaling-delay problem."
+    }
+   ],
+   "followups": [
+    {
+     "q": "How would you prove pool exhaustion?",
+     "a": "Pool timeout errors, connection count at its limit, and request time spent waiting in a span before the query."
+    }
+   ]
+  },
+  {
+   "id": "i5",
+   "level": 3,
+   "type": "scenario",
+   "question": "A deploy pipeline starts failing with an authorisation error assuming an AWS role via OIDC on some branches only. Explain the likely cause and a safe fix.",
+   "hint": "Token claims versus trust policy.",
+   "answer": "The workflow's token `sub` includes the repo and ref (for example `repo:org/repo:ref:refs/heads/main`). If the role's trust policy only matches main, other branches are rejected; also check `permissions: id-token: write`. The safe fix is to match exactly the branches or environments that may deploy (not a wildcard for the whole repo on a production role) and keep `aud` as `sts.amazonaws.com`.",
+   "keyPoints": [
+    "sub claim contains ref",
+    "Trust policy condition",
+    "id-token: write permission",
+    "Least privilege on the pattern"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Use StringLike repo:org/repo:* everywhere.",
+     "why": "It lets any branch or pull request workflow assume the role."
+    }
+   ],
+   "followups": []
+  },
+  {
+   "id": "i6",
+   "level": 1,
+   "type": "conceptual",
+   "question": "What is blast radius and why do you assess it early?",
+   "hint": "Scope of damage.",
+   "answer": "Blast radius is how much of the system and how many users are affected. It guides the layer to suspect (host, service, region, shared dependency), the urgency and the mitigation (replace one instance versus fail over a region), and it keeps you from investigating a single user's request when everyone is affected.",
+   "keyPoints": [
+    "Scope of impact",
+    "Guides layer and urgency",
+    "Guides mitigation"
+   ],
+   "commonWrong": [
+    {
+     "answer": "It is the number of alerts that fired.",
+     "why": "Alerts are signals; blast radius is the real scope of impact."
+    }
+   ],
+   "followups": [
+    {
+     "q": "Give an example of narrowing it quickly.",
+     "a": "Compare error rate per AZ, per version and per endpoint to see what the failing subset shares."
+    }
+   ]
+  }
+ ],
+ "flashcards": [
+  {
+   "id": "f1",
+   "kind": "concept",
+   "front": "The repo's six diagnostic questions",
+   "back": "What changed; blast radius; metrics; logs; can you reproduce; minimal test."
+  },
+  {
+   "id": "f2",
+   "kind": "concept",
+   "front": "Timeout versus connection refused",
+   "back": "Refused: usually nothing listening (active rejection). Timeout: packets dropped or lost, often security group, NACL or route."
+  },
+  {
+   "id": "f3",
+   "kind": "definition",
+   "front": "Stateless firewall (NACL)",
+   "back": "Evaluates each direction separately, so return traffic on ephemeral ports (1024-65535) needs its own rule."
+  },
+  {
+   "id": "f4",
+   "kind": "concept",
+   "front": "Order of connectivity checks",
+   "back": "Listening, security group, route table, NACL, subnet placement, VPC Flow Logs."
+  },
+  {
+   "id": "f5",
+   "kind": "concept",
+   "front": "Pod troubleshooting sequence",
+   "back": "kubectl get pods, describe pod (events, last state), logs and logs --previous, debug if no shell."
+  },
+  {
+   "id": "f6",
+   "kind": "concept",
+   "front": "OOMKilled signature",
+   "back": "Reason OOMKilled, exit code 137: the container exceeded its memory limit."
+  },
+  {
+   "id": "f7",
+   "kind": "concept",
+   "front": "Worst-case DB connections",
+   "back": "pods x (pool_size + max_overflow). Keep it under max_connections with headroom, sized for maximum autoscaling."
+  },
+  {
+   "id": "f8",
+   "kind": "concept",
+   "front": "High p50 versus wide p99 gap",
+   "back": "High p50: baseline slow (queries, code). Wide gap: outliers (cold starts, GC, lock waits)."
+  },
+  {
+   "id": "f9",
+   "kind": "concept",
+   "front": "Why 'what changed?' first",
+   "back": "Most incidents follow a deploy, config change, schedule or external event; the nearest change is the first suspect, not a verdict."
+  },
+  {
+   "id": "f10",
+   "kind": "concept",
+   "front": "Lambda SnapStart support (check current docs)",
+   "back": "AWS docs list Java 11+, Python 3.12+ and .NET 8+, on published versions and aliases only."
+  }
+ ]
+}

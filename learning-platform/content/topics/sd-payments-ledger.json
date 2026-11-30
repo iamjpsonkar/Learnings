@@ -1,0 +1,1369 @@
+{
+  "id": "sd-payments-ledger",
+  "summary": "Design a payment gateway, a double-entry ledger and a digital wallet together: idempotency, UNKNOWN outcomes, authorise vs capture, zero-sum journals, holds, reversals and reconciliation.",
+  "minutes": 85,
+  "tags": [
+    "system design",
+    "payments",
+    "idempotency",
+    "double-entry ledger",
+    "digital wallet",
+    "reconciliation",
+    "saga"
+  ],
+  "sources": [
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/35-payment-gateway/README.md",
+      "note": "Scope, data, architecture and the multi-provider trade-off"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/35-payment-gateway/SOLUTION.md",
+      "note": "Intents, attempts, idempotency, UNKNOWN handling, callbacks, authorise/capture/refund, reconciliation"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/36-double-entry-ledger/README.md",
+      "note": "Scope, postings, partitioning and the sync-vs-async balance trade-off"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/36-double-entry-ledger/SOLUTION.md",
+      "note": "Zero-sum journals, posting algorithm, holds, reversals, FX, period close, reconciliation"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/37-digital-wallet/README.md",
+      "note": "Scope, wallet/transfer model, reservation trade-off"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/37-digital-wallet/SOLUTION.md",
+      "note": "Balances, internal transfer, withdrawal saga, funding, limits, statements"
+    }
+  ],
+  "recap": {
+    "summary": "A payment system turns unreliable external calls into safe state changes by giving every operation a stable reference, bounding every amount, recording each effect as one immutable balanced journal, and resolving ambiguity only from verified evidence. The wallet is a policy layer over the ledger, which stays the only financial truth.",
+    "keyPoints": [
+      "A timeout is UNKNOWN, not a decline: persist a stable provider reference before the call and resolve from callbacks, status queries or settlement files.",
+      "Idempotency stores a request hash with the key: replay returns the original result, a different request under the same key is an error.",
+      "Under the repo's assumptions, 100M payments/day is 1,157/s on average, 11,574/s at 10x peak, and about 57,870 events/s at peak.",
+      "Ledger journals use signed integer minor units and sum to zero separately in every currency; debit is positive and credit negative in the repo's convention.",
+      "Captures never exceed the authorisation and refunds never exceed captures; a late older callback never moves state backward.",
+      "Holds are a separate subledger: available = posted spendable - active holds; an UNKNOWN withdrawal keeps its hold.",
+      "Corrections are reversing journals; one business effect key makes at most one journal.",
+      "Lock accounts in sorted ID order; the wallet pseudocode locks wallet rows source-then-destination, which can deadlock, as demonstrated."
+    ],
+    "definitions": [
+      {
+        "term": "Idempotency key",
+        "meaning": "A caller-scoped token stored with a request hash so that a retry returns the original outcome instead of repeating the effect."
+      },
+      {
+        "term": "UNKNOWN attempt",
+        "meaning": "An external operation whose outcome is not yet proven; it stays pinned to the same provider reference until evidence arrives."
+      },
+      {
+        "term": "Journal",
+        "meaning": "An atomic set of postings whose signed amounts sum to zero in each currency."
+      },
+      {
+        "term": "Hold",
+        "meaning": "A reservation against available balance that is later captured into a journal or released."
+      },
+      {
+        "term": "Reconciliation",
+        "meaning": "Comparing internal state, ledger entries and external provider or bank records to find and repair differences."
+      }
+    ]
+  },
+  "sections": [
+    {
+      "id": "intro",
+      "kind": "intro",
+      "title": "Three designs, one money pipeline",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The repository documents three designs that fit together as layers: `35-payment-gateway`, `36-double-entry-ledger` and `37-digital-wallet` under `SYSTEM_DESIGN/system-design-examples/`. Each has a short README and a long `SOLUTION.md`.\n\n- The **gateway** talks to outside payment processors. Its job is to turn unreliable network calls into safe state changes.\n- The **ledger** is the record of financial truth: immutable, balanced journals.\n- The **wallet** is a product layer. It decides who may move money, then asks the ledger to record it.\n\nThis lesson teaches the ideas they share first (stable references, bounded state machines, immutable effects, evidence before conclusions) and then what is specific to each."
+        },
+        {
+          "t": "diagram",
+          "title": "How the three designs stack",
+          "direction": "LR",
+          "nodes": [
+            {
+              "id": "merchant",
+              "label": "Merchant / user",
+              "detail": "Calls the gateway to charge, or the wallet to pay and withdraw. Both send an idempotency key.",
+              "group": "edge"
+            },
+            {
+              "id": "gateway",
+              "label": "Payment gateway",
+              "detail": "Intent and attempt state machines, provider adapters, callbacks, reconciliation with provider reports.",
+              "group": "app"
+            },
+            {
+              "id": "wallet",
+              "label": "Digital wallet",
+              "detail": "Policy and workflow: KYC, limits, risk, transfers, withdrawals. Owns no money truth.",
+              "group": "app"
+            },
+            {
+              "id": "ledger",
+              "label": "Double-entry ledger",
+              "detail": "Source of financial truth: immutable zero-sum journals, holds, control balances.",
+              "group": "store"
+            },
+            {
+              "id": "provider",
+              "label": "Processor / bank",
+              "detail": "External systems. Slow, sometimes ambiguous, and never part of your database transaction.",
+              "group": "ext"
+            },
+            {
+              "id": "recon",
+              "label": "Reconciliation",
+              "detail": "Compares your state, your ledger and provider or bank files; opens cases for differences.",
+              "group": "async"
+            }
+          ],
+          "edges": [
+            [
+              "merchant",
+              "gateway",
+              "charge"
+            ],
+            [
+              "merchant",
+              "wallet",
+              "pay / withdraw"
+            ],
+            [
+              "gateway",
+              "provider",
+              "authorise / capture"
+            ],
+            [
+              "gateway",
+              "ledger",
+              "post effect"
+            ],
+            [
+              "wallet",
+              "ledger",
+              "post transfer"
+            ],
+            [
+              "wallet",
+              "provider",
+              "withdraw"
+            ],
+            [
+              "provider",
+              "recon",
+              "reports"
+            ],
+            [
+              "ledger",
+              "recon",
+              "journals"
+            ]
+          ],
+          "caption": "Dependencies as the repo draws them: wallet and gateway both end at the ledger; external rails are reconciled, never trusted blindly."
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "title": "How to read this lesson",
+          "text": "Sections marked *repo* come from the six files listed in the sources. Sections marked *supplement* add background or code that I wrote and ran; the repo does not contain that code. Numbers quoted from the repo are the notes' own assumptions, not universal constants."
+        }
+      ]
+    },
+    {
+      "id": "why",
+      "kind": "why",
+      "title": "Why money systems are different",
+      "level": "beginner",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Most web code can retry a failed call and move on. Money cannot. A retried charge is a duplicate charge, and a lost debit is missing money. Two facts make payments hard:\n\n1. **The network cannot tell you what happened.** If a call to a processor times out, the charge may have succeeded, failed, or still be in flight.\n2. **Your database transaction ends at your own process.** You can make your own state atomic, but you cannot make \"my database plus the bank\" atomic.\n\nThe repo's answer is the same in all three designs: give every operation a stable reference, store it before the network call, and decide only from authenticated evidence."
+        },
+        {
+          "t": "reveal",
+          "prompt": "A call to the payment processor times out. Your options: (a) mark the payment failed and let the customer retry, (b) retry immediately with a fresh request, (c) something else. What do you do?",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "**(c).** Mark the attempt `UNKNOWN`, keep the **same** provider reference, and resolve it from evidence: a signed callback, a status query by that reference, or a settlement report. The repo says it directly: \"A timeout is `UNKNOWN`, not decline.\" (a) can leave money taken for an order you cancelled; (b) can charge twice. Both treat silence as information it is not."
+            }
+          ],
+          "hint": "What does a timeout actually tell you about the remote side?"
+        }
+      ]
+    },
+    {
+      "id": "shared",
+      "kind": "concepts",
+      "title": "Four ideas all three designs share",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Read the three `SOLUTION.md` files side by side and the same four ideas recur. Learn them once and each design becomes a variation.\n\n1. **Stable reference plus idempotency.** A caller-scoped key (merchant, user or service) is stored with a hash of the request. Replay with the same key returns the original result; the same key with different parameters is an error.\n2. **Bounded state machines.** Amounts are integers in minor units, and totals are bounded: captures never exceed the authorisation, refunds never exceed captures, holds never exceed the available balance.\n3. **Immutable effects.** A finished money movement is one balanced journal. Corrections append a reversal; nothing is edited.\n4. **Evidence before conclusions.** An ambiguous outcome stays ambiguous (`UNKNOWN`, funds held) until verified evidence arrives."
+        },
+        {
+          "t": "compare",
+          "title": "What each design owns",
+          "columns": [
+            "Payment gateway",
+            "Double-entry ledger",
+            "Digital wallet"
+          ],
+          "rows": [
+            {
+              "label": "Owns",
+              "cells": [
+                "Payment intent, attempts, refunds and provider mappings",
+                "Accounts, journals, postings, holds and period state",
+                "Wallet, transfers, external operations, limits and beneficiaries"
+              ]
+            },
+            {
+              "label": "Atomic unit",
+              "cells": [
+                "One intent row with its attempt and outbox event",
+                "One journal transaction, all postings or none",
+                "One transfer plus its ledger journal (same cell) or a saga across cells"
+              ]
+            },
+            {
+              "label": "Idempotency scope",
+              "cells": [
+                "Merchant, endpoint and key; provider reference per attempt",
+                "Book, caller and key, plus unique external reference",
+                "User and key; `wallet-transfer:<id>` as ledger reference"
+              ]
+            },
+            {
+              "label": "Ambiguity handled",
+              "cells": [
+                "Provider timeout becomes `UNKNOWN`; query or reconcile",
+                "Retried cross-service post becomes one journal",
+                "Provider timeout keeps the withdrawal hold in place"
+              ]
+            },
+            {
+              "label": "Source of truth for money",
+              "cells": [
+                "No: references the ledger",
+                "Yes",
+                "No: the ledger is the only financial truth"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "tip",
+          "title": "Why the ledger is separate",
+          "text": "Gateways come and go per provider, and wallet products change monthly. Keeping one small, strict ledger underneath means every product inherits the same invariants, and an audit has one place to look."
+        }
+      ]
+    },
+    {
+      "id": "estimation",
+      "kind": "concepts",
+      "title": "Capacity estimation with exact arithmetic",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The repo states assumptions and rounds; here is the arithmetic written out. A day has 86,400 seconds. All sizes are decimal (1 KB = 1,000 bytes).\n\n**Payment gateway** (100 million payments/day, peak 10x, five events and three status reads per payment, 3 KB metadata per payment):\n\n| Quantity | Calculation | Average per s | Peak per s |\n|---|---|---|---|\n| Payments | 100,000,000 / 86,400 | 1,157 | 11,574 |\n| State and audit events | 1,157.4 x 5 | 5,787 | 57,870 |\n| Status reads | 1,157.4 x 3 | 3,472 | 34,722 |\n| Hot metadata growth | 100,000,000 x 3 KB | 300 GB/day | n/a |\n\nThe repo rounds peaks to \"about 12,000\" and \"near 60,000\". 300 GB/day matches its \"hundreds of GB/day before indexes, replicas...\"."
+        },
+        {
+          "t": "md",
+          "text": "**Ledger** (1 billion postings/day, 4 postings per transaction, 500 B per posting, 5 balance reads per transaction, peak 10x):\n\n| Quantity | Calculation | Average per s | Peak per s |\n|---|---|---|---|\n| Postings | 1,000,000,000 / 86,400 | 11,574 | 115,741 |\n| Transactions | 250,000,000 / 86,400 | 2,894 | 28,935 |\n| Balance reads | 1,250,000,000 / 86,400 | 14,468 | 144,676 |\n| Raw growth | 1,000,000,000 x 500 B | 500 GB/day | n/a |\n| Seven years | 500 GB x 365 x 7 | 1,277,500 GB = 1.2775 PB | n/a |\n\n**Wallet** (100 million operations/day, 4 postings and 10 reads per operation, 5 KB per operation, peak 10x):\n\n| Quantity | Average per s | Peak per s |\n|---|---|---|\n| Money commands (1,157.4) | 1,157 | 11,574 |\n| Ledger postings (x4) | 4,630 | 46,296 |\n| Balance and statement reads (x10) | 11,574 | 115,741 |\n| Growth: 100,000,000 x 5 KB | 500 GB/day | n/a |"
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "title": "What the numbers tell you",
+          "text": "None of these rates is extreme for a sharded database. The hard part is not throughput but correctness at each failure point, which is why the repo spends its pages on idempotency, locking order and reconciliation, and why it partitions the ledger by *book* so every journal still fits in one atomic boundary."
+        }
+      ]
+    },
+    {
+      "id": "gateway-flow",
+      "kind": "how",
+      "title": "Gateway flow: from intent to ledger",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The gateway keeps two records: the **intent** (what the merchant wants) and one or more **attempts** (what was actually sent to a provider). Everything below follows the repo's `35-payment-gateway/SOLUTION.md` workflow and architecture diagram."
+        },
+        {
+          "t": "stepper",
+          "title": "One payment, step by step",
+          "steps": [
+            {
+              "title": "1. Create the intent",
+              "text": "The merchant sends exact amount, currency and order reference with an `Idempotency-Key`. The intent and the idempotency record are written in one transaction. A client that timed out after commit retries and gets the same intent.",
+              "highlight": [
+                "api",
+                "intent"
+              ]
+            },
+            {
+              "title": "2. Tokenise the method",
+              "text": "Card or bank credentials go straight from the client to an isolated PCI vault via hosted fields. The merchant only ever sees a scoped token.",
+              "highlight": [
+                "vault"
+              ]
+            },
+            {
+              "title": "3. Confirm and route",
+              "text": "Confirm checks state, risk, velocity, limits and any step-up authentication. The router picks a capable, healthy processor, then **persists the attempt and a stable external request id before any network I/O**.",
+              "highlight": [
+                "intent",
+                "router"
+              ]
+            },
+            {
+              "title": "4. Send to the provider",
+              "text": "The adapter sends the authorise call with the stable id as the provider idempotency key. A definitive signed response moves the intent; a challenge returns `REQUIRES_ACTION`; a timeout or reset makes the attempt `UNKNOWN`.",
+              "highlight": [
+                "router",
+                "adapter",
+                "provider"
+              ]
+            },
+            {
+              "title": "5. Resolve from evidence",
+              "text": "A verified callback (deduplicated in the inbox), a status query by the same reference, or a settlement file resolves the same attempt. An older callback cannot move state backwards.",
+              "highlight": [
+                "provider",
+                "inbox",
+                "intent"
+              ]
+            },
+            {
+              "title": "6. Record the effect once",
+              "text": "Provider success posts one ledger journal under a unique reference derived from effect type, resource id and generation. A repeated call returns the same journal.",
+              "highlight": [
+                "intent",
+                "ledger"
+              ]
+            },
+            {
+              "title": "7. Reconcile",
+              "text": "Reconciliation compares provider operations, attempts, ledger effects and settlement or bank movement, opens cases for differences, and applies approved corrections.",
+              "highlight": [
+                "recon",
+                "ledger",
+                "provider"
+              ]
+            }
+          ],
+          "diagram": {
+            "direction": "LR",
+            "nodes": [
+              {
+                "id": "api",
+                "label": "API + idempotency",
+                "detail": "Authenticates the merchant and stores key plus request hash with the intent in one transaction.",
+                "group": "app"
+              },
+              {
+                "id": "intent",
+                "label": "Intent + attempts",
+                "detail": "State machine with authorised, captured and refunded amounts and a version.",
+                "group": "app"
+              },
+              {
+                "id": "vault",
+                "label": "PCI token vault",
+                "detail": "Isolated environment mapping opaque tokens to credentials; keeps PCI scope small.",
+                "group": "sec"
+              },
+              {
+                "id": "router",
+                "label": "Router",
+                "detail": "Chooses a provider by method, currency, region, cost and health; only before an attempt is sent.",
+                "group": "app"
+              },
+              {
+                "id": "adapter",
+                "label": "Provider adapter",
+                "detail": "Normalises one provider's quirks into the canonical state machine.",
+                "group": "app"
+              },
+              {
+                "id": "provider",
+                "label": "Processor",
+                "detail": "External system. Calls to it can time out in an ambiguous state.",
+                "group": "ext"
+              },
+              {
+                "id": "inbox",
+                "label": "Verified inbox",
+                "detail": "Stores provider event id and payload hash after signature checks; duplicates become no-ops.",
+                "group": "async"
+              },
+              {
+                "id": "ledger",
+                "label": "Ledger",
+                "detail": "Receives one uniquely referenced journal per proven effect.",
+                "group": "store"
+              },
+              {
+                "id": "recon",
+                "label": "Reconciler",
+                "detail": "Closes the gap between your database and external financial systems.",
+                "group": "async"
+              }
+            ],
+            "edges": [
+              [
+                "api",
+                "intent"
+              ],
+              [
+                "intent",
+                "router"
+              ],
+              [
+                "router",
+                "adapter"
+              ],
+              [
+                "adapter",
+                "provider"
+              ],
+              [
+                "provider",
+                "inbox",
+                "callback"
+              ],
+              [
+                "inbox",
+                "intent"
+              ],
+              [
+                "intent",
+                "ledger",
+                "effect"
+              ],
+              [
+                "provider",
+                "recon",
+                "reports"
+              ],
+              [
+                "ledger",
+                "recon"
+              ],
+              [
+                "vault",
+                "intent",
+                "token"
+              ]
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "auth-capture",
+      "kind": "concepts",
+      "title": "Authorise, capture, void, refund",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "A card payment is usually not one step. The repo models the lifecycle as separate operations, each with its own attempt and its own bound:"
+        },
+        {
+          "t": "tabs",
+          "tabs": [
+            {
+              "label": "Authorise",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "**Reserves** the payer's funds but is **not settlement**. Store the authorisation's expiry and rules. Declines are definitive; timeouts are `UNKNOWN`. A 3-D Secure style challenge returns `REQUIRES_ACTION`, and the result must be verified server to server, never from the browser redirect alone."
+                }
+              ]
+            },
+            {
+              "label": "Capture",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "Claims some or all of the authorised amount. The command conditionally claims the *remaining* authorised amount, creates a stable provider operation, and only increments `captured_amount` from **proven** success. Multiple or partial captures depend on the processor and method."
+                }
+              ]
+            },
+            {
+              "label": "Void",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "Releases an **uncaptured** authorisation. Once part is captured, only the uncaptured remainder can be voided; the captured part needs a refund."
+                }
+              ]
+            },
+            {
+              "label": "Refund",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "References a captured payment and validates the *cumulative* refunded amount and currency. It has its own state and attempts. A refund timeout is `UNKNOWN`: do not send another refund blindly. Fees, disputes, FX and payouts are separate ledger events, never edits to the original payment row."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "t": "reveal",
+          "prompt": "An intent is authorised for 100.00. The merchant captures 60.00 twice. What should the second capture do, and which invariant protects you?",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "It must be **rejected** (or limited to the remaining 40.00): 60 + 60 = 120 exceeds the 100 authorised. The invariant is \"total captures never exceed authorisation\", and the same shape holds for refunds against captures. The runnable gateway below enforces both."
+            }
+          ],
+          "hint": "Add up what has been captured before the new amount."
+        },
+        {
+          "t": "md",
+          "text": "The repo's invariants for the intent, in plain words: amounts are non-negative and bounded; captures at most authorisation; refunds at most captures; one provider operation maps to one stable external reference; provider success posts one uniquely referenced ledger transaction; only verified evidence resolves `UNKNOWN`; and state never moves backward on an older callback."
+        }
+      ]
+    },
+    {
+      "id": "code-gateway",
+      "kind": "code",
+      "title": "Runnable: idempotency, UNKNOWN and bounded amounts",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "This is a small in-memory model written for this lesson (not repo code). It shows request-hash idempotency, a timeout becoming `UNKNOWN`, inbox deduplication, a stale callback being ignored, and the capture and refund bounds. It uses integer minor units throughout."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import hashlib, json, logging\n\nlog = logging.getLogger(\"gateway\")\n\n\nclass Conflict(Exception):\n    pass\n\n\nRANK = {\"REQUIRES_METHOD\": 0, \"PROCESSING\": 1, \"AUTHORIZED\": 2,\n        \"PARTIALLY_CAPTURED\": 3, \"CAPTURED\": 4}\n\n\nclass Gateway:\n    def __init__(self):\n        self.intents, self.attempts = {}, {}\n        self.idem, self.inbox = {}, {}\n\n    @staticmethod\n    def _hash(obj):\n        return hashlib.sha256(json.dumps(obj, sort_keys=True).encode()).hexdigest()\n\n    def _once(self, merchant, endpoint, key, cmd, fn):\n        slot, h = (merchant, endpoint, key), self._hash(cmd)\n        if slot in self.idem:\n            prior_hash, response = self.idem[slot]\n            if prior_hash != h:\n                raise Conflict(\"idempotency key reused with different parameters\")\n            log.info(\"idempotent replay merchant=%s endpoint=%s\", merchant, endpoint)\n            return response\n        response = fn()\n        self.idem[slot] = (h, response)\n        return response\n\n    def create(self, merchant, amount_minor, currency, key):\n        assert isinstance(amount_minor, int) and amount_minor > 0   # integer minor units\n        def run():\n            iid = f\"pi_{len(self.intents) + 1}\"\n            self.intents[iid] = dict(amount=amount_minor, currency=currency,\n                                     state=\"REQUIRES_METHOD\", authorized=0,\n                                     captured=0, refunded=0)\n            return iid\n        return self._once(merchant, \"create\", key, [amount_minor, currency], run)\n\n    def authorize(self, iid, provider_result):\n        # provider_result: \"OK\", \"DECLINED\" or None (timeout / connection reset)\n        intent = self.intents[iid]\n        ext_id = f\"{iid}:authorize:1\"            # stable provider reference, persisted BEFORE the call\n        if provider_result == \"OK\":\n            intent.update(state=\"AUTHORIZED\", authorized=intent[\"amount\"])\n            self.attempts[ext_id] = \"SUCCEEDED\"\n        elif provider_result == \"DECLINED\":\n            self.attempts[ext_id] = \"DECLINED\"\n        else:\n            intent[\"state\"] = \"PROCESSING\"       # NOT a decline: outcome unknown\n            self.attempts[ext_id] = \"UNKNOWN\"\n            log.warning(\"attempt %s is UNKNOWN; scheduling status query\", ext_id)\n        return self.attempts[ext_id]\n\n    def callback(self, provider, event_id, body, iid, new_state):\n        h = self._hash(body)\n        if (provider, event_id) in self.inbox:\n            if self.inbox[(provider, event_id)] != h:\n                raise Conflict(\"same event id, different payload\")\n            return \"duplicate\"\n        self.inbox[(provider, event_id)] = h\n        intent = self.intents[iid]\n        if RANK[new_state] <= RANK[intent[\"state\"]]:\n            return \"stale\"                        # older evidence never moves state backwards\n        intent[\"state\"] = new_state\n        if new_state == \"AUTHORIZED\":\n            intent[\"authorized\"] = intent[\"amount\"]\n            self.attempts[f\"{iid}:authorize:1\"] = \"SUCCEEDED\"\n        return \"applied\"\n\n    def capture(self, iid, amount):\n        i = self.intents[iid]\n        if i[\"state\"] not in (\"AUTHORIZED\", \"PARTIALLY_CAPTURED\"):\n            raise Conflict(f\"cannot capture in state {i['state']}\")\n        if i[\"captured\"] + amount > i[\"authorized\"]:\n            raise Conflict(\"captures would exceed authorization\")\n        i[\"captured\"] += amount\n        i[\"state\"] = \"CAPTURED\" if i[\"captured\"] == i[\"authorized\"] else \"PARTIALLY_CAPTURED\"\n\n    def refund(self, iid, amount):\n        i = self.intents[iid]\n        if i[\"refunded\"] + amount > i[\"captured\"]:\n            raise Conflict(\"refunds would exceed captures\")\n        i[\"refunded\"] += amount\n\n\ng = Gateway()\na = g.create(\"m1\", 10000, \"INR\", key=\"k1\")\nassert g.create(\"m1\", 10000, \"INR\", key=\"k1\") == a          # retry after timeout: same intent\ntry:\n    g.create(\"m1\", 20000, \"INR\", key=\"k1\")                   # same key, different amount\nexcept Conflict as e:\n    print(\"rejected:\", e)\n\nprint(g.authorize(a, None), g.intents[a][\"state\"])           # timeout -> UNKNOWN, not DECLINED\nprint(g.callback(\"psp\", \"evt-1\", {\"s\": \"auth\"}, a, \"AUTHORIZED\"))   # verified evidence resolves it\nprint(g.callback(\"psp\", \"evt-1\", {\"s\": \"auth\"}, a, \"AUTHORIZED\"))   # duplicate delivery\ng.capture(a, 6000)\ntry:\n    g.capture(a, 6000)                                       # 12000 > 10000 authorized\nexcept Conflict as e:\n    print(\"rejected:\", e)\ng.capture(a, 4000)\nprint(g.callback(\"psp\", \"evt-2\", {\"s\": \"auth-late\"}, a, \"AUTHORIZED\"))  # late older callback\ng.refund(a, 2500)\ntry:\n    g.refund(a, 8000)                                        # 10500 > 10000 captured\nexcept Conflict as e:\n    print(\"rejected:\", e)\nprint(g.intents[a])\nassert g.intents[a][\"state\"] == \"CAPTURED\" and g.intents[a][\"refunded\"] == 2500",
+          "caption": "Gateway model: idempotency keys, UNKNOWN, inbox dedupe, bounded capture and refund"
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "title": "What is simplified",
+          "text": "A real gateway wraps each method in a database transaction, stores the attempt before calling the provider, and runs a status-query worker for `UNKNOWN` attempts. Here those are collapsed into dictionary updates so the invariants stay visible."
+        }
+      ]
+    },
+    {
+      "id": "ledger",
+      "kind": "concepts",
+      "title": "The ledger: zero-sum journals and holds",
+      "level": "advanced",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The repo's convention: each posting is a **signed integer in minor units**, debit positive and credit negative. For every journal and for each currency separately, the signed amounts sum to zero. Money is never a float. Debit and credit do not mean plus and minus *to the customer*: the account type decides the normal balance. A wallet balance is a **liability** to the user, so it normally sits on the credit side."
+        },
+        {
+          "t": "md",
+          "text": "The repo's illustrative top-up of INR 1,000 with a INR 20 processor fee (amounts in paise):\n\n```text\nDebit  Processor receivable (asset)      +102000\nCredit Customer wallet liability         -100000\nCredit Processor fee payable/liability     -2000\nSum                                            0\n```\n\n102,000 - 100,000 - 2,000 = 0. The note adds that finance defines the real chart and templates; this is an illustration, not accounting policy."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import logging\nfrom collections import defaultdict\n\nlog = logging.getLogger(\"ledger\")\n\n\nclass LedgerError(Exception):\n    pass\n\n\nclass Ledger:\n    # Convention (as in the repo): debit = positive, credit = negative, integer minor units.\n    def __init__(self):\n        self.currency = {}                 # account -> its single currency\n        self.by_ref = {}                   # external reference -> (entries, tx_id)\n        self.postings = []                 # immutable: (tx_id, line, account, signed_minor)\n        self.balance = defaultdict(int)    # derived \"control\" balance per account\n\n    def open(self, account, currency):\n        self.currency[account] = currency\n\n    def post(self, ref, entries):\n        key = tuple(entries)\n        if ref in self.by_ref:             # same business effect -> same journal\n            prior, tx_id = self.by_ref[ref]\n            if prior != key:\n                raise LedgerError(\"reference reused with different entries\")\n            log.info(\"duplicate post ref=%s -> tx=%s\", ref, tx_id)\n            return tx_id\n        if len(entries) < 2:\n            raise LedgerError(\"a journal needs at least two entries\")\n        totals = defaultdict(int)\n        for account, amount in entries:\n            if account not in self.currency:\n                raise LedgerError(f\"unknown account {account}\")\n            if not isinstance(amount, int) or amount == 0:\n                raise LedgerError(\"amounts must be non-zero integers\")\n            totals[self.currency[account]] += amount\n        unbalanced = {c: s for c, s in totals.items() if s != 0}\n        if unbalanced:                     # must balance in EACH currency\n            raise LedgerError(f\"unbalanced by currency: {unbalanced}\")\n        tx_id = len(self.by_ref) + 1\n        for line, (account, amount) in enumerate(entries):\n            self.postings.append((tx_id, line, account, amount))\n            self.balance[account] += amount\n        self.by_ref[ref] = (key, tx_id)\n        log.info(\"posted tx=%s ref=%s lines=%d\", tx_id, ref, len(entries))\n        return tx_id\n\n    def reverse(self, tx_id, key):         # append negated copy; never edit history\n        entries = tuple((a, -amt) for t, _, a, amt in self.postings if t == tx_id)\n        return self.post(f\"reversal:{key}\", entries)\n\n    def recompute(self, account):          # balance derived from immutable postings\n        return sum(amt for _, _, a, amt in self.postings if a == account)\n\n\nL = Ledger()\nfor acct, cur in [(\"processor_receivable\", \"INR\"), (\"wallet_liability\", \"INR\"),\n                  (\"fee_payable\", \"INR\"), (\"fx_position_usd\", \"USD\"), (\"fx_position_inr\", \"INR\")]:\n    L.open(acct, cur)\n\n# INR 1,000.00 top-up with a INR 20.00 fee, in paise (the repo's illustrative journal)\ntopup = ((\"processor_receivable\", 102000), (\"wallet_liability\", -100000), (\"fee_payable\", -2000))\ntx = L.post(\"topup:abc\", topup)\nassert L.post(\"topup:abc\", topup) == tx            # retry returns the same journal\nprint(\"balances:\", dict(L.balance))\n\nfor bad in [((\"processor_receivable\", 100), (\"wallet_liability\", -99)),          # does not sum to zero\n            ((\"processor_receivable\", 100), (\"fx_position_usd\", -100))]:        # INR +100 vs USD -100\n    try:\n        L.post(\"bad:\" + str(bad[0][1]), bad)\n    except LedgerError as e:\n        print(\"rejected:\", e)\n\nrev = L.reverse(tx, \"topup:abc\")\nassert all(L.balance[a] == 0 for a in L.currency if a in (\"processor_receivable\", \"wallet_liability\", \"fee_payable\"))\nassert L.reverse(tx, \"topup:abc\") == rev            # a repeated reversal is deduplicated\nassert len(L.postings) == 6                         # history grew, nothing was edited\nassert all(L.balance[a] == L.recompute(a) for a in L.currency)\nprint(\"postings:\", len(L.postings), \"reversal tx:\", rev)",
+          "caption": "Ledger model: per-currency zero-sum check, external-reference idempotency, reversal"
+        },
+        {
+          "t": "md",
+          "text": "**Holds** are different from posted money. A card or withdrawal hold is not final accounting, so the repo keeps a strongly consistent hold subledger: `availableBalance = postedSpendableBalance - sum(activeHolds)`. Capture turns a hold into a normal balanced journal; release or expiry changes hold state exactly once."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "class WalletError(Exception):\n    pass\n\n\nclass Wallet:\n    def __init__(self, booked_minor):\n        self.booked = booked_minor\n        self.holds = {}                       # hold_id -> {\"amount\": int, \"state\": str}\n\n    def available(self):\n        return self.booked - sum(h[\"amount\"] for h in self.holds.values() if h[\"state\"] == \"ACTIVE\")\n\n    def create_hold(self, hold_id, amount):\n        if hold_id in self.holds:             # idempotent on the stable hold id\n            return self.holds[hold_id][\"state\"]\n        if self.available() < amount:\n            raise WalletError(\"insufficient available balance\")\n        self.holds[hold_id] = {\"amount\": amount, \"state\": \"ACTIVE\"}\n        return \"ACTIVE\"\n\n    def capture(self, hold_id, actual):       # proven settlement: becomes a normal journal\n        h = self.holds[hold_id]\n        if h[\"state\"] == \"CAPTURED\":\n            return                            # duplicate settlement evidence: no second debit\n        if h[\"state\"] != \"ACTIVE\" or actual > h[\"amount\"]:\n            raise WalletError(\"hold cannot be captured\")\n        self.booked -= actual\n        h[\"state\"] = \"CAPTURED\"               # unused remainder is released with the hold\n\n    def release(self, hold_id):               # definitive rejection / cancel\n        h = self.holds[hold_id]\n        if h[\"state\"] == \"ACTIVE\":\n            h[\"state\"] = \"RELEASED\"\n\n\nw = Wallet(booked_minor=100000)               # INR 1,000.00\nw.create_hold(\"wd-1\", 30000 + 1000)           # withdrawal 300.00 + max fee 10.00\nprint(\"available after hold:\", w.available())  # 69000\nassert w.available() == 69000\n\n# provider timed out: outcome UNKNOWN, so the hold STAYS ACTIVE\ntry:\n    w.create_hold(\"purchase-9\", 80000)        # user tries to spend the same money\nexcept WalletError as e:\n    print(\"rejected while UNKNOWN:\", e)\n\nw.capture(\"wd-1\", 30500)                      # verified settlement: amount 300.00 + actual fee 5.00\nw.capture(\"wd-1\", 30500)                      # duplicate evidence changes nothing\nprint(\"booked:\", w.booked, \"available:\", w.available())\nassert w.booked == 69500 and w.available() == 69500",
+          "caption": "Holds: a withdrawal that times out keeps funds unavailable"
+        },
+        {
+          "t": "expand",
+          "title": "Foreign exchange and cross-book transfers",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "**FX.** Never sum different currencies. An FX trade is two balanced groups: USD entries that sum to zero among themselves and EUR entries that sum to zero among themselves, through per-currency clearing or position accounts. Store source and target integer amounts, scales, and the quote id and timestamp, not just a floating rate. Rounding differences go to a designated rounding account.\n\n**Cross-book.** All entries of one journal must share one atomic database boundary, so the repo shards by tenant or legal book. A movement between books is two independently balanced journals through a clearing workflow, reconciled afterwards, not one unbalanced write per shard. The wallet note calls the result a saga that exposes `PROCESSING`."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "wallet",
+      "kind": "concepts",
+      "title": "Wallet transfers and withdrawals",
+      "level": "advanced",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The wallet adds product rules on top of the ledger. Its balance model from the repo:\n\n```text\nbookedBalance    = ledger balance of wallet account\nactiveHolds      = withdrawal/purchase reservations not settled or released\navailableBalance = booked spendable amount - activeHolds - compliance locks\n```\n\n**Internal transfer** (same ledger cell): evaluate risk and limits, lock both wallets and ledger accounts, recheck available balance, post one balanced debit/credit journal under reference `wallet-transfer:<transfer id>`, and mark the transfer `COMPLETED` with the ledger id in the same transaction.\n\n**External withdrawal**: create the operation and an active ledger hold atomically, persist a stable provider reference, mark `SENT` durably, then call the provider. Definitive success captures the hold into a withdrawal-plus-fee journal; definitive rejection releases it; a timeout moves to `UNKNOWN` and the hold stays."
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "title": "Verified issue in the wallet transfer pseudocode",
+          "text": "In `37-digital-wallet/SOLUTION.md` section 8, `transfer()` calls `wallets.getForUpdate(command.sourceWallet)` and then `wallets.getForUpdate(command.destinationWallet)`. That locks the two wallet rows in source-then-destination order. Two opposing transfers (A to B and B to A) each take their first lock and wait for the other: a lock-order deadlock. Only the later `ledger.lockAccountsSorted(...)` call is sorted, and the prose right after the pseudocode says to lock by ID, not by source/destination order. So the pseudocode contradicts its own rule; sort the wallet ids before locking. The demo below reproduces the hang and the fix."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import threading, time\n\nLOCKS = {\"A\": threading.Lock(), \"B\": threading.Lock()}\n\n\ndef transfer(src, dst, results, name, ordered):\n    first, second = sorted([src, dst]) if ordered else (src, dst)   # fix: lock by ID\n    if not LOCKS[first].acquire(timeout=2):\n        results[name] = \"timeout on first lock\"\n        return\n    try:\n        time.sleep(0.1)                                            # widen the race window\n        if LOCKS[second].acquire(timeout=0.5):\n            LOCKS[second].release()\n            results[name] = \"done\"\n        else:\n            results[name] = \"deadlock (gave up waiting)\"\n    finally:\n        LOCKS[first].release()\n\n\ndef run(ordered):\n    results = {}\n    t1 = threading.Thread(target=transfer, args=(\"A\", \"B\", results, \"A->B\", ordered))\n    t2 = threading.Thread(target=transfer, args=(\"B\", \"A\", results, \"B->A\", ordered))\n    t1.start(); t2.start(); t1.join(); t2.join()\n    return results\n\n\nprint(\"source-then-destination order:\", run(ordered=False))\nprint(\"sorted order                 :\", run(ordered=True))\nassert run(ordered=True) == {\"A->B\": \"done\", \"B->A\": \"done\"}",
+          "caption": "Opposing transfers: deadlock with source-then-destination locking, fine with sorted locking"
+        },
+        {
+          "t": "reveal",
+          "prompt": "Why does the wallet keep funds held while a withdrawal is UNKNOWN, rather than releasing them after a timeout?",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "Because the provider may have paid out. If you release the hold on elapsed time alone, the user can spend the same money again while the bank also delivers it, and both succeed. The repo says releasing \"merely because a timeout elapsed can let both user and provider spend the same money\". Funds stay unavailable until authenticated evidence or reconciliation settles the outcome, or until a tightly controlled, explicit maximum-risk policy applies."
+            }
+          ],
+          "hint": "Who might still move that money?"
+        }
+      ]
+    },
+    {
+      "id": "tradeoffs",
+      "kind": "advanced",
+      "title": "Trade-offs, failures and reconciliation",
+      "level": "advanced",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "compare",
+          "title": "Key trade-offs the three briefs name",
+          "columns": [
+            "What you gain",
+            "What it costs"
+          ],
+          "rows": [
+            {
+              "label": "Multi-provider routing (gateway)",
+              "cells": [
+                "Higher availability and negotiating power",
+                "Harder reconciliation, behaviour parity and compliance"
+              ]
+            },
+            {
+              "label": "Synchronous balances (ledger)",
+              "cells": [
+                "Current balance, safe spend checks",
+                "Constrains partitioning; one writer per book"
+              ]
+            },
+            {
+              "label": "Asynchronous projections (ledger)",
+              "cells": [
+                "Scales reads and statements",
+                "Consumers must be lag-aware; never authorise spend from them"
+              ]
+            },
+            {
+              "label": "Available-balance reservations (wallet)",
+              "cells": [
+                "Safe with slow providers",
+                "More complex balance semantics and expiry handling"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "md",
+          "text": "Reconciliation is the safety net for what transactions cannot cover. The repo compares the whole chain:\n\n```text\nprovider operation <-> internal attempt/state <-> ledger effect\n<-> fee/settlement/payout entries <-> bank movement\n```\n\nIt classifies differences (missing internal, missing provider, amount or currency mismatch, duplicate, state mismatch, settlement mismatch), applies only safe idempotent repairs automatically, and requires approval and immutable evidence for money-changing adjustments."
+        },
+        {
+          "t": "md",
+          "text": "| Failure | Correct behaviour |\n|---|---|\n| Client retries after timeout | Same merchant key returns the original resource |\n| Provider timeout or reset | Attempt is `UNKNOWN`; query or reconcile the same reference |\n| Provider callback repeats | Inbox id and hash make it a no-op |\n| Callback arrives before the API response | Same attempt state machine accepts the newest evidence |\n| Ledger call repeats | Unique effect reference posts one balanced journal |\n| Webhook endpoint fails | Payment stays committed; delivery retries or dead-letters |\n| Region partitions | Fence the old leader; favour consistency for money transitions |"
+        },
+        {
+          "t": "expand",
+          "title": "Routing and retry policy (gateway)",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "Route only among processors capable of the method, currency, region, merchant category and capture or refund semantics, then optimise for approval, latency, cost and capacity. Retry transport errors **only with the same provider idempotency key**. Do **not** reroute an ambiguous authorisation to a second provider, because both may succeed. A technical failure proven not to have created an effect may start a new generation or provider. Declines are retried only where network and card-scheme rules allow."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mistakes",
+      "kind": "mistakes",
+      "title": "Common mistakes, in one paragraph",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Most payment bugs come from treating an ambiguous result as a certain one, or from mutating history instead of appending to it. The five mistakes below are drawn from that: floats for money, timeout as failure, editing posted entries, crediting from a browser redirect, and authorising spend from a stale projection. Each has a concrete fix in the interactive list."
+        }
+      ]
+    },
+    {
+      "id": "best-practices",
+      "kind": "best-practices",
+      "title": "Design checklist",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "- Integer minor units plus an explicit currency everywhere; never mix currencies in one balance.\n- Merchant- or user-scoped idempotency with a request hash; same key with different parameters is an error.\n- Persist the attempt and a stable provider reference **before** the network call.\n- Treat timeouts as `UNKNOWN`; resolve only from verified evidence.\n- One balanced, uniquely referenced journal per financial effect; reverse, never edit.\n- Lock accounts in sorted ID order; keep a journal inside one atomic boundary.\n- Use transactional outbox and inbox; deliver at least once and deduplicate by stable reference.\n- Reconcile continuously and treat money and compliance correctness as higher priority than statements and notifications when degrading."
+        }
+      ]
+    },
+    {
+      "id": "related",
+      "kind": "related",
+      "title": "Where to go next",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The same hold, expire and confirm pattern appears in seat and room booking, and the order flow uses the gateway and inventory as steps in a saga. Revisit `sd-services-events` for outbox and inbox basics and `database-design` for isolation levels and locking."
+        }
+      ]
+    }
+  ],
+  "mistakes": [
+    {
+      "id": "m1",
+      "title": "Using floats for money",
+      "wrong": "Store 19.99 as a binary float and add amounts up.",
+      "why": "Binary floats cannot represent most decimal fractions exactly, so sums drift and totals stop balancing. Different currencies also have different scales.",
+      "fix": "Store integer minor units (paise, cents) plus an ISO currency and its scale."
+    },
+    {
+      "id": "m2",
+      "title": "Treating a timeout as a decline",
+      "wrong": "The provider call timed out, so mark failed and let the customer pay again.",
+      "why": "The charge may have succeeded. A fresh attempt or a reroute can charge twice.",
+      "fix": "Mark the attempt UNKNOWN, keep the same stable reference, and query or reconcile before any new effect."
+    },
+    {
+      "id": "m3",
+      "title": "Editing or deleting posted entries",
+      "wrong": "A wrong journal is fixed by updating its amounts.",
+      "why": "History must stay immutable for audit, and projections built on sequences would diverge.",
+      "fix": "Append a reversing journal linked to the original, with its own unique reference, then post the correct one."
+    },
+    {
+      "id": "m4",
+      "title": "Crediting from the browser redirect",
+      "wrong": "The customer returned to the success URL, so credit the wallet or issue the ticket.",
+      "why": "A redirect is unauthenticated and can be forged or lost. Callbacks can also arrive before or after it.",
+      "fix": "Act only on a provider-signed callback or a server-side status query that matches amount, currency and reference."
+    },
+    {
+      "id": "m5",
+      "title": "Authorising spend from an eventual projection",
+      "wrong": "Check the cached read-model balance before allowing a withdrawal.",
+      "why": "Projections lag. Two concurrent spends can each see enough funds.",
+      "fix": "Authorise against the ledger's control state under a lock, with active holds subtracted."
+    }
+  ],
+  "quiz": [
+    {
+      "id": "q1",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "After a payment processor call times out, it is safe to treat the payment as declined and send a new request with a new reference.",
+      "answer": false,
+      "explain": "A timeout does not tell you whether the processor acted. The repo says a timeout is UNKNOWN, not a decline; a second request with a new reference can create a second charge.",
+      "hint": "What does a timeout actually prove?"
+    },
+    {
+      "id": "q2",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "Why does the repo store money as integer minor units plus a currency?",
+      "options": [
+        "It makes database indexes smaller",
+        "Floats cannot represent most decimal amounts exactly, and currencies have different scales",
+        "Providers refuse decimal numbers",
+        "It lets different currencies be added together"
+      ],
+      "answer": 1,
+      "wrong": {
+        "0": "Index size is not the reason.",
+        "2": "Providers accept decimals in various forms; the concern is your own accuracy.",
+        "3": "The opposite is true: currencies are never summed together."
+      },
+      "explain": "Exact integer arithmetic keeps journals zero-sum, and an explicit currency and scale prevents silently mixing money.",
+      "hint": "Think about 0.1 + 0.2 in a float."
+    },
+    {
+      "id": "q3",
+      "type": "mcq",
+      "kind": "debug",
+      "difficulty": 2,
+      "prompt": "This idempotency handler has a bug. What is it?",
+      "code": {
+        "lang": "python",
+        "code": "store = {}\n\ndef create(key, amount):\n    if key in store:\n        return store[key]          # replay\n    store[key] = {\"amount\": amount}\n    return store[key]"
+      },
+      "options": [
+        "It should hash the key instead of storing it",
+        "It returns the stored response without checking that the new request matches the original",
+        "It should raise an error on every replay",
+        "It stores the response before running the operation"
+      ],
+      "answer": 1,
+      "wrong": {
+        "0": "Hashing the key is irrelevant here.",
+        "2": "Replays with the same request should return the original response.",
+        "3": "The order shown is fine for this question; the missing hash comparison is the defect."
+      },
+      "explain": "The repo requires the stored request hash to match; reusing a key with different parameters is an error. Without the check, a second call with a different amount silently returns the first result.",
+      "hint": "Compare what is stored with what is received."
+    },
+    {
+      "id": "q4",
+      "type": "multi",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "Which statements are ledger invariants in the repo's design?",
+      "options": [
+        "For each currency, the signed amounts of a journal sum to zero",
+        "Posted transactions are corrected by updating their entries",
+        "A business effect key creates at most one journal",
+        "Debit always means a positive balance for the customer",
+        "Corrections append a reversing transaction linked to the original"
+      ],
+      "answer": [
+        0,
+        2,
+        4
+      ],
+      "wrong": {
+        "1": "Entries never update after posting.",
+        "3": "Debit and credit do not inherently mean plus or minus to the customer; account type defines normal balance."
+      },
+      "explain": "Zero-sum per currency, one journal per effect key, and append-only reversal are all stated invariants.",
+      "hint": "Which options keep history immutable?"
+    },
+    {
+      "id": "q5",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 2,
+      "prompt": "Two simultaneous wallet transfers, A to B and B to A, intermittently hang. Each locks its source wallet first. What is the correct fix?",
+      "options": [
+        "Lock wallet and ledger accounts in sorted ID order for both transfers",
+        "Use a larger timeout on every lock",
+        "Lock the destination before the source",
+        "Skip locking and rely on the balance check"
+      ],
+      "answer": 0,
+      "wrong": {
+        "1": "A longer timeout only delays the failure.",
+        "2": "Destination-first deadlocks against source-first callers in exactly the same way.",
+        "3": "Without locks, concurrent debits can overspend."
+      },
+      "explain": "A global lock order removes the circular wait. Reversing the order just moves the problem to the other direction.",
+      "hint": "A circular wait needs two different lock orders."
+    },
+    {
+      "id": "q6",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "Authorising a card payment moves money to the merchant.",
+      "answer": false,
+      "explain": "Authorisation reserves payer funds but is not settlement. Capture claims the money and settlement moves it.",
+      "hint": "Which step is called settlement?"
+    },
+    {
+      "id": "q7",
+      "type": "short",
+      "kind": "concept",
+      "difficulty": 3,
+      "prompt": "In the gateway design, which stored value makes a repeated cross-service ledger post create exactly one balanced transaction? (two or three words)",
+      "accept": [
+        "external reference",
+        "idempotency key",
+        "unique reference",
+        "ledger key",
+        "effect reference"
+      ],
+      "modelAnswer": "A unique external reference (effect type, resource id, generation) on the ledger transaction.",
+      "explain": "The ledger deduplicates on a unique reference derived from effect type, resource id and generation, so a repeated call returns the same journal rather than posting twice.",
+      "hint": "It is derived from effect type, resource id and generation."
+    },
+    {
+      "id": "q8",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 3,
+      "prompt": "After an intent is CAPTURED, an older 'authorised' callback with a new event id arrives. What should the gateway do?",
+      "options": [
+        "Move the intent back to AUTHORIZED",
+        "Record it in the inbox but not move state backwards, opening a reconciliation case only if it contradicts",
+        "Delete the intent and start again",
+        "Reject with HTTP 500 so the provider retries forever"
+      ],
+      "answer": 1,
+      "wrong": {
+        "0": "That would undo a capture.",
+        "2": "Never discard financial state.",
+        "3": "Callbacks should be acknowledged after durable processing; a retry storm helps nobody."
+      },
+      "explain": "State never moves backward from an older callback; the event is recorded and dedupe-safe, and a genuine contradiction goes to reconciliation rather than guessing.",
+      "hint": "Which direction may state move?"
+    },
+    {
+      "id": "q9",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 3,
+      "prompt": "Using the repo's assumptions (100M payments/day, 10x peak, 5 events per payment), what is the closest peak event rate?",
+      "options": [
+        "About 5,800 per second",
+        "About 11,600 per second",
+        "About 58,000 per second",
+        "About 580,000 per second"
+      ],
+      "answer": 2,
+      "wrong": {
+        "0": "That is the average, not the peak.",
+        "1": "That is the peak payment rate, before multiplying by events.",
+        "3": "An extra factor of 10."
+      },
+      "explain": "100,000,000 / 86,400 = 1,157.4 payments/s; times 10 for peak = 11,574; times 5 events = 57,870, about 58,000 per second.",
+      "hint": "Peak payments first, then events."
+    },
+    {
+      "id": "q10",
+      "type": "tf",
+      "kind": "scenario",
+      "difficulty": 3,
+      "prompt": "A regional cache of wallet balances, clearly labelled as stale, is acceptable for authorising a withdrawal.",
+      "answer": false,
+      "explain": "The repo says never authorise spend from an eventual projection. Strong reads use ledger control state and active holds.",
+      "hint": "Which source is authoritative for spend?"
+    }
+  ],
+  "exercises": [
+    {
+      "id": "e1",
+      "title": "Classify the outcome",
+      "difficulty": 1,
+      "kind": "scenario",
+      "objective": "Decide the next action for five provider outcomes.",
+      "concepts": [
+        "UNKNOWN",
+        "idempotency",
+        "evidence"
+      ],
+      "statement": "For each outcome decide: resolve, retry with the same key, or start a new attempt. (1) Signed decline. (2) HTTP timeout on authorise. (3) Duplicate callback with the same event id and payload. (4) Same event id but a different payload hash. (5) Refund request timed out.",
+      "hints": [
+        "Which outcomes are definitive?",
+        "Which ones leave the remote effect unknown?",
+        "What does the inbox store to detect case 4?"
+      ],
+      "expected": "A short table with an action and a reason for each.",
+      "checklist": [
+        "Timeouts are UNKNOWN",
+        "Same stable reference on retry",
+        "A mismatching hash is an error, not a no-op"
+      ],
+      "solution": [
+        {
+          "t": "md",
+          "text": "| Outcome | Action |\n|---|---|\n| Signed decline | Definitive. Mark attempt DECLINED. A new attempt only under network or card rules |\n| Authorise timeout | UNKNOWN. Query by the same reference; no new attempt |\n| Duplicate callback | No-op, acknowledge |\n| Same id, different payload | Reject and investigate (possible tampering or adapter bug) |\n| Refund timeout | UNKNOWN. Query; never send a new refund blindly |"
+        }
+      ],
+      "explanation": "Only a verified, definitive result changes state. Silence leaves state unknown, and the inbox hash distinguishes a harmless repeat from a conflicting claim."
+    },
+    {
+      "id": "e2",
+      "title": "Write a balanced-journal check",
+      "difficulty": 2,
+      "kind": "code",
+      "objective": "Implement the zero-sum-per-currency rule.",
+      "concepts": [
+        "double entry",
+        "currency",
+        "integers"
+      ],
+      "statement": "Implement `is_balanced(entries, currency_of)` where `entries` is a list of `(account, signed_minor_amount)`. It returns True only if the amounts of every currency sum to zero, every amount is a non-zero integer, and every account has a known currency.",
+      "starter": {
+        "lang": "python",
+        "code": "def is_balanced(entries, currency_of):\n    # entries: [(account, signed_minor_amount), ...]\n    ..."
+      },
+      "hints": [
+        "Group sums by currency with a dict.",
+        "Reject booleans and floats with isinstance, but remember bool is an int subclass in Python.",
+        "Return False rather than raising."
+      ],
+      "expected": "`True` for the INR top-up, `False` for a mixed INR/USD pair that only balances numerically.",
+      "checklist": [
+        "Per-currency totals",
+        "Rejects floats and zero",
+        "Unknown account returns False"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "def is_balanced(entries, currency_of):\n    totals = {}\n    for account, amount in entries:\n        if account not in currency_of:\n            return False\n        if type(amount) is not int or amount == 0:\n            return False\n        cur = currency_of[account]\n        totals[cur] = totals.get(cur, 0) + amount\n    return len(entries) >= 2 and all(v == 0 for v in totals.values())\n\n\ncur = {\"recv\": \"INR\", \"wallet\": \"INR\", \"fee\": \"INR\", \"usd\": \"USD\"}\nassert is_balanced([(\"recv\", 102000), (\"wallet\", -100000), (\"fee\", -2000)], cur)\nassert not is_balanced([(\"recv\", 100), (\"usd\", -100)], cur)      # sums to 0 overall, not per currency\nassert not is_balanced([(\"recv\", 100.0), (\"wallet\", -100.0)], cur)\nassert not is_balanced([(\"recv\", 0), (\"wallet\", 0)], cur)\nprint(\"ok\")"
+        }
+      ],
+      "explanation": "Grouping by currency is the whole trick: a global sum can be zero while two currencies are individually wrong. `type(amount) is not int` also excludes `True`/`False`.",
+      "extra": "Add a rule that every account in a journal must belong to the same book."
+    },
+    {
+      "id": "e3",
+      "title": "Fix the transfer deadlock",
+      "difficulty": 2,
+      "kind": "debug",
+      "objective": "Find and repair a lock-ordering bug.",
+      "concepts": [
+        "locking",
+        "deadlock",
+        "wallet"
+      ],
+      "statement": "A wallet service runs `lock(src); lock(dst); move(); unlock both`. Under load, transfers between the same two users in opposite directions hang. Explain the cause and write the fix as a one-line change to how the lock order is chosen.",
+      "hints": [
+        "Draw the wait-for graph for A to B and B to A.",
+        "A circular wait needs two different orders.",
+        "Pick an order that does not depend on direction."
+      ],
+      "expected": "Explanation of the circular wait plus `first, second = sorted([src, dst])`.",
+      "checklist": [
+        "Names the circular wait",
+        "Order independent of direction",
+        "Notes that the repo prose already says lock by ID"
+      ],
+      "solution": [
+        {
+          "t": "md",
+          "text": "Cause: transfer 1 holds A and waits for B; transfer 2 holds B and waits for A. Fix:"
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "def lock_order(src, dst):\n    return sorted([src, dst])     # same order for A->B and B->A\n\n\nassert lock_order(\"A\", \"B\") == lock_order(\"B\", \"A\") == [\"A\", \"B\"]\nprint(\"ok\")"
+        }
+      ],
+      "explanation": "With one global order every transaction acquires the lower id first, so a waiting cycle cannot form. This is exactly what the wallet note's prose requires and what the earlier pseudocode misses for the wallet rows."
+    },
+    {
+      "id": "e4",
+      "title": "Design a withdrawal with an ambiguous provider",
+      "difficulty": 3,
+      "kind": "design",
+      "objective": "Design the state and hold lifecycle for a wallet withdrawal.",
+      "concepts": [
+        "saga",
+        "holds",
+        "reconciliation"
+      ],
+      "statement": "Design the states and ledger effects for an external withdrawal of 300.00 with a maximum fee of 10.00 where the bank API sometimes times out. Give the states, what is stored before the call, what each of success, rejection and timeout does to the hold and the ledger, and which evidence resolves `UNKNOWN`.",
+      "hints": [
+        "Start from `startWithdrawal`, `sendWithdrawal`, `settleWithdrawal` in the wallet note.",
+        "What survives a worker crash right after the call?",
+        "List the evidence sources: callback, status query, bank file."
+      ],
+      "expected": "A state list, a table of outcome to hold and ledger effect, and the resolution rule.",
+      "checklist": [
+        "Hold created atomically with the operation",
+        "Stable provider reference stored before the call",
+        "UNKNOWN keeps the hold",
+        "Capture posts one balanced journal with a unique reference",
+        "Uses authenticated evidence only"
+      ],
+      "solution": [
+        {
+          "t": "md",
+          "text": "States: `CREATED -> SENT -> SUCCEEDED | REJECTED | UNKNOWN`. Before calling: store the operation, hold of 310.00 (300.00 + 10.00 max fee) and a stable `external_request_id`, then mark `SENT` durably.\n\n| Outcome | Hold | Ledger |\n|---|---|---|\n| Success evidence | Capture the hold (300.00 + actual fee) | One balanced withdrawal-and-fee journal under a unique reference; unused fee remainder released |\n| Definitive rejection | Release | None |\n| Timeout | Stays ACTIVE | None yet |\n\nResolve `UNKNOWN` only from a signed callback, a status query by the same reference, or the bank or provider report; never from elapsed time alone. Daily reconciliation compares operation, hold, journal and bank movement."
+        }
+      ],
+      "explanation": "The hold makes the money unavailable independent of the provider's answer, the stable reference makes retries safe, and the unique journal reference makes settlement idempotent.",
+      "extra": "What changes if the provider has no idempotency support? The repo says to query by merchant reference before any retry and to accept higher operational risk explicitly."
+    }
+  ],
+  "interview": [
+    {
+      "id": "i1",
+      "level": 1,
+      "type": "scenario",
+      "question": "A client times out while creating a payment and retries. How do you make sure the customer is charged once?",
+      "hint": "Think idempotency key plus transaction.",
+      "answer": "The merchant sends an `Idempotency-Key`. In **one transaction** I look up `(merchant, endpoint, key)`; if it exists I check the stored **request hash** matches and return the original response, otherwise I create the intent and store the key, hash and response together. If the client timed out after commit, the retry returns the same intent. Reusing the key with different parameters is an error, not a replay.",
+      "keyPoints": [
+        "Key is scoped to merchant and endpoint",
+        "Request hash is stored and compared",
+        "Key and resource are written in one transaction",
+        "Replay returns the original response"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Just check if an order with this amount exists",
+          "why": "Two legitimate identical purchases would collide, and parameter changes under the same key go unnoticed."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How long do you keep keys?",
+          "a": "Beyond the merchant and provider retry windows; the repo says to retain idempotency keys past those windows."
+        },
+        {
+          "q": "What if two retries arrive concurrently?",
+          "a": "A unique constraint on the key slot inside the transaction lets one insert win; the other reads the stored result."
+        }
+      ]
+    },
+    {
+      "id": "i2",
+      "level": 2,
+      "type": "scenario",
+      "question": "Your authorise call to the processor times out. Walk me through what happens next.",
+      "hint": "Think UNKNOWN, stable reference, evidence.",
+      "answer": "The attempt was persisted with a stable external request id **before** the call, so I mark it `UNKNOWN` and the intent `PROCESSING`. I schedule a status query using the same reference and accept signed callbacks that carry it. Success posts one uniquely referenced ledger journal; a definitive decline closes the attempt. I do not reroute to a second provider, because both could succeed. Daily settlement files reconcile anything still open.",
+      "keyPoints": [
+        "Attempt stored before network I/O",
+        "UNKNOWN not declined",
+        "Same reference for query and retry",
+        "No rerouting while ambiguous",
+        "Reconciliation as backstop"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Retry with a fresh request id after a few seconds",
+          "why": "That is a new operation from the provider's view and can double-charge."
+        },
+        {
+          "answer": "Mark it failed and ask the customer to retry",
+          "why": "The first charge may have succeeded."
+        }
+      ],
+      "followups": [
+        {
+          "q": "Provider offers no idempotency key?",
+          "a": "Query by merchant reference before any retry and accept the higher operational risk explicitly."
+        },
+        {
+          "q": "When can you start a new attempt on another provider?",
+          "a": "Only when a technical failure is proven not to have created an effect, as a new generation."
+        }
+      ]
+    },
+    {
+      "id": "i3",
+      "level": 2,
+      "type": "conceptual",
+      "question": "Explain double-entry bookkeeping as a data model. How would you record a wallet top-up with a processing fee?",
+      "hint": "Signed postings that sum to zero per currency.",
+      "answer": "A journal is an atomic set of postings, each a signed integer amount on an account; per currency they sum to zero. For a top-up of INR 1,000 with a INR 20 fee (paise): debit processor receivable +102,000, credit wallet liability -100,000, credit fee payable -2,000, which sums to 0. Posting is idempotent by a unique external reference, entries are immutable, and corrections are reversing journals. Real account choices come from finance's chart.",
+      "keyPoints": [
+        "Postings sum to zero per currency",
+        "Integer minor units",
+        "Immutable entries, reversals for corrections",
+        "Unique reference makes posting idempotent",
+        "Wallet balance is a liability"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Keep a balance column and update it",
+          "why": "A mutable balance cannot be audited or rebuilt; it should be derived from postings."
+        },
+        {
+          "answer": "A global sum of zero is enough",
+          "why": "Two currencies can each be wrong while the numbers cancel."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How do you handle FX?",
+          "a": "Separately balanced groups per currency through clearing or position accounts, with source and target integer amounts and the quote id stored."
+        },
+        {
+          "q": "Can I read balances from a replica?",
+          "a": "For display yes with a watermark; for authorising spend use control state under a lock."
+        }
+      ]
+    },
+    {
+      "id": "i4",
+      "level": 3,
+      "type": "scenario",
+      "question": "Design wallet transfers so concurrent debits can never overspend, and say how you avoid deadlocks.",
+      "hint": "Lock, recheck, post atomically, sorted order.",
+      "answer": "Within one ledger cell: evaluate risk and limits, then in a serializable transaction lock both wallets and ledger accounts in **sorted ID order**, recheck `available = booked - activeHolds - locks`, insert the transfer, post one balanced journal under `wallet-transfer:<id>`, mark it completed and write the outbox, all atomically. A retry with the same key returns the same transfer. Across ledger cells, use independently balanced clearing journals in a saga that exposes `PROCESSING`.",
+      "keyPoints": [
+        "Sorted lock order",
+        "Recheck available balance under lock",
+        "One atomic journal with unique reference",
+        "Idempotent by key and reference",
+        "Cross-cell uses clearing saga, not one unbalanced write per shard"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Check the balance, then debit in a separate step",
+          "why": "A race lets two debits pass the same check."
+        },
+        {
+          "answer": "Use distributed two-phase commit across books",
+          "why": "The repo prefers books that fit one atomic boundary, with clearing journals across books."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What if the process dies after the ledger commit?",
+          "a": "The idempotent reference returns the journal; the workflow links or reconciles it."
+        },
+        {
+          "q": "Hot wallet with huge contention?",
+          "a": "Partition by purpose or tenant only if accounting policy allows sub-accounts whose aggregate is reported later."
+        }
+      ]
+    },
+    {
+      "id": "i5",
+      "level": 3,
+      "type": "debugging",
+      "question": "Support says a customer's statement shows 500.00 but the ledger balance says 450.00. How do you investigate?",
+      "hint": "Which one is derived from which?",
+      "answer": "The ledger is the source of truth and the statement is a projection, so I start by recomputing the balance from immutable postings and comparing it to the control balance. Then I check the projection's last applied `(account, sequence)` for a gap or duplicate, look for a reversal or adjustment that the projection missed, and check outbox sequence gaps. If the postings and control balance agree, I fix the projection by replaying from the ledger.",
+      "keyPoints": [
+        "Recompute from postings",
+        "Compare control balance to projection sequence",
+        "Look for gaps, duplicates and missed reversals",
+        "Repair projection from the ledger, never the reverse"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Edit the ledger to match the statement",
+          "why": "That rewrites history and corrupts the source of truth."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How do you detect this before a customer does?",
+          "a": "Continuous control-total checks: control or read balances against recomputation, outbox sequence gaps, and lag alarms."
+        }
+      ]
+    },
+    {
+      "id": "i6",
+      "level": 2,
+      "type": "conceptual",
+      "question": "What is the difference between authorisation, capture, void and refund, and which amounts are bounded by which?",
+      "hint": "Four operations, three bounds.",
+      "answer": "Authorisation reserves funds. Capture claims some or all of the authorised amount, so total captures never exceed the authorisation. Void releases the uncaptured part. Refund returns captured money, so total refunds never exceed total captures. Each is its own idempotent operation with its own attempts, and a timeout on any of them is `UNKNOWN`.",
+      "keyPoints": [
+        "Authorisation is a reservation, not settlement",
+        "Captures bounded by authorisation",
+        "Refunds bounded by captures",
+        "Each operation has its own stable reference"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Authorise already moves the money",
+          "why": "Settlement happens after capture."
+        }
+      ],
+      "followups": [
+        {
+          "q": "Partial captures?",
+          "a": "Depend on the processor and payment method; the capture command claims only the remaining authorised amount."
+        }
+      ]
+    }
+  ],
+  "flashcards": [
+    {
+      "id": "f1",
+      "kind": "concept",
+      "front": "Why is a timeout UNKNOWN rather than a decline?",
+      "back": "The remote side may have processed the request. Keep the same reference and resolve from evidence."
+    },
+    {
+      "id": "f2",
+      "kind": "definition",
+      "front": "Idempotency key",
+      "back": "A caller-scoped identifier stored with a request hash. Replays return the original result; the same key with different parameters is an error."
+    },
+    {
+      "id": "f3",
+      "kind": "concept",
+      "front": "Ledger sign convention in the repo",
+      "back": "Debit positive, credit negative, integer minor units; each journal sums to zero per currency."
+    },
+    {
+      "id": "f4",
+      "kind": "concept",
+      "front": "How do you correct a posted transaction?",
+      "back": "Append a reversing journal linked to the original with its own unique reference; never edit or delete."
+    },
+    {
+      "id": "f5",
+      "kind": "definition",
+      "front": "Hold (reservation)",
+      "back": "A strongly consistent claim on available funds that is later captured into a journal or released."
+    },
+    {
+      "id": "f6",
+      "kind": "concept",
+      "front": "availableBalance in the wallet",
+      "back": "Booked spendable amount minus active holds minus compliance locks."
+    },
+    {
+      "id": "f7",
+      "kind": "concept",
+      "front": "Why sort account ids before locking?",
+      "back": "A single global lock order prevents circular waits between opposing transfers."
+    },
+    {
+      "id": "f8",
+      "kind": "definition",
+      "front": "Inbox / outbox",
+      "back": "Inbox records verified provider events for deduplication; outbox publishes committed state changes at least once."
+    },
+    {
+      "id": "f9",
+      "kind": "concept",
+      "front": "Authorise vs capture",
+      "back": "Authorise reserves payer funds; capture claims them. Captures are bounded by authorisation, refunds by captures."
+    },
+    {
+      "id": "f10",
+      "kind": "concept",
+      "front": "What does reconciliation compare?",
+      "back": "Provider operation, internal attempt, ledger effect, fee and settlement entries, and bank movement."
+    }
+  ]
+}

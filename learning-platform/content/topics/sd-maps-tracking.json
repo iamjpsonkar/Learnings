@@ -1,0 +1,1508 @@
+{
+  "id": "sd-maps-tracking",
+  "summary": "Design maps and routing, live location sharing and an ETA service: directed graphs, A* and hierarchies, overlays, sequence-based location streaming and calibrated predictions.",
+  "minutes": 70,
+  "tags": [
+    "system design",
+    "maps",
+    "routing",
+    "A*",
+    "live location",
+    "ETA",
+    "map matching"
+  ],
+  "sources": [
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/43-maps-and-routing/README.md",
+      "note": "Scope and key trade-off"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/43-maps-and-routing/SOLUTION.md",
+      "note": "Graph model, snapping, A*, hierarchy, overlay, rollout"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/44-live-location-sharing/README.md",
+      "note": "Scope and key trade-off"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/44-live-location-sharing/SOLUTION.md",
+      "note": "Session model, sequence CAS, fan-out, revocation, privacy"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/49-navigation-eta-service/README.md",
+      "note": "Scope and key trade-off"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/49-navigation-eta-service/SOLUTION.md",
+      "note": "Traffic features, backoff, calibration, rerouting, rollout"
+    }
+  ],
+  "recap": {
+    "summary": "Maps, live location and ETA share one pattern: an immutable versioned base plus a fast expiring overlay, with honest degradation. Routing uses a directed turn-aware graph with A* and hierarchies, location sharing uses sequenced latest values with revocation watermarks, and ETA layers a calibrated model over a time-dependent baseline.",
+    "keyPoints": [
+      "1 billion routes/day is 11,574 routes/s on average; 500M edges at 100 B is 50 GB.",
+      "10M shares at one update per 5 s is 2M updates/s and 300 MB/s.",
+      "Search over (previous edge, node) states so turn bans are enforced.",
+      "A* with an admissible heuristic matches Dijkstra while expanding fewer states.",
+      "Hard closures are infinity and must invalidate hierarchy shortcuts.",
+      "Latest position is a sequence-conditional record; pub/sub is ephemeral.",
+      "Revocation advances an ACL version and a watermark checked at delivery.",
+      "ETA propagates time edge by edge, falls back to history and is calibrated per slice."
+    ],
+    "definitions": [
+      {
+        "term": "Map matching",
+        "meaning": "Mapping a sequence of noisy GPS points to the most plausible directed road edges."
+      },
+      {
+        "term": "Snapping",
+        "meaning": "Projecting one coordinate onto candidate routable edges using distance, heading and access."
+      },
+      {
+        "term": "FIFO property",
+        "meaning": "Leaving later never lets you arrive earlier on an edge."
+      },
+      {
+        "term": "Coalescing",
+        "meaning": "Sending only the newest value when several updates queue for a slow consumer."
+      },
+      {
+        "term": "Calibration",
+        "meaning": "Adjusting predicted intervals so a 90% interval contains the truth about 90% of the time."
+      }
+    ]
+  },
+  "sections": [
+    {
+      "id": "intro",
+      "kind": "intro",
+      "title": "Three problems, one family of ideas",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The repository has three related worked designs under `SYSTEM_DESIGN/system-design-examples/`:\n\n- `43-maps-and-routing/`: compile road data into an immutable routable graph and answer route queries.\n- `44-live-location-sharing/`: let a person share a moving position with an authorized set of viewers for a bounded time.\n- `49-navigation-eta-service/`: predict how long a route will take from live traffic, history and a model.\n\nEach has a short `README.md` and a long `SOLUTION.md`. They share a pattern: a **slow, careful, versioned base** (graph, session record, historical profile) combined with a **fast, expiring, versioned overlay** (closures and traffic, latest position, live edge speeds). Learn the pattern once and the three designs become variations."
+        },
+        {
+          "t": "md",
+          "text": "Geo-indexing (geohash, quadtree, how to find things near a point) is covered in the prerequisite lesson `sd-ride-hailing-geo`. Here we only use it as a black box: snapping a coordinate to a road edge needs a spatial index, and that is all you need to assume."
+        },
+        {
+          "t": "compare",
+          "title": "The shared pattern in each design",
+          "columns": [
+            "Maps and routing (43)",
+            "Live location (44)",
+            "Navigation ETA (49)"
+          ],
+          "rows": [
+            {
+              "label": "Slow base",
+              "cells": [
+                "Immutable directed graph + hierarchy, built from map edits",
+                "ShareSession and ACL in one strongly consistent shard",
+                "Historical speed profiles and a versioned model"
+              ]
+            },
+            {
+              "label": "Fast overlay",
+              "cells": [
+                "Closures, incidents, traffic speeds per edge",
+                "Latest position per session (high write churn)",
+                "Live per-edge speeds from probes"
+              ]
+            },
+            {
+              "label": "Freshness rule",
+              "cells": [
+                "Closure propagation under one minute",
+                "Ingest-to-viewer p99 under two seconds",
+                "Live edge freshness under two minutes"
+              ]
+            },
+            {
+              "label": "Honest degradation",
+              "cells": [
+                "Fall back to historical speeds; never return a route with a gap",
+                "Show last-known position with its age, never extrapolate",
+                "Fall back to historical baseline with a wider interval"
+              ]
+            },
+            {
+              "label": "Version pinning",
+              "cells": [
+                "A request pins graph, profile and overlay watermark",
+                "Tokens bind ACL version; ingest binds device generation",
+                "A prediction pins graph, feature snapshot and model"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "title": "How to read this lesson",
+          "text": "Sections marked *repo* are based on the three SOLUTION.md files and their READMEs. The Python sketches are supplement code I wrote and ran; they are not in the repo. All numbers quoted from the repo are the notes' own assumptions, not universal constants."
+        }
+      ]
+    },
+    {
+      "id": "why",
+      "kind": "why",
+      "title": "Why interviewers like these three",
+      "level": "beginner",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Together they test whether you can separate **what changes rarely** (map topology, ACLs, historical profiles) from **what changes constantly** (traffic, positions, live speeds), and whether you design the degraded mode before the happy path. Typical probes: snapping and turn restrictions, hierarchy against live traffic, revocation races, battery against freshness, and how to evaluate an ETA."
+        },
+        {
+          "t": "reveal",
+          "prompt": "Before reading on: which of the three designs would you say is mostly a write problem, and which a read problem?",
+          "hint": "Compare ingest rates with query rates.",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "Live location is write-dominated (2,000,000 updates/s in the repo's scenario). Routing is read-dominated (about 11,574 queries/s average) with heavy offline build work. ETA is both: a streaming write path of probes and a read path of about 100,000 predictions/s at peak."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "numbers",
+      "kind": "concepts",
+      "title": "Requirements and capacity, with the arithmetic",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Each solution begins with explicit targets, then derives sizes. Recomputing them is the best way to see which resource dominates in each design.\n\n**Routing (43).** Target: one billion routes/day. 1,000,000,000 / 86,400 = 11,574 routes/s, which the note rounds to 11,600/s average and over 100,000/s at the commute peak. With 500 million directed edges at 100 bytes each, the compact base edges are 500,000,000 x 100 B = 50 GB; the note's 10% preprocessing overhead adds 5 GB, and says real overhead is usually much more. At 2 KB per response, a 100,000/s peak is 100,000 x 2 KB = 200 MB/s of egress."
+        },
+        {
+          "t": "md",
+          "text": "**Live location (44).** 10 million active shares, one update per 5 seconds: 10,000,000 / 5 = 2,000,000 updates/s. At 150 B each that is 300 MB/s. Latest records at 300 B are 10,000,000 x 300 B = 3 GB, tiny, but they churn constantly. With 3 viewers per session, naive fan-out is 2,000,000 x 3 = 6,000,000 messages/s. Keeping every update for 24 hours would be 300 MB/s x 86,400 s = 25.92 TB/day, which the note rounds to about 26 TB, hence short retention.\n\n**ETA (49).** 100 million navigators sampled every 10 s give 10,000,000 points/s. 200 edges per route x 100,000 QPS = 20,000,000 feature lookups/s if read naively. One million edges x 288 five-minute buckets/day = 288 million cells per cohort, and several weekday/season cohorts make it billions."
+        },
+        {
+          "t": "reveal",
+          "prompt": "Which single number in the live-location estimate would you attack first to cut cost, and how?",
+          "hint": "Compare ingest, fan-out and retention.",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "All three are large, but the cheapest lever is **update rate**: adaptive sampling (stationary users send every 30 to 120 s) can reduce ingest by an order of magnitude, as the note says. Fan-out is reduced by regional gateway subscription aggregation and coalescing. Retention is reduced by not storing a trail by default. The latest-value store (3 GB) is not the problem."
+            }
+          ]
+        },
+        {
+          "t": "reveal",
+          "prompt": "Why does the ETA note say raw probe points must not be queried on the request path?",
+          "hint": "Do the arithmetic on 10 million points/s.",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "At 10,000,000 points/s no request could scan them. They are map-matched and aggregated in the stream into per-edge speed windows; serving then reads a bounded set of edge features (about 200 per route). The same reasoning appears in the routing note: probe points are reduced to edge speed overlays rather than queried raw."
+            }
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "tip",
+          "title": "Coordinate encoding fact",
+          "text": "The data model stores `lat_e7` and `lng_e7`, degrees multiplied by 10^7. The largest magnitude is 180 x 10^7 = 1.8 x 10^9, below the signed 32-bit limit 2,147,483,648, so each coordinate fits in 4 bytes with about 1 cm resolution. (The 32-bit fit is my check; the repo only names the fields.)"
+        }
+      ]
+    },
+    {
+      "id": "graph-model",
+      "kind": "concepts",
+      "title": "Graph model: directed edges, turns and snapping",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "A road network is a **directed graph**: nodes are intersections, edges are road segments. The routing note stresses that one physical road may produce two edges with different access or speed, and that turn rules must be part of the search state.\n\n```text\nNode(id, lat_e7, lng_e7, ...)   Edge(id, from_node, to_node, length_mm, road_class,\n                                      access_mask, speed_limit, ... conditional_rules)\nTurnRestriction(from_edge, via_node_or_path, to_edge, type, vehicle_profile, time_condition)\n```\n\nThe note: node-only shortest paths can illegally U-turn or ignore turn bans, so model the state as `(previous_edge, current_node)` or expand restrictions into graph arcs."
+        },
+        {
+          "t": "md",
+          "text": "**Snapping** turns a raw GPS coordinate into a starting point on the graph. The note scores each nearby edge by distance to the projected point plus road-class, heading-mismatch and side-of-road penalties, and keeps several candidates because a point under a flyover must not always snap to the nearest planar line. If nothing is plausible, return an explicit *no routable access* rather than a bad route."
+        },
+        {
+          "t": "diagram",
+          "title": "Why turn state matters",
+          "direction": "LR",
+          "nodes": [
+            {
+              "id": "a",
+              "label": "A",
+              "detail": "Start intersection.",
+              "group": "road"
+            },
+            {
+              "id": "b",
+              "label": "B",
+              "detail": "Intersection where the turn B to E is banned when arriving from A.",
+              "group": "road"
+            },
+            {
+              "id": "c",
+              "label": "C",
+              "detail": "Road continues east, then to F.",
+              "group": "road"
+            },
+            {
+              "id": "e",
+              "label": "E",
+              "detail": "Reachable from B, but only if the previous edge was not A-B.",
+              "group": "ban"
+            },
+            {
+              "id": "d",
+              "label": "D",
+              "detail": "Legal detour from A via D to E.",
+              "group": "road"
+            },
+            {
+              "id": "f",
+              "label": "F",
+              "detail": "Destination.",
+              "group": "goal"
+            }
+          ],
+          "edges": [
+            [
+              "a",
+              "b",
+              "240 s"
+            ],
+            [
+              "b",
+              "e",
+              "banned from A"
+            ],
+            [
+              "a",
+              "d",
+              "1080 s (slow)"
+            ],
+            [
+              "d",
+              "e",
+              "240 s"
+            ],
+            [
+              "e",
+              "f",
+              "240 s"
+            ],
+            [
+              "b",
+              "c",
+              "closed"
+            ],
+            [
+              "c",
+              "f",
+              ""
+            ]
+          ],
+          "caption": "The exact numbers match the runnable sketch later in the lesson. A node-only search would take A-B-E-F (750 s) and break the ban."
+        },
+        {
+          "t": "expand",
+          "title": "Edge cost function in the note",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "`edgeCost` returns infinity if the profile may not access the edge or the overlay hard-closes it. Otherwise speed is the reliable overlay speed, else the historical speed for that weekday and time bucket, else the profile default, clamped between a minimum and the legal maximum. Travel seconds = length / speed, plus turn cost, toll/ferry/surface/grade penalty and incident penalty.\n\nTwo rules matter: hard constraints are **not** soft penalties (they are infinity), and for departure-time routing costs must satisfy **FIFO** (leaving later cannot arrive earlier on an edge) or the algorithm must handle waiting explicitly."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "routing",
+      "kind": "how",
+      "title": "Routing: A*, hierarchies and partitions",
+      "level": "advanced",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "**A\\*** is Dijkstra with a guide. It pops the state with the lowest `cost_so_far + heuristic(state, goal)`. If the heuristic never overestimates the remaining cost (is *admissible*), the first time the goal is popped the path is optimal. The note's safe heuristic is straight-line distance divided by the maximum possible speed; ALT landmarks tighten it while staying admissible.\n\nPlain A* still explores too much of a continent. The note lists preprocessing options: **contraction hierarchies (CH)**, customizable CH, multi-level Dijkstra and ALT. CH contracts low-importance nodes and adds shortcuts that preserve shortest distances; a query searches upward from both ends and unpacks shortcuts."
+        },
+        {
+          "t": "compare",
+          "title": "Static hierarchy vs dynamic traffic (from the note)",
+          "columns": [
+            "Pure CH",
+            "Customizable CH",
+            "Hierarchy corridor + detailed A*"
+          ],
+          "rows": [
+            {
+              "label": "Query speed",
+              "cells": [
+                "Extremely fast",
+                "Fast",
+                "Fast, bounded by corridor"
+              ]
+            },
+            {
+              "label": "Live traffic",
+              "cells": [
+                "Shortcut weights go stale when traffic changes",
+                "Topology preprocessing separated from fast weight customization",
+                "Overlay costs applied in the detailed search"
+              ]
+            },
+            {
+              "label": "Hard closures",
+              "cells": [
+                "Must invalidate affected shortcuts",
+                "Customize weights or fall back",
+                "Overlay returns infinity for the closed edge"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "title": "Closures are never soft",
+          "text": "The note: a hard closure must invalidate affected shortcuts, customize weights, or force fallback or corridor expansion. Never route through a closed constituent edge hidden inside a shortcut."
+        },
+        {
+          "t": "md",
+          "text": "**Partitioning.** The graph is split into stable tiles or cells with boundary nodes. A server loads its region plus neighbor borders; long routes use an overlay of region portals and fetch detailed corridor partitions. A request pins one graph manifest, remote partitions return version and checksum, and incompatible versions are never combined. If a partition misses its deadline, retry a replica or return an explicit degraded or no-route result, not a route with a gap."
+        },
+        {
+          "t": "stepper",
+          "title": "One route request, end to end",
+          "diagram": {
+            "direction": "LR",
+            "nodes": [
+              {
+                "id": "client",
+                "label": "Client",
+                "detail": "Sends origin, destination, profile, departure time, avoid list.",
+                "group": "edge"
+              },
+              {
+                "id": "gw",
+                "label": "Route gateway/cache",
+                "detail": "Validates bounds and pins versions; may serve a short-lived cached route.",
+                "group": "edge"
+              },
+              {
+                "id": "snap",
+                "label": "Snap service",
+                "detail": "Spatial index lookup returning several directed edge candidates.",
+                "group": "compute"
+              },
+              {
+                "id": "router",
+                "label": "Hierarchical router",
+                "detail": "Hierarchy bounds the search, then turn-aware A* runs on the detail graph.",
+                "group": "compute"
+              },
+              {
+                "id": "graph",
+                "label": "Base graph",
+                "detail": "Memory-mapped immutable regional partitions.",
+                "group": "data"
+              },
+              {
+                "id": "overlay",
+                "label": "Overlay",
+                "detail": "Closures, incidents and traffic speeds with expiry.",
+                "group": "data"
+              },
+              {
+                "id": "build",
+                "label": "Alternatives/ETA/instructions",
+                "detail": "Filters alternatives for diversity, validates every edge, builds geometry, ETA and maneuvers.",
+                "group": "compute"
+              }
+            ],
+            "edges": [
+              [
+                "client",
+                "gw"
+              ],
+              [
+                "gw",
+                "snap"
+              ],
+              [
+                "snap",
+                "router"
+              ],
+              [
+                "router",
+                "graph"
+              ],
+              [
+                "router",
+                "overlay"
+              ],
+              [
+                "router",
+                "build"
+              ],
+              [
+                "build",
+                "gw"
+              ]
+            ]
+          },
+          "steps": [
+            {
+              "title": "Validate and pin",
+              "text": "Validate the profile and bounds, then pin graph, profile, overlay and ETA versions for the whole request.",
+              "highlight": [
+                "client",
+                "gw"
+              ]
+            },
+            {
+              "title": "Snap",
+              "text": "Find plausible directed access-edge candidates using the spatial index, heading, access rules, side of road and snap distance.",
+              "highlight": [
+                "snap"
+              ]
+            },
+            {
+              "title": "Search",
+              "text": "Run hierarchical or corridor search, then detailed edge- and turn-aware A* with live or historical time-dependent costs.",
+              "highlight": [
+                "router",
+                "graph",
+                "overlay"
+              ]
+            },
+            {
+              "title": "Alternatives and validation",
+              "text": "Generate sufficiently different alternatives, revalidate every edge and turn after unpacking shortcuts, rebuild geometry and instructions.",
+              "highlight": [
+                "build"
+              ]
+            },
+            {
+              "title": "Cache and return",
+              "text": "Cache briefly under quantized endpoints, profile, departure bucket and dependency versions; return exact snapped points and all versions.",
+              "highlight": [
+                "gw",
+                "client"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "build-overlay",
+      "kind": "how",
+      "title": "Building the map, overlays, alternatives and tiles",
+      "level": "advanced",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "**Immutable base, mutable overlay.** The map build stages and validates edits, conflates them with canonical entities, then compiles directed edges, turn rules, spatial indexes, border tables, hierarchy and tiles. The manifest moves `BUILDING -> VALIDATED -> CANARY -> ACTIVE -> RETIRED`. All artifacts are distributed, checksum-verified, warmed and canaried before atomic activation; the previous generation is kept for rollback, and in-flight requests hold a snapshot reference.\n\nThe trade-off sentence in the README: heavy preprocessing speeds queries but delays map updates; **dynamic overlays preserve freshness without rebuilding the base graph for every incident**."
+        },
+        {
+          "t": "md",
+          "text": "**Traffic overlay pipeline.** Probes are validated for consent and sequence, impossible points are removed, trajectories are map-matched, traversal times derived, aggregated robustly per edge and time bucket, outliers and bots removed, k-anonymity applied, and speed plus confidence published with an expiry. Authoritative closures override probe speeds. Closure events map to edge IDs, update regional overlays and invalidate dependency-aware route caches.\n\n**Alternatives.** The note rejects the same path with one different turn. It accepts a candidate only if `overlap = sharedLength / min(candidateLength, bestLength)` is below a threshold, duration is within `maxStretch` of the best, and all hard constraints pass."
+        },
+        {
+          "t": "expand",
+          "title": "Route cache key and tiles",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "The route cache key includes quantized origin, destination and waypoints, profile/vehicle/avoid, departure bucket, base graph version, traffic/closure generation and ETA model. A cached route must always have hard closures and policy rechecked before serving.\n\nVector tiles come from the same canonical snapshot, with an immutable URL carrying data, style and language version and a long CDN TTL. Style changes do not rebuild topology. Offline packs carry region graph and tile shards, checksums, version, expiry and deltas, and the client labels stale traffic."
+            }
+          ]
+        },
+        {
+          "t": "reveal",
+          "prompt": "A closure arrives for an edge inside a popular commute corridor. List what must change, in order.",
+          "hint": "Think overlay, cache, then correctness of the answer already cached.",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "1. Ingest with provenance and map it to edge IDs. 2. Write a **hard** overlay entry (infinity cost) in the affected regional overlay. 3. Invalidate route caches that depend on that edge (reverse dependency) or rely on a short TTL or regional generation. 4. Whatever the cache does, recheck hard closures before serving a cached route. The base graph is not rebuilt; the note's target is propagation within one minute."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "live-location",
+      "kind": "how",
+      "title": "Live location sharing: sequence, fan-out, revocation",
+      "level": "advanced",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The central promise (note 44, final design): only currently authorized viewers can see a bounded live share. The design splits state by rate of change.\n\n- **Session shard** (strongly consistent): lifecycle state, ACL version, active device generation, expiry.\n- **Latest-position KV**: one record per session, updated only if the incoming `(device_session, sequence)` is newer. At least once delivery plus a sequence makes the latest state monotonic.\n- **Pub/sub and gateways**: ephemeral. The latest store, not the pub/sub, is the recovery source: a viewer who misses events fetches a snapshot and resumes after its sequence."
+        },
+        {
+          "t": "diagram",
+          "title": "Live location data path",
+          "direction": "LR",
+          "nodes": [
+            {
+              "id": "owner",
+              "label": "Owner app",
+              "detail": "Samples GPS adaptively, attaches device session and increasing sequence, batches briefly.",
+              "group": "client"
+            },
+            {
+              "id": "ingest",
+              "label": "Regional ingest/auth",
+              "detail": "Validates session, owner, state, expiry, device generation, plausibility and rate.",
+              "group": "compute"
+            },
+            {
+              "id": "shard",
+              "label": "Session owner shard",
+              "detail": "Serializes lifecycle, ACL and device generation changes.",
+              "group": "data"
+            },
+            {
+              "id": "latest",
+              "label": "Latest-position KV",
+              "detail": "Sequence-conditional update; the recovery source.",
+              "group": "data"
+            },
+            {
+              "id": "pubsub",
+              "label": "Pub/sub by session",
+              "detail": "Ephemeral compact LatestChanged events.",
+              "group": "compute"
+            },
+            {
+              "id": "gw",
+              "label": "WebSocket gateways",
+              "detail": "Subscribe once per local session, apply per-viewer precision, coalesce, drop intermediates for slow sockets.",
+              "group": "edge"
+            },
+            {
+              "id": "viewer",
+              "label": "Viewer",
+              "detail": "Holds a short stream token bound to session, ACL version, precision and expiry.",
+              "group": "client"
+            }
+          ],
+          "edges": [
+            [
+              "owner",
+              "ingest"
+            ],
+            [
+              "ingest",
+              "shard"
+            ],
+            [
+              "ingest",
+              "latest"
+            ],
+            [
+              "latest",
+              "pubsub"
+            ],
+            [
+              "pubsub",
+              "gw"
+            ],
+            [
+              "gw",
+              "viewer"
+            ],
+            [
+              "gw",
+              "latest",
+              "snapshot on gap"
+            ]
+          ]
+        },
+        {
+          "t": "md",
+          "text": "**Adaptive sampling** is the battery trade-off in the README. The note's table: moving fast or being watched 2 to 5 s, walking 5 to 10 s, stationary 30 to 120 s using significant-change wakeups, battery critical 30 s, plus an immediate sample on start, large movement or network recovery.\n\n**Revocation** increments `acl_version` and writes a revocation watermark in one transaction, then disconnects gateways. Position events carry the ACL version but gateways also check the current watermark, so a queued old event or token cannot pass after the version advances."
+        },
+        {
+          "t": "reveal",
+          "prompt": "A device retries a batch and points arrive as sequences 1, 3, 3, 2, 5, 4. What does the viewer see, and why is no unbounded queue needed?",
+          "hint": "The conditional update accepts only a higher sequence.",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "Accepted: 1, 3, 5. Rejected as duplicate or old: the second 3, 2 and 4. A busy gateway sends only the newest sequence per viewer, so a slow socket never accumulates a backlog; intermediate points are dropped and control or revocation messages outrank positions. The runnable sketch below reproduces exactly this."
+            }
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "title": "Knowing the session ID is not authorization",
+          "text": "The note is explicit: link sharing uses a high-entropy, revocable, expiring capability, and the server enforces per-viewer precision before the payload or cache key is built, not only in the UI."
+        }
+      ]
+    },
+    {
+      "id": "eta",
+      "kind": "how",
+      "title": "Navigation ETA: traffic features, backoff, calibration",
+      "level": "advanced",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The ETA note separates two questions: **traffic estimation** (what is happening on each edge now) and the **ETA model** (how edge, route and context features become a trip duration). That split lets each fail and roll back independently.\n\n**Live edge speed.** Map-matched traversals are grouped by edge and event-time window. The aggregator filters low confidence, caps per-device and per-fleet influence, requires a minimum number of distinct contributors (privacy and quality), takes a weighted median, then clamps against the edge's prior. Values expire fast because an old live speed is worse than an honest historical fallback."
+        },
+        {
+          "t": "md",
+          "text": "**Historical backoff** for sparse edges: exact edge + 5 min + day type + season, then edge + 15 min + weekday/weekend, then similar-edge cluster, then road class + region, then legal or free-flow default, blended by sample support rather than hard switching.\n\n**Time-dependent baseline.** Walk the route edge by edge; each edge uses its expected *arrival* time bucket, not the departure time, then adds turn delay. A learned residual or quantile model is layered over this physics baseline and calibrated per region, time and horizon.\n\n**Uncertainty.** Edge errors are correlated along a corridor, so summing independent variances understates route uncertainty; predict route quantiles directly. A 90% interval should contain the actual arrival about 90% of the time in each important slice."
+        },
+        {
+          "t": "diagram",
+          "title": "ETA architecture",
+          "direction": "LR",
+          "nodes": [
+            {
+              "id": "probes",
+              "label": "Consented probes",
+              "detail": "Location sequences from navigating devices, consent-checked.",
+              "group": "client"
+            },
+            {
+              "id": "match",
+              "label": "Integrity + map matcher",
+              "detail": "Deduplicates, rejects spoofed or impossible points, matches to directed edges with confidence.",
+              "group": "compute"
+            },
+            {
+              "id": "agg",
+              "label": "Edge aggregator",
+              "detail": "Windowed robust speeds with privacy thresholds and watermarks.",
+              "group": "compute"
+            },
+            {
+              "id": "live",
+              "label": "Live edge store",
+              "detail": "Expiring versioned per-edge speeds.",
+              "group": "data"
+            },
+            {
+              "id": "lake",
+              "label": "History/lake",
+              "detail": "Validated traversals for historical profiles and training.",
+              "group": "data"
+            },
+            {
+              "id": "assembler",
+              "label": "Route feature assembler",
+              "detail": "Batch multi-get of unique edge features for a pinned route.",
+              "group": "compute"
+            },
+            {
+              "id": "model",
+              "label": "Model + calibration",
+              "detail": "Residual or quantiles over the physical baseline; historical fallback if unavailable.",
+              "group": "compute"
+            }
+          ],
+          "edges": [
+            [
+              "probes",
+              "match"
+            ],
+            [
+              "match",
+              "agg"
+            ],
+            [
+              "agg",
+              "live"
+            ],
+            [
+              "agg",
+              "lake"
+            ],
+            [
+              "live",
+              "assembler"
+            ],
+            [
+              "lake",
+              "assembler"
+            ],
+            [
+              "assembler",
+              "model"
+            ]
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "Training labels and leakage",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "Labels arrive after trips and are censored and biased (probes over-represent some phones, fleets and routes; drivers react to earlier ETAs). The note requires a **point-in-time feature join** keyed by source watermark and version: never train a prediction made earlier on today's finalized traffic aggregate. Rollout runs `REGISTERED -> OFFLINE_VALIDATED -> SHADOW -> REGIONAL_CANARY -> EXPERIMENT -> ACTIVE` with a retained known-good model and a historical-only fallback."
+            }
+          ]
+        },
+        {
+          "t": "reveal",
+          "prompt": "When should navigation reroute? Why not whenever an alternative is faster?",
+          "hint": "Consider oscillation and feedback.",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "The note requires a material improvement, persistence over time and a cooldown (hysteresis), unless the current route is closed or illegal. Rerouting on every small gain causes oscillation and can create traffic feedback loops where many drivers switch together. Already incurred delay must not be counted twice in the remaining-route ETA."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "code",
+      "kind": "code",
+      "title": "Runnable sketches (supplement)",
+      "level": "advanced",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "These are small self-contained programs I wrote to make the repo's pseudocode concrete. They are **not** repo code. Each asserts the property it demonstrates."
+        },
+        {
+          "t": "md",
+          "text": "**1. Turn-aware A\\* versus Dijkstra.** State is `(node, previous node)` so a turn ban can be enforced. A* returns the same cost as Dijkstra with fewer expanded states, and ignoring the ban yields an illegal 750 s path instead of the legal 1560 s one."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import heapq, math\n\nXY = {\"A\": (0, 0), \"B\": (4, 0), \"C\": (8, 0), \"D\": (0, 3), \"E\": (4, 3), \"F\": (8, 3)}\nROADS = [(\"A\", \"B\", 4, 60), (\"B\", \"C\", 4, 60), (\"D\", \"E\", 4, 60), (\"E\", \"F\", 4, 60),\n         (\"A\", \"D\", 3, 40), (\"B\", \"E\", 3, 40), (\"C\", \"F\", 3, 40)]\nVMAX = 60  # km/h, fastest road in the graph: keeps the heuristic admissible\nEDGES = {}\nfor a, b, km, kmh in ROADS:\n    EDGES.setdefault(a, []).append((b, km, kmh))\n    EDGES.setdefault(b, []).append((a, km, kmh))\nBANNED_TURNS = {(\"A\", \"B\", \"E\")}   # (previous, via, next): no turn from A-B onto B-E\n\ndef edge_cost(a, b, km, kmh, closed, slow):\n    if (a, b) in closed or (b, a) in closed:\n        return math.inf\n    speed = slow.get(frozenset((a, b)), kmh)\n    return km / speed * 3600.0\n\ndef h(n, goal):\n    (x1, y1), (x2, y2) = XY[n], XY[goal]\n    return math.hypot(x1 - x2, y1 - y2) / VMAX * 3600.0\n\ndef search(start, goal, closed=(), slow=None, use_h=True):\n    slow = slow or {}\n    best = {(start, None): 0.0}\n    parent = {}\n    heap = [(h(start, goal) if use_h else 0.0, 0.0, start, None)]\n    expanded = 0\n    while heap:\n        f, g, node, prev = heapq.heappop(heap)\n        if g > best.get((node, prev), math.inf):\n            continue\n        expanded += 1\n        if node == goal:\n            path, s = [], (node, prev)\n            while s in parent:\n                path.append(s[0]); s = parent[s]\n            path.append(start)\n            return round(g, 1), path[::-1], expanded\n        for nxt, km, kmh in EDGES[node]:\n            if prev is not None and (prev, node, nxt) in BANNED_TURNS:\n                continue\n            c = edge_cost(node, nxt, km, kmh, closed, slow)\n            if c == math.inf:\n                continue\n            ng = g + c\n            st = (nxt, node)\n            if ng < best.get(st, math.inf):\n                best[st] = ng\n                parent[st] = (node, prev)\n                heapq.heappush(heap, (ng + (h(nxt, goal) if use_h else 0.0), ng, nxt, node))\n    return None, [], expanded\n\nslow = {frozenset((\"A\", \"D\")): 10}\nclosed = {(\"B\", \"C\")}\nlegal = search(\"A\", \"F\", closed=closed, slow=slow)\nprint(\"with turn ban:\", legal)\nBANNED_TURNS.clear()\nprint(\"ignoring the ban:\", search(\"A\", \"F\", closed=closed, slow=slow))\nBANNED_TURNS.add((\"A\", \"B\", \"E\"))\nfor label, kw in [(\"base\", {}), (\"closure B-C\", {\"closed\": {(\"B\", \"C\")}})]:\n    d = search(\"A\", \"F\", use_h=False, **kw)\n    a = search(\"A\", \"F\", use_h=True, **kw)\n    assert d[0] == a[0], (d, a)\n    print(label, \"dijkstra expanded\", d[2], \"astar expanded\", a[2], \"cost\", a[0], \"path\", \"-\".join(a[1]))\nassert legal[0] == 1560.0",
+          "caption": "Turn-aware A* and Dijkstra on a 6-node graph, with a closure and a slow road"
+        },
+        {
+          "t": "md",
+          "text": "**2. Sequence-conditional latest position, device generation, coalescing and ACL watermark.**"
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import re\ntxt=open('/Users/jsonkar/iamjpsonkar/Learnings/DS_ALGO/README.md').read()\nb=[x for x in re.findall(r\"```python\\n(.*?)```\",txt,re.S) if \"def lcsMemorization\" in x][0]\nb=b.split(\"def lcsTabulation\")[0].replace(\"    def lcs(s1,s2,n,m):\",\"    def lcs(s1,s2,n,m):\\n        CNT[0]+=1\")\nfor name,code in [('after',b),('before',b.replace(\"memo[m][n] is None\",\"not memo[m][n]\"))]:\n    CNT=[0];ns={'CNT':CNT};exec(code,ns)\n    x='a'*12;y='b'*12\n    print(name,ns['lcsMemorization'](x,y,12,12),CNT[0])",
+          "caption": "Latest-value store plus a gateway that sends only the newest sequence"
+        },
+        {
+          "t": "md",
+          "text": "**3. Robust live speed with a contributor threshold, and a time-dependent ETA with historical fallback.** Edge `e1` has live data (weighted median 72 km/h; the 0.4-confidence outlier is dropped). Edge `e2` has only 2 contributors, below K=3, so history is used. Edge `e3` starts after 08:00 and takes the slower bucket: 4 km / 20 km/h = 720 s. Total 250 + 240 + 720 = 1210 s."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import statistics\n\ndef weighted_median(pairs):\n    pairs = sorted(pairs)\n    half = sum(w for _, w in pairs) / 2.0\n    acc = 0.0\n    for v, w in pairs:\n        acc += w\n        if acc >= half:\n            return v\n\nK = 3  # minimum distinct contributors for a live estimate\ndef live_speed(traversals):\n    \"\"\"traversals: (device, km, seconds, confidence). Returns km/h or None.\"\"\"\n    valid = [t for t in traversals if t[3] >= 0.5 and t[2] > 0]\n    if len({t[0] for t in valid}) < K:\n        return None\n    return round(weighted_median([(t[1] / t[2] * 3600.0, t[3]) for t in valid]), 1)\n\nHIST = {(e, h): v for e, v in ((\"e1\", 50.0), (\"e2\", 30.0), (\"e3\", 40.0)) for h in (7, 8)}\nHIST[(\"e3\", 8)] = 20.0   # e3 is much slower once the 08:00 bucket starts   # (edge, hour) -> km/h\nLENGTH_KM = {\"e1\": 5.0, \"e2\": 2.0, \"e3\": 4.0}\n\ndef eta(route, depart_s, live):\n    t, trace = float(depart_s), []\n    for e in route:\n        hour = int(t // 3600) % 24\n        v = live.get(e)\n        src = \"live\"\n        if v is None:\n            v, src = HIST[(e, hour)], \"hist\"\n        dur = LENGTH_KM[e] / v * 3600.0\n        trace.append((e, src, v, round(dur, 1)))\n        t += dur\n    return round(t - depart_s, 1), trace\n\n# e1 has 4 contributors; one probe is an outlier crawling at 5 km/h; e2 has only 2 -> no live value.\ne1 = [(\"d1\", 1.0, 50.0, 0.9), (\"d2\", 1.0, 51.0, 0.9), (\"d3\", 1.0, 48.0, 0.8),\n      (\"d4\", 1.0, 720.0, 0.4)]   # last has confidence 0.4 -> filtered\ne2 = [(\"d1\", 1.0, 120.0, 0.9), (\"d2\", 1.0, 100.0, 0.9)]\nlive = {\"e1\": live_speed(e1), \"e2\": live_speed(e2)}\nprint(\"live:\", live)\ntotal, trace = eta([\"e1\", \"e2\", \"e3\"], 8 * 3600 - 300, live)\nprint(\"ETA s:\", total)\nfor row in trace: print(row)",
+          "caption": "Weighted median, contributor threshold, and arrival-bucket ETA propagation"
+        }
+      ]
+    },
+    {
+      "id": "advanced",
+      "kind": "advanced",
+      "title": "Failure modes, privacy and trade-offs",
+      "level": "advanced",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "compare",
+          "title": "Same failure idea, three systems",
+          "columns": [
+            "Maps and routing",
+            "Live location",
+            "Navigation ETA"
+          ],
+          "rows": [
+            {
+              "label": "Stream or feed lags",
+              "cells": [
+                "Fall back by confidence to historical speeds and flag the version",
+                "Viewers poll or reconnect; latest ingest continues",
+                "Expire live values, use historical prior, widen interval"
+              ]
+            },
+            {
+              "label": "Bad artifact or model",
+              "cells": [
+                "Checksum and probes reject before activation; keep prior",
+                "Not applicable; session record is the source of truth",
+                "Halt canary, roll back to compatible bundle"
+              ]
+            },
+            {
+              "label": "Component down",
+              "cells": [
+                "Partition: replica or hedge, never disconnected geometry",
+                "Gateway dies: client reconnects, reauthorizes, fetches latest",
+                "Model server down: physics/historical baseline"
+              ]
+            },
+            {
+              "label": "Poisoned input",
+              "cells": [
+                "Fake closures and traffic: provenance and review for high-impact edits",
+                "Teleports and mock location: integrity checks, label or reject",
+                "Probe farms: contributor caps and robust medians"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "md",
+          "text": "**Privacy runs through all three.** Routing aggregates probe histories, rotates pseudonyms and protects home and work in logs. Live sharing needs informed start, a visible active indicator, easy pause and end, bounded duration, short retention and tracked purge. ETA collects probes only with consent and caps each contributor's influence. None should put raw coordinates or user IDs in metric labels or logs.\n\n**Trade-offs from the READMEs:** preprocessing speed against map-update delay (maps); update frequency against battery, bandwidth and privacy budget (live location); live-feature reactivity against noise and outage risk, versus stable but slow historical priors (ETA)."
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "title": "No error found in the notes",
+          "text": "I recomputed every capacity figure quoted in the numbers section; all match the notes (11,574/s is rounded to 11,600/s, and 25.92 TB/day to about 26 TB). Different documents use different assumptions (500 million edges in 43, one million live-traffic edges in 49); those are separate stated scenarios, not a contradiction."
+        }
+      ]
+    },
+    {
+      "id": "best-practices",
+      "kind": "best-practices",
+      "title": "Practices that recur across all three",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "- **Version and pin.** A request pins graph, overlay and model versions; tokens bind an ACL version; never combine incompatible versions.\n- **Expire fast data.** Live speeds, incidents and sessions all carry expiry.\n- **Hard constraints are hard.** Closures, legality and revocation are checks, not scores.\n- **Degrade honestly.** Report source age, widen intervals, label stale data, never return a route with a gap.\n- **Keep raw location out of telemetry.** Do not use coordinates or user IDs as metric labels or log fields, as the live-location note says."
+        }
+      ]
+    },
+    {
+      "id": "mistakes",
+      "kind": "mistakes",
+      "title": "Common mistakes, in short",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The interactive list below expands these: routing on nodes instead of edge/turn state, treating closures as costs, trusting pub/sub for recovery, extrapolating missing positions, and using the same live speed for every edge of a future-departure route. Most come from skipping one of the shared rules: version everything, expire fast data, degrade honestly."
+        }
+      ]
+    },
+    {
+      "id": "related",
+      "kind": "related",
+      "title": "Where this connects",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Geo-indexing for snapping and nearby search is in `sd-ride-hailing-geo`. Persistent connections, fan-out and presence appear in `sd-chat-systems`. Stream aggregation and time-series ideas for probe speeds reappear in the observability designs. Pre-reading on caching is in `sd-scalability-caching`."
+        }
+      ]
+    }
+  ],
+  "mistakes": [
+    {
+      "id": "m1",
+      "title": "Searching on nodes only",
+      "wrong": "Run Dijkstra over intersections; turn bans can be applied afterwards.",
+      "why": "Legality depends on the previous edge. A node-only search can return an illegal turn or U-turn as the cheapest path, and post-filtering may find no route when a legal one exists.",
+      "fix": "Make the search state (previous edge, node), or expand turn restrictions into arcs."
+    },
+    {
+      "id": "m2",
+      "title": "Modelling closures as big costs",
+      "wrong": "Add a large penalty to a closed road so routes usually avoid it.",
+      "why": "A big finite cost can still be chosen when alternatives are worse, and inside a contraction-hierarchy shortcut it can be hidden entirely. The note says hard constraints are not soft penalties.",
+      "fix": "Return infinity for hard closures and invalidate or customize affected shortcuts."
+    },
+    {
+      "id": "m3",
+      "title": "Treating pub/sub as the source of truth for location",
+      "wrong": "If a viewer misses an event it is gone; just keep a durable queue of every position.",
+      "why": "Pub/sub is ephemeral by design. Queues per viewer grow without bound for slow sockets and add stale data nobody wants.",
+      "fix": "Keep a sequence-conditional latest record; on a gap fetch the snapshot and resume, dropping intermediates."
+    },
+    {
+      "id": "m4",
+      "title": "Extrapolating a missing position",
+      "wrong": "If the owner goes offline, keep moving the dot along the last heading so it looks live.",
+      "why": "The note says staleness is shown explicitly and never extrapolated as fact. It can mislead a viewer about safety.",
+      "fix": "Show the last known position with accuracy and age, then mark stale or offline."
+    },
+    {
+      "id": "m5",
+      "title": "Using current speed for every edge of a future trip",
+      "wrong": "ETA = sum of length / current live speed for all edges.",
+      "why": "Later edges are reached later. Their relevant traffic is the expected speed at their arrival bucket, and live data older than a short window is not live.",
+      "fix": "Propagate time edge by edge and use historical or predicted buckets for later edges."
+    }
+  ],
+  "quiz": [
+    {
+      "id": "q1",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "Why does the routing design keep traffic and closures in an overlay instead of baking them into the base graph?",
+      "options": [
+        "Rebuilding the base graph for every incident would be too slow, while overlays give minute-level freshness",
+        "Overlays make A* admissible",
+        "Tiles cannot contain traffic data",
+        "The base graph must stay in memory and cannot be written"
+      ],
+      "answer": 0,
+      "explain": "The README's key trade-off: heavy preprocessing speeds queries but delays map updates; dynamic overlays preserve freshness without rebuilding the base graph.",
+      "wrong": {
+        "1": "Admissibility depends on the heuristic, not on where costs are stored.",
+        "2": "Tiles and graph are separate artifacts; this is not the reason.",
+        "3": "Immutability is a rollout benefit, not the reason for overlays."
+      },
+      "hint": "Think about how long a graph build and rollout takes."
+    },
+    {
+      "id": "q2",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "In the live location design, a viewer who knows a share session ID is authorized to watch it.",
+      "answer": false,
+      "explain": "The note states knowledge of the session ID is never authorization; viewers need an ACL entry or a high-entropy revocable capability, checked against the current ACL version.",
+      "hint": "Think about IDOR."
+    },
+    {
+      "id": "q3",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 2,
+      "prompt": "10 million sessions each send a position every 5 seconds at 150 bytes. What is the ingest bandwidth before replication?",
+      "options": [
+        "30 MB/s",
+        "3 GB/s",
+        "6 MB/s",
+        "300 MB/s"
+      ],
+      "answer": 3,
+      "explain": "10,000,000 / 5 = 2,000,000 updates/s; 2,000,000 x 150 B = 300 MB/s.",
+      "wrong": {
+        "0": "That is off by a factor of 10; you divided twice.",
+        "1": "That is 10x too high; 3 GB is the size of the latest-record table.",
+        "2": "6 million is the message rate with 3 viewers, not a byte rate."
+      },
+      "hint": "Compute updates per second first."
+    },
+    {
+      "id": "q4",
+      "type": "multi",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "Which of these are valid reasons the routing note gives for keeping several snap candidates? Select all that apply.",
+      "options": [
+        "Parallel roads or a flyover make the nearest line ambiguous",
+        "Heading and side of road may favour a farther edge",
+        "It lets the router skip turn restrictions",
+        "Trying candidate pairs can find a better route than the single nearest edge"
+      ],
+      "answer": [
+        0,
+        1,
+        3
+      ],
+      "explain": "Snapping scores several factors and the router tries candidate pairs. Turn restrictions still apply regardless of the snap.",
+      "wrong": {
+        "2": "Turn restrictions are enforced during the search; snapping does not bypass them."
+      },
+      "hint": "One option contradicts the legality rules."
+    },
+    {
+      "id": "q5",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "For departure-time routing, edge costs should satisfy FIFO: leaving later must not let you arrive earlier on an edge.",
+      "answer": true,
+      "explain": "The note requires FIFO or an algorithm that handles waiting explicitly; otherwise standard label-setting search can return wrong results.",
+      "hint": "Think about why waiting should never help in a standard shortest-path search."
+    },
+    {
+      "id": "q6",
+      "type": "mcq",
+      "kind": "debug",
+      "difficulty": 2,
+      "prompt": "This ingest rule is meant to reject replayed positions. What is the bug?",
+      "code": {
+        "lang": "python",
+        "code": "def accept(old, new):\n    return old is None or new.seq >= old.seq"
+      },
+      "options": [
+        "It should compare timestamps, not sequence",
+        "It rejects the first update because old is None",
+        "`>=` accepts a replay of the same sequence, so a duplicate is re-applied and re-published",
+        "It ignores the device generation, which is the only problem"
+      ],
+      "answer": 2,
+      "explain": "The update must be strictly newer (`>`), plus match the active device generation. With `>=` an exact replay passes and triggers another publish.",
+      "wrong": {
+        "0": "The note uses sequence for ordering because device clocks drift.",
+        "1": "`old is None` correctly allows the first update.",
+        "3": "Device generation also matters, but 'only problem' is false: the comparison itself is wrong."
+      },
+      "hint": "What should happen to a message with the same sequence number?"
+    },
+    {
+      "id": "q7",
+      "type": "short",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "Name the property that lets A* return an optimal path, and the safe heuristic the note uses.",
+      "accept": [
+        "admissible",
+        "straight-line",
+        "straight line"
+      ],
+      "modelAnswer": "The heuristic must be admissible (never overestimate remaining cost). The note uses straight-line distance divided by the maximum possible speed.",
+      "explain": "With an admissible heuristic the first goal pop is optimal.",
+      "hint": "It must never overestimate."
+    },
+    {
+      "id": "q8",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 3,
+      "prompt": "The live traffic stream for a region lags by 20 minutes. What does the ETA design do?",
+      "options": [
+        "Serve the stale live speeds with a note, since some data is better than none",
+        "Return an error until the stream recovers",
+        "Expire the live values, use the historical prior and widen the interval",
+        "Fall back to the free-flow speed limit for all edges"
+      ],
+      "answer": 2,
+      "explain": "The note says an old live speed is worse than an honest historical fallback; the response carries source ages and wider uncertainty.",
+      "wrong": {
+        "0": "Stale values presented as live are exactly what the note warns against.",
+        "1": "ETA must stay available; routing works with historical speeds.",
+        "3": "Free-flow is the last level of the backoff chain, used only when higher levels lack support."
+      },
+      "hint": "Which is worse, old live data or honest history?"
+    },
+    {
+      "id": "q9",
+      "type": "mcq",
+      "kind": "code",
+      "difficulty": 3,
+      "prompt": "A route departs at 07:55:00. e1 takes 400 s and then e2 is entered (work out which hourly bucket applies). Historical speeds for e2 are 40 km/h at 07:xx and 20 km/h at 08:xx; e2 is 4 km. Using the arrival-bucket rule, how long does e2 take?",
+      "code": {
+        "lang": "python",
+        "code": "HIST_E2 = {7: 40.0, 8: 20.0}  # km/h by hour of day\nLENGTH_KM = 4.0\nt = 7 * 3600 + 55 * 60 + 400    # 07:55:00 + e1 (400 s): e2 is entered here\nspeed = HIST_E2[t // 3600]\nprint(LENGTH_KM / speed * 3600)"
+      },
+      "options": [
+        "360 s",
+        "540 s",
+        "250 s",
+        "720 s"
+      ],
+      "answer": 3,
+      "explain": "e2 is entered at 08:01:40, so it uses the 08:xx bucket: 4 km / 20 km/h = 0.2 h = 720 s. Using the departure bucket would wrongly give 360 s.",
+      "wrong": {
+        "0": "That is the 07:xx speed, i.e. using the departure-time bucket.",
+        "1": "An average of the two is not what the note does.",
+        "2": "That is not derived from any bucket in the code."
+      },
+      "hint": "Which bucket contains the time the edge is entered?"
+    },
+    {
+      "id": "q10",
+      "type": "tf",
+      "kind": "scenario",
+      "difficulty": 3,
+      "prompt": "Summing independent per-edge variances is a good estimate of route ETA uncertainty.",
+      "answer": false,
+      "explain": "Edge errors are correlated by corridor and incident, so independent-variance sums understate uncertainty; predict route or segment quantiles directly and calibrate per slice.",
+      "hint": "Does a jam affect one edge or several?"
+    }
+  ],
+  "exercises": [
+    {
+      "id": "e1",
+      "title": "Recompute the capacity numbers",
+      "difficulty": 1,
+      "kind": "code",
+      "objective": "Derive request rates and sizes from stated assumptions.",
+      "concepts": [
+        "capacity estimation"
+      ],
+      "statement": "Write a function that, given `routes_per_day`, `edges`, `edge_bytes`, `peak_qps` and `response_bytes`, returns average routes/s, base graph GB and peak egress MB/s. Check it with the routing note's assumptions (1 billion routes/day, 500 million edges, 100 bytes, 100,000 peak QPS, 2 KB responses; use 1 KB = 1000 B).",
+      "starter": {
+        "lang": "python",
+        "code": "def routing_numbers(routes_per_day, edges, edge_bytes, peak_qps, response_bytes):\n    # return (avg_routes_per_s, base_graph_gb, peak_egress_mb_s)\n    pass"
+      },
+      "hints": [
+        "Seconds per day is 86,400.",
+        "GB = bytes / 1e9.",
+        "Egress = peak_qps * response_bytes / 1e6."
+      ],
+      "expected": "About 11,574 routes/s, 50 GB, 200 MB/s.",
+      "checklist": [
+        "Average rate uses 86,400",
+        "Base graph is 50 GB",
+        "Egress is 200 MB/s",
+        "Function returns a tuple"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "def routing_numbers(routes_per_day, edges, edge_bytes, peak_qps, response_bytes):\n    avg = routes_per_day / 86400\n    graph_gb = edges * edge_bytes / 1e9\n    egress = peak_qps * response_bytes / 1e6\n    return avg, graph_gb, egress\n\navg, gb, mb = routing_numbers(1_000_000_000, 500_000_000, 100, 100_000, 2000)\nprint(round(avg), gb, mb)\nassert round(avg) == 11574 and gb == 50.0 and mb == 200.0"
+        }
+      ],
+      "explanation": "Straight unit arithmetic; the note rounds 11,574 to 11,600.",
+      "extra": "Add the note's 10% preprocessing overhead and state why it is a lower bound."
+    },
+    {
+      "id": "e2",
+      "title": "Find the illegal turn",
+      "difficulty": 2,
+      "kind": "debug",
+      "objective": "Fix a search that ignores turn restrictions.",
+      "concepts": [
+        "turn-aware state",
+        "directed graph"
+      ],
+      "statement": "The graph below has a banned turn `(A, B, E)`: arriving at B from A, you may not go to E. The program prints `(750, ['A', 'B', 'E', 'F'])`, which breaks the ban. Fix it so the answer is `(1560, ['A', 'D', 'E', 'F'])`.",
+      "starter": {
+        "lang": "python",
+        "code": "import heapq\n\nROADS = {\"A\": {\"B\": 240, \"D\": 1080}, \"B\": {\"A\": 240, \"E\": 270},\n         \"D\": {\"A\": 1080, \"E\": 240}, \"E\": {\"B\": 270, \"D\": 240, \"F\": 240},\n         \"F\": {\"E\": 240}}\nBANNED = {(\"A\", \"B\", \"E\")}  # (previous, via, next)\n\ndef shortest(start, goal):\n    best = {start: 0}\n    parent = {}\n    heap = [(0, start)]\n    while heap:\n        g, node = heapq.heappop(heap)\n        if g > best[node]:\n            continue\n        if node == goal:\n            path = [node]\n            while node in parent:\n                node = parent[node]\n                path.append(node)\n            return g, path[::-1]\n        for nxt, cost in ROADS[node].items():\n            if g + cost < best.get(nxt, float(\"inf\")):\n                best[nxt] = g + cost\n                parent[nxt] = node\n                heapq.heappush(heap, (g + cost, nxt))\n    return None\n\nprint(shortest(\"A\", \"F\"))"
+      },
+      "hints": [
+        "What does the search remember when it reaches a node?",
+        "The state needs the previous node.",
+        "Key `best` and `parent` by (node, previous)."
+      ],
+      "expected": "Prints (1560, ['A', 'D', 'E', 'F']).",
+      "checklist": [
+        "State includes the previous node",
+        "Ban checked before relaxing",
+        "Path reconstruction follows states",
+        "Assertion passes"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import heapq\n\nROADS = {\"A\": {\"B\": 240, \"D\": 1080}, \"B\": {\"A\": 240, \"E\": 270},\n         \"D\": {\"A\": 1080, \"E\": 240}, \"E\": {\"B\": 270, \"D\": 240, \"F\": 240},\n         \"F\": {\"E\": 240}}\nBANNED = {(\"A\", \"B\", \"E\")}  # (previous, via, next)\n\ndef shortest(start, goal):\n    # State = (node, previous node): enough context to test turn bans.\n    best = {(start, None): 0}\n    parent = {}\n    heap = [(0, start, None)]\n    while heap:\n        g, node, prev = heapq.heappop(heap)\n        if g > best[(node, prev)]:\n            continue\n        if node == goal:\n            path, state = [node], (node, prev)\n            while state in parent:\n                state = parent[state]\n                path.append(state[0])\n            return g, path[::-1]\n        for nxt, cost in ROADS[node].items():\n            if (prev, node, nxt) in BANNED:\n                continue\n            state = (nxt, node)\n            if g + cost < best.get(state, float(\"inf\")):\n                best[state] = g + cost\n                parent[state] = (node, prev)\n                heapq.heappush(heap, (g + cost, nxt, node))\n    return None\n\nprint(shortest(\"A\", \"F\"))\nassert shortest(\"A\", \"F\") == (1560, [\"A\", \"D\", \"E\", \"F\"])"
+        }
+      ],
+      "explanation": "Legality depends on the previous edge, so a node-only label cannot represent it.",
+      "extra": "Forbid U-turns as well as the listed ban."
+    },
+    {
+      "id": "e3",
+      "title": "Late revocation race",
+      "difficulty": 2,
+      "kind": "scenario",
+      "objective": "Reason about ordering of revocation and queued events.",
+      "concepts": [
+        "ACL version",
+        "revocation watermark"
+      ],
+      "statement": "A viewer is revoked at time T. At T-1 ms the gateway already queued a position event for that viewer. Describe exactly what stops the event being delivered, and what happens to the viewer's open stream.",
+      "hints": [
+        "Which two checks does the gateway perform?",
+        "What does revocation increment?",
+        "How does the stream end?"
+      ],
+      "expected": "The ACL version advanced; the gateway's check against the current revocation watermark denies the old event; the stream is disconnected.",
+      "checklist": [
+        "Mentions ACL version increment",
+        "Mentions watermark check at delivery time",
+        "Mentions disconnect",
+        "Notes reconnect needs a new token"
+      ],
+      "solution": [
+        {
+          "t": "md",
+          "text": "Revocation runs in one transaction: disable the viewer, increment `aclVersion`, upsert the revocation watermark, write an outbox event. The gateway then disconnects the viewer. The queued event carries the old ACL version, but the gateway also checks the current watermark at delivery, so it is dropped. Reconnecting needs a new stream token, which the edge only issues after rechecking the current ACL."
+        }
+      ],
+      "explanation": "Version plus watermark means correctness does not depend on the disconnect arriving first.",
+      "extra": "How would you test this with a property test?"
+    },
+    {
+      "id": "e4",
+      "title": "Design an ETA fallback ladder",
+      "difficulty": 3,
+      "kind": "design",
+      "objective": "Design degradation for an ETA service whose feature store and model can each fail.",
+      "concepts": [
+        "fallback",
+        "calibration",
+        "versioning"
+      ],
+      "statement": "Design the response behaviour when (a) the live store times out, (b) the model server is down, (c) a new model regresses in one region. State what the response says about its own quality.",
+      "hints": [
+        "Use the failure table in the lesson.",
+        "Each fallback needs a flag and a wider interval.",
+        "Never mix graph versions."
+      ],
+      "expected": "A ladder: model + live, model + historical, physics baseline, with flags, interval widening, and canary rollback.",
+      "checklist": [
+        "Live timeout leads to historical features with missing indicators",
+        "Model down leads to baseline with calibrated fallback",
+        "Regression leads to halt and rollback",
+        "Response carries versions, ages and degradation flags"
+      ],
+      "solution": [
+        {
+          "t": "md",
+          "text": "1. Live store timeout: assemble historical and static features, add missingness indicators, set `degraded=true`, widen interval, report feature ages. 2. Model down: return the summed time-dependent baseline with a conservative calibrated interval. 3. Regression: segmented gates stop the canary and roll back to the previous compatible bundle. Never substitute graph-incompatible features or models; reject and fall back instead."
+        }
+      ],
+      "explanation": "The system stays available and is honest about quality.",
+      "extra": "Which metrics would page you?"
+    }
+  ],
+  "interview": [
+    {
+      "id": "i1",
+      "level": 1,
+      "type": "conceptual",
+      "question": "Why is a road network modelled as a directed graph?",
+      "hint": "One-way streets and different speeds per direction.",
+      "answer": "Each physical road can become two directed edges with different speed, access and rules. One-ways, turn restrictions and time-dependent costs are all per direction.",
+      "keyPoints": [
+        "Directed edges",
+        "Per-direction speed and access",
+        "Turn restrictions need previous-edge state"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Undirected graphs are enough; add one-ways as exceptions.",
+          "why": "Direction affects cost and legality everywhere, so exceptions end up reimplementing a directed graph."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How do you enforce a turn ban?",
+          "a": "Search over (previous edge, node) states or expand restrictions into arcs."
+        }
+      ]
+    },
+    {
+      "id": "i2",
+      "level": 2,
+      "type": "conceptual",
+      "question": "How do you keep routing fresh when traffic changes every minute but the graph takes hours to rebuild?",
+      "hint": "Separate the base from the overlay.",
+      "answer": "Keep an immutable versioned base graph and hierarchy; apply closures and traffic as an expiring overlay at query time. Use customizable CH or a corridor from the hierarchy plus detailed A*. Hard closures are infinity and invalidate shortcuts or force fallback.",
+      "keyPoints": [
+        "Immutable base",
+        "Dynamic overlay with expiry",
+        "Customizable CH or corridor",
+        "Hard closures never soft",
+        "Cache invalidation by dependency"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Rebuild the contraction hierarchy on every incident.",
+          "why": "Preprocessing is the slow part; that defeats the point."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What if a pure CH shortcut contains a closed edge?",
+          "a": "Invalidate or customize it, or fall back; never route through a closed constituent edge."
+        },
+        {
+          "q": "How is the cache kept correct?",
+          "a": "Dependency-aware invalidation or short TTL, plus a hard-closure recheck before serving."
+        }
+      ]
+    },
+    {
+      "id": "i3",
+      "level": 2,
+      "type": "scenario",
+      "question": "Design live location sharing for 10 million concurrent sessions. What is your data path and what do you size first?",
+      "hint": "Do the arithmetic, then split by rate of change.",
+      "answer": "2 M updates/s at one per 5 s, 300 MB/s at 150 B. Strongly consistent session shard for lifecycle and ACL; sequence-conditional latest KV (about 3 GB); ephemeral pub/sub; regional gateways that subscribe once per session and coalesce; snapshot on gap. Reduce load with adaptive sampling, short retention.",
+      "keyPoints": [
+        "Estimate first",
+        "Latest KV with sequence CAS",
+        "Pub/sub ephemeral, snapshot on gap",
+        "Coalesce and drop for slow viewers",
+        "Revocation watermark",
+        "Adaptive sampling"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Store every point in a database and have viewers poll it.",
+          "why": "That is about 26 TB/day and unnecessary; only the latest value is needed."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How do you revoke a viewer immediately?",
+          "a": "Increment ACL version, write a watermark, disconnect gateways; check the watermark at delivery."
+        },
+        {
+          "q": "What happens if pub/sub drops events?",
+          "a": "The viewer sees a sequence gap and fetches the latest snapshot."
+        }
+      ]
+    },
+    {
+      "id": "i4",
+      "level": 3,
+      "type": "conceptual",
+      "question": "How do you build a calibrated ETA and know it is good?",
+      "hint": "Baseline, residual, intervals, slices.",
+      "answer": "Propagate time edge by edge over live or historical speeds as a baseline. Learn a residual or quantiles on top, calibrate per region, time and horizon, and train with point-in-time features. Evaluate MAE and signed bias plus interval coverage per slice, canary and roll back.",
+      "keyPoints": [
+        "Physics baseline",
+        "Residual or quantiles",
+        "Point-in-time joins",
+        "Correlated errors",
+        "Coverage by slice",
+        "Canary and fallback"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Sum independent per-edge variances for the interval.",
+          "why": "Errors are correlated along a corridor."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What is label leakage here?",
+          "a": "Using traffic aggregates finalized after the prediction time as training features."
+        }
+      ]
+    },
+    {
+      "id": "i5",
+      "level": 3,
+      "type": "debugging",
+      "question": "Users report the dot jumps backwards in live sharing after a phone switches networks. What do you check?",
+      "hint": "Ordering and device generation.",
+      "answer": "Check that updates carry device session and increasing sequence and that the latest store accepts only strictly higher sequence from the active device generation. Check the gateway sends only advancing sequence and that batched offline points do not overwrite newer latest.",
+      "keyPoints": [
+        "Sequence compare is strict",
+        "Device generation",
+        "Late offline batch handling",
+        "Gateway ignores older sequence"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Order by device timestamp.",
+          "why": "Device clocks drift and can be wrong; sequence gives a reliable order."
+        }
+      ],
+      "followups": [
+        {
+          "q": "Where is the compare-and-set done?",
+          "a": "In the authoritative latest store, not a racy local cache."
+        }
+      ]
+    },
+    {
+      "id": "i6",
+      "level": 1,
+      "type": "coding",
+      "question": "Write the loop that makes A* correct with a stale heap entry.",
+      "hint": "A better path may already be recorded.",
+      "answer": "Keep `best[state]`; when popping an entry whose cost exceeds `best[state]`, skip it. Push a state only when a strictly better cost is found. Return when the goal is popped.",
+      "keyPoints": [
+        "best map",
+        "Skip stale pops",
+        "Push on strict improvement",
+        "Admissible heuristic"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Return as soon as the goal is pushed.",
+          "why": "A cheaper path may still be in the heap."
+        }
+      ],
+      "followups": []
+    }
+  ],
+  "flashcards": [
+    {
+      "id": "f1",
+      "kind": "concept",
+      "front": "Why model turns in the search state?",
+      "back": "Legality depends on the previous edge, so use (previous edge, node) or expand turn restrictions into arcs."
+    },
+    {
+      "id": "f2",
+      "kind": "definition",
+      "front": "Admissible heuristic",
+      "back": "Never overestimates remaining cost; guarantees A* returns an optimal path."
+    },
+    {
+      "id": "f3",
+      "kind": "definition",
+      "front": "Contraction hierarchy",
+      "back": "Preprocessing that contracts low-importance nodes and adds shortcuts; queries search upward from both ends."
+    },
+    {
+      "id": "f4",
+      "kind": "concept",
+      "front": "Why overlays?",
+      "back": "Heavy preprocessing delays map updates; overlays carry closures and traffic without rebuilding the base graph."
+    },
+    {
+      "id": "f5",
+      "kind": "concept",
+      "front": "Hard closure rule",
+      "back": "Cost is infinity, not a large penalty; invalidate or customize affected shortcuts."
+    },
+    {
+      "id": "f6",
+      "kind": "concept",
+      "front": "How does location sharing keep latest monotonic?",
+      "back": "A sequence-conditional update from the active device generation; only strictly higher sequence wins."
+    },
+    {
+      "id": "f7",
+      "kind": "concept",
+      "front": "Why not extrapolate a missing position?",
+      "back": "Staleness is shown with age and accuracy; extrapolating presents a guess as fact."
+    },
+    {
+      "id": "f8",
+      "kind": "definition",
+      "front": "Point-in-time join",
+      "back": "Joining training labels to the features as they existed at prediction time, to avoid leakage."
+    },
+    {
+      "id": "f9",
+      "kind": "concept",
+      "front": "Live ingest arithmetic (44)",
+      "back": "10M sessions / 5 s = 2M updates/s; x 150 B = 300 MB/s."
+    },
+    {
+      "id": "f10",
+      "kind": "concept",
+      "front": "Why not sum edge variances?",
+      "back": "Edge errors are correlated along a corridor; predict route quantiles and calibrate per slice."
+    }
+  ]
+}

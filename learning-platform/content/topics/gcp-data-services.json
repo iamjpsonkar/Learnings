@@ -1,0 +1,1128 @@
+{
+ "id": "gcp-data-services",
+ "summary": "Cloud SQL, Firestore, Memorystore and BigQuery: how each works, how to pick one, and the traps in the repo's examples.",
+ "minutes": 45,
+ "tags": [
+  "gcp",
+  "cloud sql",
+  "firestore",
+  "memorystore",
+  "bigquery",
+  "filestore"
+ ],
+ "sources": [
+  {
+   "path": "Cloud-Learnings/07-gcp/06-databases/README.md",
+   "note": "Service selection"
+  },
+  {
+   "path": "Cloud-Learnings/07-gcp/06-databases/cloud-sql.md",
+   "note": "Cloud SQL"
+  },
+  {
+   "path": "Cloud-Learnings/07-gcp/06-databases/firestore.md",
+   "note": "Firestore"
+  },
+  {
+   "path": "Cloud-Learnings/07-gcp/06-databases/memorystore.md",
+   "note": "Memorystore"
+  },
+  {
+   "path": "Cloud-Learnings/07-gcp/06-databases/bigquery.md",
+   "note": "BigQuery"
+  },
+  {
+   "path": "Cloud-Learnings/07-gcp/05-storage/filestore.md",
+   "note": "Filestore"
+  }
+ ],
+ "recap": {
+  "summary": "Choose a data service by access pattern. Cloud SQL for relational OLTP with HA and PITR, Firestore for serverless documents, Memorystore for caching with TTLs, and BigQuery for partitioned analytics billed by bytes scanned.",
+  "keyPoints": [
+   "Pick by access pattern",
+   "HA is not backup",
+   "PITR via clone",
+   "Composite indexes are manual",
+   "Cache-aside with TTLs",
+   "Cache failure must not be fatal",
+   "Partition and cluster BigQuery",
+   "Dry-run expensive queries"
+  ],
+  "definitions": [
+   {
+    "term": "Cache-aside",
+    "meaning": "App checks cache first and fills it on a miss."
+   },
+   {
+    "term": "Partition",
+    "meaning": "Splitting a table, often by date, so queries can skip data."
+   },
+   {
+    "term": "Composite index",
+    "meaning": "An index over several fields for multi-field queries."
+   },
+   {
+    "term": "Private services access",
+    "meaning": "VPC peering used by Cloud SQL private IP."
+   }
+  ]
+ },
+ "sections": [
+  {
+   "id": "intro",
+   "kind": "intro",
+   "title": "The GCP data menu",
+   "level": "beginner",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "GCP offers a different database for each access pattern. The repo's selection table lists: **Cloud SQL** (managed MySQL, PostgreSQL, SQL Server), **AlloyDB** (managed PostgreSQL), **Cloud Spanner** (globally distributed relational), **Firestore** (serverless document), **Bigtable** (wide-column, time-series), **Memorystore** (Redis/Memcached) and **BigQuery** (serverless warehouse). This lesson goes deep on the four that have full notes: Cloud SQL, Firestore, Memorystore and BigQuery."
+    },
+    {
+     "t": "compare",
+     "title": "The four we study",
+     "columns": [
+      "Cloud SQL",
+      "Firestore",
+      "Memorystore",
+      "BigQuery"
+     ],
+     "rows": [
+      {
+       "label": "Model",
+       "cells": [
+        "Relational (SQL)",
+        "Document (collections)",
+        "In-memory key-value",
+        "Columnar analytical warehouse"
+       ]
+      },
+      {
+       "label": "Typical job",
+       "cells": [
+        "System of record for an app",
+        "Serverless app data, real-time apps",
+        "Cache, sessions, rate limiting",
+        "Analytics over large data"
+       ]
+      },
+      {
+       "label": "AWS twin (repo)",
+       "cells": [
+        "RDS",
+        "DynamoDB",
+        "ElastiCache",
+        "Redshift"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "callout",
+     "tone": "note",
+     "title": "Not covered here",
+     "text": "AlloyDB, Spanner and Bigtable appear only in the repo's selection table. Check current docs before choosing them."
+    }
+   ]
+  },
+  {
+   "id": "why",
+   "kind": "why",
+   "title": "Choosing by access pattern",
+   "level": "beginner",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Start from the question the data must answer: *Do I need joins and transactions across tables?* (relational). *Do I read one record by key, with flexible fields?* (document or key-value). *Do I need sub-millisecond reads of data I can recompute?* (cache). *Do I scan billions of rows to compute totals?* (warehouse).\n\nPicking by pattern avoids the two classic failures: running analytics on your production OLTP database, and using a cache as a source of truth."
+    }
+   ]
+  },
+  {
+   "id": "cloud-sql",
+   "kind": "concepts",
+   "title": "Cloud SQL: managed relational",
+   "level": "beginner",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Cloud SQL runs PostgreSQL, MySQL or SQL Server and handles replication, failover, backups and patching. For production the repo uses **regional availability** (primary plus standby in another zone), a **private IP**, automated backups, point-in-time recovery, and storage auto-increase.\n\nA private IP uses **VPC peering to Google's service network**: you reserve an IP range, then create a private services access connection."
+    },
+    {
+     "t": "diagram",
+     "title": "Private Cloud SQL from an app VM",
+     "direction": "LR",
+     "nodes": [
+      {
+       "id": "app",
+       "label": "App (VM / Cloud Run / GKE)",
+       "detail": "Connects using the Cloud SQL Python Connector or Auth Proxy.",
+       "group": "app"
+      },
+      {
+       "id": "vpc",
+       "label": "Your VPC",
+       "detail": "Holds the reserved range `cloud-sql-peering-range`.",
+       "group": "net"
+      },
+      {
+       "id": "peer",
+       "label": "Private services access",
+       "detail": "VPC peering created with `gcloud services vpc-peerings connect`.",
+       "group": "net"
+      },
+      {
+       "id": "primary",
+       "label": "Primary instance",
+       "detail": "Serves reads and writes.",
+       "group": "db"
+      },
+      {
+       "id": "standby",
+       "label": "Standby (other zone)",
+       "detail": "Regional availability: takes over on failure.",
+       "group": "db"
+      },
+      {
+       "id": "replica",
+       "label": "Read replica",
+       "detail": "Offloads reads; can be promoted.",
+       "group": "db"
+      }
+     ],
+     "edges": [
+      [
+       "app",
+       "vpc"
+      ],
+      [
+       "vpc",
+       "peer"
+      ],
+      [
+       "peer",
+       "primary"
+      ],
+      [
+       "primary",
+       "standby",
+       "HA failover"
+      ],
+      [
+       "primary",
+       "replica",
+       "replication"
+      ]
+     ]
+    },
+    {
+     "t": "code",
+     "lang": "bash",
+     "code": "gcloud compute addresses create cloud-sql-peering-range \\\n    --global --purpose=VPC_PEERING \\\n    --addresses=10.0.200.0 --prefix-length=24 \\\n    --network=vpc-my-app-prod\n\ngcloud services vpc-peerings connect \\\n    --service=servicenetworking.googleapis.com \\\n    --network=vpc-my-app-prod \\\n    --ranges=cloud-sql-peering-range",
+     "caption": "Private IP prerequisites (06-databases/cloud-sql.md).",
+     "file": "Cloud-Learnings/07-gcp/06-databases/cloud-sql.md"
+    },
+    {
+     "t": "compare",
+     "title": "HA vs replica vs backup",
+     "columns": [
+      "HA (regional)",
+      "Read replica",
+      "Backup / PITR"
+     ],
+     "rows": [
+      {
+       "label": "Purpose",
+       "cells": [
+        "Survive a zone failure automatically",
+        "Scale reads or serve DR reads",
+        "Recover from mistakes or corruption"
+       ]
+      },
+      {
+       "label": "Result",
+       "cells": [
+        "Same instance, standby promoted",
+        "Separate instance (promote manually)",
+        "Restore to a new instance via `clone --point-in-time`"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "reveal",
+     "prompt": "A developer deletes rows by mistake at 10:03. Does the HA standby help?",
+     "hint": "What does the standby copy?",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "No. The standby replicates the deletion too. You need **point-in-time recovery** (clone the instance to a time just before 10:03). HA protects against infrastructure failure, not logical errors."
+      }
+     ]
+    },
+    {
+     "t": "callout",
+     "tone": "tip",
+     "title": "Passwords",
+     "text": "The repo creates a user with a random password and says to store it in Secret Manager immediately, and its connector example can use IAM database authentication so no password is needed."
+    }
+   ]
+  },
+  {
+   "id": "firestore",
+   "kind": "concepts",
+   "title": "Firestore: serverless documents",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Firestore stores **documents** (field maps) inside **collections**; documents can hold subcollections. It is serverless and supports real-time listeners and multi-document ACID transactions. Single-field indexes are automatic; queries that combine fields need a **composite index** that you create."
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "# Atomic debit + credit across two documents (from 06-databases/firestore.md)\n@firestore.async_transactional\nasync def run_transaction(transaction, from_ref, to_ref, amount):\n    from_snap = await transaction.get(from_ref)\n    if from_snap.get(\"balance\") < amount:\n        raise ValueError(\"Insufficient funds\")\n    transaction.update(from_ref, {\"balance\": firestore.Increment(-amount)})\n    transaction.update(to_ref, {\"balance\": firestore.Increment(amount)})",
+     "caption": "Reads happen before writes inside the transaction (excerpt; needs the Firestore SDK).",
+     "file": "Cloud-Learnings/07-gcp/06-databases/firestore.md",
+     "run": false
+    },
+    {
+     "t": "code",
+     "lang": "bash",
+     "code": "gcloud firestore indexes composite create \\\n    --collection-group=orders \\\n    --query-scope=COLLECTION \\\n    --field-config=field-path=customerId,order=ASCENDING \\\n    --field-config=field-path=createdAt,order=DESCENDING",
+     "caption": "Composite index for `where customerId == X order by createdAt desc`.",
+     "file": "Cloud-Learnings/07-gcp/06-databases/firestore.md"
+    },
+    {
+     "t": "reveal",
+     "prompt": "Why does the repo's `query_orders` (filter customerId, order by createdAt) need that composite index?",
+     "hint": "Two fields in one query.",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "Automatic indexes cover single fields only. A query that filters on one field and orders by another needs a composite index, otherwise Firestore rejects the query."
+      }
+     ]
+    },
+    {
+     "t": "callout",
+     "tone": "note",
+     "title": "Security rules vs IAM",
+     "text": "The repo's `firestore.rules` example applies to client SDK access (with `request.auth`). Server-side clients use IAM roles and Application Default Credentials, not these rules."
+    }
+   ]
+  },
+  {
+   "id": "memorystore",
+   "kind": "how",
+   "title": "Memorystore: Redis as a cache",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Memorystore for Redis comes in tiers. Per the repo: **Basic** (no HA, dev/test), **Standard** (HA with automatic failover, production), **Cluster** (horizontal scaling by shards). Instances get a private VPC IP. The standard pattern is **cache-aside**: read from cache, on a miss load from the database and store with a TTL."
+    },
+    {
+     "t": "stepper",
+     "title": "Cache-aside read",
+     "steps": [
+      {
+       "title": "Check the cache",
+       "text": "Look up the key in Redis.",
+       "highlight": [
+        "app",
+        "redis"
+       ]
+      },
+      {
+       "title": "Hit",
+       "text": "If found, return it. Fast path.",
+       "highlight": [
+        "redis"
+       ]
+      },
+      {
+       "title": "Miss: load from source",
+       "text": "Read from the database or computation.",
+       "highlight": [
+        "db"
+       ]
+      },
+      {
+       "title": "Store with TTL",
+       "text": "`SETEX key ttl value` so stale data expires.",
+       "highlight": [
+        "redis"
+       ]
+      },
+      {
+       "title": "Redis down?",
+       "text": "The repo's decorator logs a warning and bypasses the cache so the app still works.",
+       "highlight": [
+        "app",
+        "db"
+       ]
+      }
+     ],
+     "diagram": {
+      "direction": "LR",
+      "nodes": [
+       {
+        "id": "app",
+        "label": "Application",
+        "detail": "Runs the cached function.",
+        "group": "app"
+       },
+       {
+        "id": "redis",
+        "label": "Memorystore Redis",
+        "detail": "Holds cached values by key.",
+        "group": "cache"
+       },
+       {
+        "id": "db",
+        "label": "Source of truth",
+        "detail": "Database or expensive computation.",
+        "group": "db"
+       }
+      ],
+      "edges": [
+       [
+        "app",
+        "redis",
+        "get"
+       ],
+       [
+        "app",
+        "db",
+        "on miss"
+       ],
+       [
+        "app",
+        "redis",
+        "setex"
+       ]
+      ]
+     }
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "import fnmatch\n\ndef make_key(prefix, args, kwargs):\n    return f\"{prefix}:{args}:{sorted(kwargs.items())}\"\n\nkey = make_key(\"product\", (\"p1\",), {})\nprint(key)\n# the repo's invalidate_product() scans with this glob pattern:\nrepo_pattern = \"product:(('p1',),*\"\nfixed_pattern = \"product:('p1',)*\"\nprint(fnmatch.fnmatchcase(key, repo_pattern))\nprint(fnmatch.fnmatchcase(key, fixed_pattern))",
+     "caption": "Reproduces a bug in 06-databases/memorystore.md (Python's fnmatch approximates Redis glob matching for this plain pattern)."
+    },
+    {
+     "t": "callout",
+     "tone": "warn",
+     "title": "Verified error in the repo: cache invalidation never matches",
+     "text": "`invalidate_product` in `06-databases/memorystore.md` builds the pattern `product:(('{product_id}',),*` (two opening parentheses). The cached key is `product:('p1',):[]`. The runnable snippet above shows the repo's pattern does not match, so invalidation silently deletes nothing; the fixed pattern `product:('p1',)*` matches. A safer design is to use an explicit key such as `product:{id}`."
+    },
+    {
+     "t": "reveal",
+     "prompt": "Why is building keys from `str(args)` fragile even when the pattern is right?",
+     "hint": "What if the argument order or type changes?",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "The key depends on Python's repr of arguments, so `f(1)` and `f(\"1\")` differ and callers using keywords vs positionals create different keys. Prefer explicit, stable keys you control."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "bigquery",
+   "kind": "concepts",
+   "title": "BigQuery: serverless analytics",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "BigQuery stores tables by column and charges by **bytes scanned** (or by reserved compute: check current pricing docs). A **dataset** groups tables; a **partition** splits a table (often by day on a timestamp column); **clustering** sorts data inside partitions. Filtering on the partition column lets BigQuery skip whole partitions, which cuts both time and cost."
+    },
+    {
+     "t": "code",
+     "lang": "sql",
+     "code": "-- partition pruning on event_timestamp, cluster pruning on event_type\nSELECT user_id, event_type, COUNT(*) AS events\nFROM `my-app-prod-123456.my_app_analytics.events`\nWHERE DATE(event_timestamp) BETWEEN '2024-06-01' AND '2024-06-15'\n  AND event_type IN ('purchase', 'add_to_cart')\nGROUP BY 1, 2;",
+     "caption": "From 06-databases/bigquery.md.",
+     "file": "Cloud-Learnings/07-gcp/06-databases/bigquery.md"
+    },
+    {
+     "t": "code",
+     "lang": "bash",
+     "code": "bq query --use_legacy_sql=false --dry_run \\\n    \"SELECT * FROM \\`$PROJECT.$DATASET.events\\` WHERE DATE(event_timestamp) = '2024-06-15'\"",
+     "caption": "A dry run reports bytes that would be processed without running the query (repo)."
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "# toy model: bytes scanned with and without partition pruning\nPARTITION_BYTES = {f\"2024-06-{d:02d}\": 10_000_000 for d in range(1, 31)}\n\ndef scanned(partitions, wanted=None):\n    keys = partitions if wanted is None else [p for p in partitions if p in wanted]\n    return sum(partitions[k] for k in keys)\n\nfull = scanned(PARTITION_BYTES)\npruned = scanned(PARTITION_BYTES, {\"2024-06-15\"})\nprint(full, pruned, full // pruned)",
+     "caption": "A teaching toy (supplement): scanning one daily partition touches 1/30 of the data."
+    },
+    {
+     "t": "reveal",
+     "prompt": "Why is `SELECT *` over a wide events table a bad habit in BigQuery?",
+     "hint": "Columnar storage.",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "Cost follows the columns you read. `SELECT *` reads every column; naming only needed columns and filtering on the partition column reads far less. Use `--dry_run` to check first."
+      }
+     ]
+    },
+    {
+     "t": "expand",
+     "title": "Loading, streaming and scheduled queries",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "The repo shows three ingestion paths: **batch load** from Cloud Storage (Parquet is called the most efficient), **streaming inserts** via `insert_rows_json` for small real-time batches, and **scheduled queries** created with `bq mk --transfer_config`. Billing export from Cloud Billing to BigQuery is also covered in the core services lesson."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "choose",
+   "kind": "example",
+   "title": "Worked example: an online shop",
+   "level": "intermediate",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "A shop uses **Cloud SQL** for orders and payments (joins, constraints), **Firestore** for the real-time order-status feed to the mobile app, **Memorystore** for product-page caching and sessions, and **BigQuery** for funnel analytics fed from events. Each store matches one access pattern; none carries another's job."
+    },
+    {
+     "t": "compare",
+     "title": "Failure thinking",
+     "columns": [
+      "Cloud SQL",
+      "Firestore",
+      "Memorystore",
+      "BigQuery"
+     ],
+     "rows": [
+      {
+       "label": "If it fails",
+       "cells": [
+        "HA standby takes over; restore from PITR",
+        "Managed and multi-zone; check current docs",
+        "Cache miss, app falls back to database",
+        "Queries fail; data stays in storage"
+       ]
+      },
+      {
+       "label": "Never use it for",
+       "cells": [
+        "Petabyte scans",
+        "Heavy relational joins",
+        "Source of truth",
+        "Low-latency OLTP"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "files",
+   "kind": "concepts",
+   "title": "File storage next to data",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "When many VMs need a shared **POSIX file system** (not a database), the repo uses **Filestore**, a managed NFS service with tiers (Basic HDD/SSD, Zonal, Regional, Enterprise). On GKE it can be mounted through a PersistentVolume with `ReadWriteMany`. Filestore capacity can be expanded but not shrunk. For object data use Cloud Storage; see the core services lesson."
+    }
+   ]
+  },
+  {
+   "id": "mistakes",
+   "kind": "mistakes",
+   "title": "Common mistakes",
+   "level": "intermediate",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "The pitfalls below cover treating HA as a backup, caching without TTLs, forgetting composite indexes, and scanning without partition filters. Use the interactive list to review each with its fix."
+    }
+   ]
+  },
+  {
+   "id": "best",
+   "kind": "best-practices",
+   "title": "Best practices",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "- Cloud SQL: regional availability, private IP, deletion protection, backups with PITR, secrets in Secret Manager or IAM auth.\n- Use the connector or Auth Proxy rather than IP allow-lists.\n- Firestore: design collections around queries; create composite indexes up front.\n- Memorystore: Standard tier for production; always set TTLs; make cache failures non-fatal.\n- BigQuery: partition and cluster; filter on partition columns; dry-run expensive queries."
+    }
+   ]
+  },
+  {
+   "id": "advanced",
+   "kind": "advanced",
+   "title": "Going deeper",
+   "level": "advanced",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "expand",
+     "title": "Connector details and pitfalls",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "The repo has two connector examples: an asyncpg one and a SQLAlchemy + pg8000 one with `enable_iam_auth=True`. `06-databases/README.md` shows a `requirements:` comment naming `google-cloud-sqlconnector`. **Verified error:** pip does not find that name (`pip index versions google-cloud-sqlconnector` returned no matching distribution); the published package is `cloud-sql-python-connector`."
+      }
+     ]
+    },
+    {
+     "t": "expand",
+     "title": "Memorystore import/export and TLS",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "RDB snapshots can be exported to and imported from Cloud Storage (import overwrites existing keys). In-transit encryption is set at creation with `--transit-encryption-mode=SERVER_AUTHENTICATION`; the repo notes it can only be set then. Port 6379 is plain and 6380 is TLS per the repo."
+      }
+     ]
+    },
+    {
+     "t": "expand",
+     "title": "Batch writes",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "The repo's Firestore batch helper says a batch is atomic with up to 500 operations. Check current Firestore docs for limits before relying on that number."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "related",
+   "kind": "related",
+   "title": "Where next",
+   "level": "beginner",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Continue with containers and serverless. For SQL fundamentals revisit the PostgreSQL lesson; for cloud-wide cost control see FinOps."
+    }
+   ]
+  }
+ ],
+ "mistakes": [
+  {
+   "id": "m1",
+   "title": "Treating HA as a backup",
+   "wrong": "Regional availability protects against accidental deletes.",
+   "why": "The standby mirrors every change, including mistakes.",
+   "fix": "Keep automated backups and point-in-time recovery; test a clone."
+  },
+  {
+   "id": "m2",
+   "title": "Caching with no TTL or no failure handling",
+   "wrong": "Redis is always up and data never goes stale.",
+   "why": "Without TTL stale data lives forever; a Redis outage should not take the app down.",
+   "fix": "Set TTLs; catch Redis errors and fall back to the source."
+  },
+  {
+   "id": "m3",
+   "title": "Skipping composite indexes in Firestore",
+   "wrong": "Any query works because Firestore is schemaless.",
+   "why": "Queries across several fields require composite indexes.",
+   "fix": "Create the index (gcloud or index file) for each multi-field query."
+  },
+  {
+   "id": "m4",
+   "title": "Querying BigQuery without a partition filter",
+   "wrong": "Cost depends on the rows returned.",
+   "why": "Cost depends on bytes scanned across the columns read.",
+   "fix": "Filter on the partition column, select only needed columns, use `--dry_run`."
+  },
+  {
+   "id": "m5",
+   "title": "Building glob patterns by hand from Python reprs",
+   "wrong": "Key patterns written by eye will match.",
+   "why": "One stray parenthesis means invalidation silently does nothing.",
+   "fix": "Use stable explicit keys and test invalidation."
+  }
+ ],
+ "quiz": [
+  {
+   "id": "q1",
+   "type": "mcq",
+   "kind": "concept",
+   "difficulty": 1,
+   "prompt": "Which service is the best fit for ad-hoc analytics over billions of rows?",
+   "options": [
+    "Cloud SQL",
+    "Memorystore",
+    "Firestore",
+    "BigQuery"
+   ],
+   "answer": 3,
+   "explain": "BigQuery is the serverless warehouse; the repo maps it to Redshift.",
+   "wrong": {
+    "0": "Cloud SQL is a transactional database, not built for massive scans.",
+    "1": "Memorystore is an in-memory cache.",
+    "2": "Firestore serves document lookups, not warehouse scans."
+   },
+   "hint": "Think warehouse."
+  },
+  {
+   "id": "q2",
+   "type": "tf",
+   "kind": "concept",
+   "difficulty": 1,
+   "prompt": "True or false: a Cloud SQL regional HA standby protects you from accidentally deleting rows.",
+   "answer": false,
+   "explain": "False. The standby replicates the change. Use PITR or backups.",
+   "hint": "What does the standby copy?"
+  },
+  {
+   "id": "q3",
+   "type": "mcq",
+   "kind": "concept",
+   "difficulty": 1,
+   "prompt": "What does a BigQuery partition on a date column mainly let you do?",
+   "options": [
+    "Make writes atomic",
+    "Skip irrelevant data when filtering",
+    "Replicate to another region",
+    "Encrypt the table"
+   ],
+   "answer": 1,
+   "explain": "Skip partitions that do not match the filter, reducing bytes scanned.",
+   "wrong": {
+    "0": "Partitioning is unrelated to atomic writes.",
+    "2": "Replication is separate.",
+    "3": "Encryption is separate."
+   },
+   "hint": "Think pruning."
+  },
+  {
+   "id": "q4",
+   "type": "tf",
+   "kind": "concept",
+   "difficulty": 1,
+   "prompt": "True or false: Firestore automatically creates composite indexes for any multi-field query.",
+   "answer": false,
+   "explain": "False. Single-field indexes are automatic; composite indexes must be created.",
+   "hint": "What does the repo say?"
+  },
+  {
+   "id": "q5",
+   "type": "mcq",
+   "kind": "scenario",
+   "difficulty": 2,
+   "prompt": "Your cache-aside code works, but after a product update users still see old prices for hours. The decorator sets TTL 600 s and `invalidate_product` runs on update. What is the most likely cause?",
+   "options": [
+    "Redis is Basic tier",
+    "The invalidation glob never matches the keys",
+    "Standby failover",
+    "TLS is off"
+   ],
+   "answer": 1,
+   "explain": "The repo's invalidate pattern does not match the stored keys, so nothing is deleted (verified).",
+   "wrong": {
+    "0": "Tier does not change key matching.",
+    "2": "Failover would not keep old values for hours consistently.",
+    "3": "TLS has no effect on staleness."
+   },
+   "hint": "Does the delete actually delete?"
+  },
+  {
+   "id": "q6",
+   "type": "multi",
+   "kind": "concept",
+   "difficulty": 2,
+   "prompt": "Which are true of Cloud SQL private IP in the repo? Pick all that apply.",
+   "options": [
+    "You allocate an IP range with purpose VPC_PEERING",
+    "It works with no VPC at all",
+    "You connect services with `gcloud services vpc-peerings connect`",
+    "It requires a public IP"
+   ],
+   "answer": [
+    0,
+    2
+   ],
+   "explain": "It uses VPC peering with an allocated range via private services access.",
+   "wrong": {
+    "1": "The instance attaches to your VPC.",
+    "3": "The repo uses `--no-assign-ip`."
+   },
+   "hint": "Look at the setup steps."
+  },
+  {
+   "id": "q7",
+   "type": "mcq",
+   "kind": "code",
+   "difficulty": 2,
+   "prompt": "What does `--dry_run` do for `bq query`?",
+   "code": {
+    "lang": "bash",
+    "code": "bq query --use_legacy_sql=false --dry_run \"SELECT * FROM \\`p.d.events\\`\""
+   },
+   "options": [
+    "Runs the query on a sample",
+    "Validates the query and reports bytes processed",
+    "Writes results to a temp table",
+    "Disables the cache"
+   ],
+   "answer": 1,
+   "explain": "It validates the query and reports bytes it would process without running it.",
+   "wrong": {
+    "0": "It does not run on a sample.",
+    "2": "No results are produced.",
+    "3": "Cache is controlled by `--nouse_cache`."
+   },
+   "hint": "Cost estimate."
+  },
+  {
+   "id": "q8",
+   "type": "short",
+   "kind": "concept",
+   "difficulty": 2,
+   "prompt": "Name the cache access pattern where the app checks Redis first, then loads from the database on a miss and writes back with a TTL.",
+   "accept": [
+    "cache-aside",
+    "cache aside",
+    "lazy loading"
+   ],
+   "modelAnswer": "Cache-aside (lazy loading).",
+   "explain": "This is cache-aside.",
+   "hint": "Aside from the database."
+  },
+  {
+   "id": "q9",
+   "type": "mcq",
+   "kind": "scenario",
+   "difficulty": 3,
+   "prompt": "You need cross-row ACID transactions on orders and joins with customers. Which of these fits best?",
+   "options": [
+    "BigQuery with streaming inserts",
+    "Memorystore Standard tier",
+    "Cloud SQL regional instance",
+    "Firestore Datastore mode"
+   ],
+   "answer": 2,
+   "explain": "Cloud SQL: relational with SQL transactions.",
+   "wrong": {
+    "0": "BigQuery is analytical, not an OLTP store.",
+    "1": "Redis cache is not a system of record.",
+    "3": "Firestore lacks relational joins."
+   },
+   "hint": "Relational needs."
+  },
+  {
+   "id": "q10",
+   "type": "mcq",
+   "kind": "debug",
+   "difficulty": 3,
+   "prompt": "A BigQuery query over a day-partitioned table is slow and costly. What is the likely bug?",
+   "code": {
+    "lang": "sql",
+    "code": "SELECT user_id, COUNT(*) FROM `p.d.events`\nWHERE session_id = 'abc'\nGROUP BY 1;"
+   },
+   "options": [
+    "GROUP BY 1 is invalid",
+    "No filter on the partition column event_timestamp",
+    "COUNT(*) is not allowed",
+    "Missing JOIN"
+   ],
+   "answer": 1,
+   "explain": "The query filters on a non-partition column, so every partition is scanned.",
+   "wrong": {
+    "0": "Ordinal GROUP BY is valid in BigQuery.",
+    "2": "COUNT(*) is fine.",
+    "3": "No join needed."
+   },
+   "hint": "Which column prunes partitions?"
+  }
+ ],
+ "exercises": [
+  {
+   "id": "e1",
+   "title": "Pick the store",
+   "difficulty": 1,
+   "kind": "concept",
+   "objective": "Match workloads to services.",
+   "concepts": [
+    "service selection"
+   ],
+   "statement": "For each, choose Cloud SQL, Firestore, Memorystore or BigQuery and give a reason: (a) shopping cart session data with a 1-hour expiry; (b) monthly revenue by region over three years of events; (c) invoices with foreign keys; (d) real-time chat messages pushed to mobile clients.",
+   "hints": [
+    "Think access pattern.",
+    "Which is a cache?",
+    "Real-time listeners are a Firestore feature in the repo."
+   ],
+   "expected": "(a) Memorystore; (b) BigQuery; (c) Cloud SQL; (d) Firestore.",
+   "checklist": [
+    "Each choice has a reason",
+    "I did not use a cache as source of truth"
+   ],
+   "solution": [
+    {
+     "t": "md",
+     "text": "(a) Memorystore with `SETEX`, TTL 3600. (b) BigQuery scanning partitioned events. (c) Cloud SQL for constraints and transactions. (d) Firestore with real-time listeners."
+    }
+   ],
+   "explanation": "Each store matches its dominant access pattern."
+  },
+  {
+   "id": "e2",
+   "title": "Fix the invalidation",
+   "difficulty": 2,
+   "kind": "debug",
+   "objective": "Find and repair a key-matching bug.",
+   "concepts": [
+    "cache keys",
+    "invalidation"
+   ],
+   "statement": "The key is built as `product:('p1',):[]`. Write `invalidate(client, product_id)` that deletes keys correctly using a fake client that stores keys in a dict. Starter shows the buggy pattern.",
+   "starter": {
+    "lang": "python",
+    "code": "def invalidate(client, product_id):\n    pattern = f\"product:(('{product_id}',),*\"\n    ...\n"
+   },
+   "hints": [
+    "Print the real key first.",
+    "Remove the stray parenthesis.",
+    "Better: use a simple key like `product:p1`."
+   ],
+   "expected": "After the fix, `invalidate(client, 'p1')` returns 1 and the key is gone.",
+   "checklist": [
+    "I printed the key",
+    "My pattern matches",
+    "Count of deleted keys is returned"
+   ],
+   "solution": [
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "import fnmatch\n\nclass FakeRedis:\n    def __init__(self, data):\n        self.data = dict(data)\n    def scan_iter(self, pattern):\n        return [k for k in list(self.data) if fnmatch.fnmatchcase(k, pattern)]\n    def delete(self, *keys):\n        for k in keys:\n            self.data.pop(k, None)\n        return len(keys)\n\ndef invalidate(client, product_id):\n    pattern = f\"product:('{product_id}',)*\"\n    keys = list(client.scan_iter(pattern))\n    return client.delete(*keys) if keys else 0\n\nclient = FakeRedis({\"product:('p1',):[]\": \"x\", \"product:('p2',):[]\": \"y\"})\nprint(invalidate(client, \"p1\"), sorted(client.data))"
+    }
+   ],
+   "explanation": "The original pattern had an extra `(`; matching a glob exactly to the stored key fixes it.",
+   "extra": "Redesign the keys so no pattern scan is needed."
+  },
+  {
+   "id": "e3",
+   "title": "Design the order platform",
+   "difficulty": 3,
+   "kind": "design",
+   "objective": "Combine services into an architecture.",
+   "concepts": [
+    "Cloud SQL",
+    "Firestore",
+    "BigQuery",
+    "Memorystore"
+   ],
+   "statement": "Design data storage for an order system: transactions, a live status feed, product cache and daily revenue reports. State the instance settings you would choose for production and how you protect against deletion and zone failure.",
+   "hints": [
+    "Cloud SQL regional + PITR.",
+    "Cache failure must not be fatal.",
+    "BigQuery partitioned by date."
+   ],
+   "expected": "Cloud SQL (regional, private IP, backups, deletion protection), Firestore for status, Memorystore Standard with TTLs, BigQuery partitioned/clustered events.",
+   "checklist": [
+    "Each store has a role",
+    "HA and PITR both mentioned",
+    "Cache is not source of truth",
+    "Partitioning mentioned"
+   ],
+   "solution": [
+    {
+     "t": "md",
+     "text": "- **Cloud SQL:** `--availability-type=REGIONAL --no-assign-ip --deletion-protection`, backups and PITR, password in Secret Manager or IAM auth.\n- **Firestore:** `orders` collection with composite index on `customerId, createdAt`.\n- **Memorystore:** Standard tier, TTL on every key, fallback to the database.\n- **BigQuery:** events partitioned by day, clustered; scheduled query writes daily summary."
+    }
+   ],
+   "explanation": "Each requirement maps to the feature the repo documents.",
+   "extra": "Add cost controls for BigQuery."
+  }
+ ],
+ "interview": [
+  {
+   "id": "i1",
+   "level": 1,
+   "type": "conceptual",
+   "question": "When would you choose Cloud SQL, Firestore and BigQuery?",
+   "hint": "Access pattern.",
+   "answer": "Cloud SQL for relational OLTP with joins and transactions; Firestore for serverless document data with real-time listeners; BigQuery for analytical scans of large data, billed by bytes scanned.",
+   "keyPoints": [
+    "Pattern first",
+    "OLTP vs OLAP",
+    "Serverless trade-offs"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Use BigQuery for the app backend",
+     "why": "It is not designed for low-latency transactional workloads"
+    }
+   ],
+   "followups": [
+    {
+     "q": "Where would sessions live?",
+     "a": "Memorystore with a TTL."
+    }
+   ]
+  },
+  {
+   "id": "i2",
+   "level": 2,
+   "type": "conceptual",
+   "question": "What is the difference between HA, read replicas and backups in Cloud SQL?",
+   "hint": "Different failure types.",
+   "answer": "HA (regional) keeps a standby in another zone for automatic failover. A read replica scales reads and can be promoted. Backups and PITR recover from logical errors by restoring to a new instance.",
+   "keyPoints": [
+    "HA = infrastructure failure",
+    "Replica = reads/DR",
+    "PITR = mistakes"
+   ],
+   "commonWrong": [
+    {
+     "answer": "HA is enough as a backup",
+     "why": "The standby copies deletions too"
+    }
+   ],
+   "followups": [
+    {
+     "q": "How do you recover to 10:00?",
+     "a": "`gcloud sql instances clone SRC NEW --point-in-time=...`"
+    }
+   ]
+  },
+  {
+   "id": "i3",
+   "level": 2,
+   "type": "scenario",
+   "question": "Your BigQuery bill spiked after an analyst ran a query. How do you prevent it?",
+   "hint": "Bytes scanned.",
+   "answer": "Partition and cluster tables, require partition filters, select needed columns, use dry runs, and review per-query bytes. Check current docs for quotas or cost controls.",
+   "keyPoints": [
+    "Partition pruning",
+    "Dry run",
+    "Select columns"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Delete the dataset",
+     "why": "Does not address the cause"
+    }
+   ]
+  },
+  {
+   "id": "i4",
+   "level": 3,
+   "type": "debugging",
+   "question": "Cache invalidation does nothing. Debug it.",
+   "hint": "Print keys.",
+   "answer": "Print the stored keys and the pattern; compare. In the repo's case the pattern had an extra parenthesis, so no key matched. Use stable explicit keys and test invalidation with a fake client.",
+   "keyPoints": [
+    "Inspect real keys",
+    "Test the matcher",
+    "Prefer explicit keys"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Increase the TTL",
+     "why": "Hides the bug, adds staleness"
+    }
+   ],
+   "followups": [
+    {
+     "q": "Why not KEYS *?",
+     "a": "It is O(n) and blocks Redis; SCAN iterates incrementally."
+    }
+   ]
+  },
+  {
+   "id": "i5",
+   "level": 3,
+   "type": "scenario",
+   "question": "Design the connection from Cloud Run to a private Cloud SQL instance.",
+   "hint": "Think network path and auth.",
+   "answer": "Reserve a VPC_PEERING range, create the private services connection, give the instance `--no-assign-ip`, connect via the Cloud SQL Python Connector with IAM auth and a dedicated service account with `roles/cloudsql.client`. Cloud Run needs VPC connectivity: check current docs for the option.",
+   "keyPoints": [
+    "Peering range",
+    "Private IP",
+    "Connector/IAM auth",
+    "Least privilege role"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Open the instance to 0.0.0.0/0",
+     "why": "Defeats private networking"
+    }
+   ]
+  }
+ ],
+ "flashcards": [
+  {
+   "id": "f1",
+   "kind": "concept",
+   "front": "Cloud SQL regional availability",
+   "back": "Primary plus standby in another zone with automatic failover; not a backup."
+  },
+  {
+   "id": "f2",
+   "kind": "definition",
+   "front": "Point-in-time recovery",
+   "back": "Restore (clone) an instance to a chosen timestamp using backups and logs."
+  },
+  {
+   "id": "f3",
+   "kind": "concept",
+   "front": "Private IP for Cloud SQL",
+   "back": "VPC peering to Google's service network using an allocated range."
+  },
+  {
+   "id": "f4",
+   "kind": "definition",
+   "front": "Firestore document",
+   "back": "A map of fields inside a collection; may have subcollections."
+  },
+  {
+   "id": "f5",
+   "kind": "concept",
+   "front": "Composite index",
+   "back": "Needed for queries across several fields; created manually in Firestore."
+  },
+  {
+   "id": "f6",
+   "kind": "definition",
+   "front": "Cache-aside",
+   "back": "Check cache, on miss load from source and store with a TTL."
+  },
+  {
+   "id": "f7",
+   "kind": "concept",
+   "front": "Memorystore tiers",
+   "back": "Basic (no HA), Standard (HA), Cluster (sharded)."
+  },
+  {
+   "id": "f8",
+   "kind": "concept",
+   "front": "BigQuery cost driver",
+   "back": "Bytes scanned for the columns read; partition filters reduce it."
+  },
+  {
+   "id": "f9",
+   "kind": "definition",
+   "front": "Partition vs cluster",
+   "back": "Partition splits a table (often by date); clustering sorts data within partitions."
+  }
+ ]
+}

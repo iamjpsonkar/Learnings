@@ -1,0 +1,1217 @@
+{
+ "id": "sd-notifications-delivery",
+ "summary": "Push, email and webhooks share one skeleton: idempotent admission, deterministic per-recipient records, leased retries, honest status. They differ in tokens, reputation and signed HTTP.",
+ "minutes": 45,
+ "tags": [
+  "push notifications",
+  "email",
+  "webhooks",
+  "idempotency",
+  "retries",
+  "hmac"
+ ],
+ "sources": [
+  {
+   "path": "SYSTEM_DESIGN/system-design-examples/14-push-notification-platform/README.md",
+   "note": "Scope and trade-off"
+  },
+  {
+   "path": "SYSTEM_DESIGN/system-design-examples/14-push-notification-platform/SOLUTION.md",
+   "note": "Admission, delivery IDs, provider workers, token lifecycle, capacity"
+  },
+  {
+   "path": "SYSTEM_DESIGN/system-design-examples/15-email-delivery-service/README.md",
+   "note": "Scope and trade-off"
+  },
+  {
+   "path": "SYSTEM_DESIGN/system-design-examples/15-email-delivery-service/SOLUTION.md",
+   "note": "Suppression, SMTP ambiguity, feedback, reputation, capacity"
+  },
+  {
+   "path": "SYSTEM_DESIGN/system-design-examples/20-webhook-delivery-platform/README.md",
+   "note": "Scope and trade-off"
+  },
+  {
+   "path": "SYSTEM_DESIGN/system-design-examples/20-webhook-delivery-platform/SOLUTION.md",
+   "note": "At-least-once contract, dispatcher, retries, ordering, signing, SSRF, capacity"
+  }
+ ],
+ "recap": {
+  "summary": "All three platforms accept an intent idempotently, expand it into stable per-recipient or per-subscription records, deliver through leased workers with bounded jittered retries, and report honest status. Provider acceptance is not receipt, and webhook delivery is at-least-once, so consumers deduplicate.",
+  "keyPoints": [
+   "Admission stores the intent and an outbox record in one transaction; the same Idempotency-Key returns the same ID, a different request with that key is a conflict.",
+   "Pin the template version at admission so a delayed retry does not render different content.",
+   "Deterministic delivery IDs (notification, user, device, token version) make replay of expansion harmless.",
+   "Retry only transient errors, with exponential backoff and jitter; dead-letter poison messages.",
+   "Separate transactional and bulk traffic with distinct queues, workers, quotas and reserved capacity.",
+   "Provider acceptance (APNs, FCM, SMTP 2xx) does not prove the user saw or read the message; status vocabulary must say so.",
+   "Webhooks are durable at-least-once; the signed stable Webhook-Id lets consumers dedupe. Sign timestamp plus raw body with HMAC-SHA-256.",
+   "Check suppression at admission and again at send; egress to customer URLs needs SSRF controls."
+  ],
+  "definitions": [
+   {
+    "term": "Idempotency key",
+    "meaning": "A client-supplied token that makes a retried create request return the original result instead of creating a duplicate."
+   },
+   {
+    "term": "Outbox",
+    "meaning": "A row written in the same transaction as the state change, later published to the queue, so a queue outage cannot lose work."
+   },
+   {
+    "term": "Lease",
+    "meaning": "A time-limited claim on a work item; if the worker dies, the lease expires and another worker retries."
+   },
+   {
+    "term": "Suppression list",
+    "meaning": "Addresses that must not be mailed, for example after a hard bounce, complaint or unsubscribe."
+   },
+   {
+    "term": "Dead-letter queue (DLQ)",
+    "meaning": "Where messages that cannot be delivered after policy limits are parked for inspection or replay."
+   },
+   {
+    "term": "Head-of-line blocking",
+    "meaning": "A failed first item blocks everything queued behind it, as in strict ordering."
+   }
+  ]
+ },
+ "sections": [
+  {
+   "id": "intro",
+   "kind": "intro",
+   "title": "Three delivery systems, one skeleton",
+   "level": "beginner",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "The repo has three designs for sending something to someone else's system: the **Push Notification Platform** (14) sends to phones and browsers through APNs, FCM and Web Push; the **Email Delivery Service** (15) sends through SMTP or providers; the **Webhook Delivery Platform** (20) POSTs signed events to customer URLs.\n\nIn all three the sender does not control the receiving end. That single fact explains the shared design: be durable on your side, be honest about what you know, and assume duplicates."
+    },
+    {
+     "t": "callout",
+     "tone": "note",
+     "text": "Sections marked *repo* follow `SOLUTION.md` in examples 14, 15 and 20. Sections marked *supplement* add background; the Python snippets are this lesson's runnable models of the repo's pseudocode.",
+     "title": "How to read this lesson"
+    }
+   ]
+  },
+  {
+   "id": "semantics",
+   "kind": "why",
+   "title": "What can you promise?",
+   "level": "beginner",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "The three notes make careful, matching promises:\n\n- **Push:** provider acceptance is not proof a device displayed the notification. Statuses distinguish queued, submitted, provider-accepted, failed, and device-receipt only where a client callback exists.\n- **Email:** provider acceptance is not guaranteed inbox placement or reading.\n- **Webhook:** durable **at-least-once**, not exactly once. A logical delivery has a stable ID, but its HTTP request may be received multiple times.\n\nExactly-once across a network you do not own is not on offer. The design achieves *at most one record per logical delivery* and *at least one attempt*, then makes duplicates harmless."
+    },
+    {
+     "t": "reveal",
+     "prompt": "A worker sends a webhook, the customer returns 200, and the worker crashes before saving SUCCEEDED. What happens next, and why is that acceptable?",
+     "hint": "Think about the lease.",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "The lease expires, another worker claims the delivery and sends it again. The customer sees the request twice. That is acceptable because the stable `Webhook-Id` (the delivery ID) is the same, and the contract requires consumers to deduplicate it before applying the business effect. The network call cannot share a database transaction, so this ambiguity is unavoidable."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "pipeline",
+   "kind": "concepts",
+   "title": "The shared pipeline",
+   "level": "beginner",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "diagram",
+     "title": "Intent to outcome",
+     "direction": "LR",
+     "nodes": [
+      {
+       "id": "prod",
+       "label": "Producer",
+       "detail": "An internal service or tenant that submits an intent with an idempotency key.",
+       "group": "in"
+      },
+      {
+       "id": "admit",
+       "label": "Admission",
+       "detail": "Validates, pins the template version, stores intent plus outbox in one transaction.",
+       "group": "core"
+      },
+      {
+       "id": "expand",
+       "label": "Expansion",
+       "detail": "Pages the audience, applies preferences or suppression, creates deterministic per-recipient records.",
+       "group": "core"
+      },
+      {
+       "id": "queue",
+       "label": "Isolated queues",
+       "detail": "Separate priority, tenant and provider queues so bulk cannot starve urgent traffic.",
+       "group": "queue"
+      },
+      {
+       "id": "worker",
+       "label": "Delivery workers",
+       "detail": "Lease a record, render, send, classify, retry or dead-letter.",
+       "group": "worker"
+      },
+      {
+       "id": "ext",
+       "label": "External system",
+       "detail": "APNs/FCM/Web Push, an SMTP server or provider, or a customer endpoint.",
+       "group": "ext"
+      },
+      {
+       "id": "fb",
+       "label": "Feedback",
+       "detail": "Provider callbacks, bounces and complaints, or HTTP results; applied as monotonic state.",
+       "group": "core"
+      }
+     ],
+     "edges": [
+      [
+       "prod",
+       "admit"
+      ],
+      [
+       "admit",
+       "expand",
+       "outbox"
+      ],
+      [
+       "expand",
+       "queue"
+      ],
+      [
+       "queue",
+       "worker"
+      ],
+      [
+       "worker",
+       "ext"
+      ],
+      [
+       "ext",
+       "fb"
+      ],
+      [
+       "fb",
+       "expand",
+       "suppress / invalidate"
+      ]
+     ],
+     "caption": "Common shape of examples 14, 15 and 20."
+    },
+    {
+     "t": "compare",
+     "title": "What differs",
+     "columns": [
+      "Push",
+      "Email",
+      "Webhook"
+     ],
+     "rows": [
+      {
+       "label": "Recipient identity",
+       "cells": [
+        "Device token with a monotonically increasing version",
+        "Address hash (HMAC of normalised address)",
+        "Subscription: URL, secret, filter"
+       ]
+      },
+      {
+       "label": "Gate before sending",
+       "cells": [
+        "Preferences, quiet hours in the user's time zone, TTL",
+        "Suppression and consent, checked at expansion and again at send",
+        "Event-type and filter match; subscription must be ACTIVE"
+       ]
+      },
+      {
+       "label": "Ambiguity",
+       "cells": [
+        "Provider accepted but device display unknown",
+        "SMTP timeout may hide a remote accept",
+        "Endpoint may accept, then the worker crashes"
+       ]
+      },
+      {
+       "label": "Special risk",
+       "cells": [
+        "Invalid or rotated tokens",
+        "Sender reputation, bounces, complaints",
+        "SSRF to internal ranges; slow endpoints"
+       ]
+      },
+      {
+       "label": "Signature of correctness",
+       "cells": [
+        "One delivery record per token version",
+        "Monotonic recipient state",
+        "Stable signed delivery ID"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "admission",
+   "kind": "how",
+   "title": "Idempotent admission and pinned templates",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Producers retry, so admission must be idempotent. The notes hash the canonical request, look up `(tenant, Idempotency-Key)`, and either return the original ID, raise a conflict if the hash differs, or insert the notification, the idempotency row and an outbox record in one transaction. The template version is pinned then, so a retry or a delayed job never renders different content."
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "import hashlib\nimport itertools\nimport json\n\n\nclass Conflict(Exception):\n    pass\n\n\nclass Admission:\n    \"\"\"Idempotent admission, after the push note's createNotification (section 6).\"\"\"\n\n    def __init__(self):\n        self.idempotency = {}                 # (tenant, key) -> (request_hash, notification_id)\n        self.notifications = {}\n        self._ids = itertools.count(1)\n\n    def create(self, tenant, key, request):\n        canonical = json.dumps(request, sort_keys=True, separators=(\",\", \":\"))\n        request_hash = hashlib.sha256(canonical.encode()).hexdigest()\n        old = self.idempotency.get((tenant, key))\n        if old is not None:\n            if old[0] != request_hash:\n                raise Conflict(\"same Idempotency-Key, different request\")\n            return old[1]                      # a retry: same answer, no second notification\n        nid = f\"n{next(self._ids)}\"\n        self.notifications[nid] = {\n            \"state\": \"QUEUED\",\n            \"template_version\": request[\"template_version\"],   # pinned at admission\n        }\n        self.idempotency[(tenant, key)] = (request_hash, nid)\n        return nid\n\n\na = Admission()\nreq = {\"template_id\": \"otp\", \"template_version\": 7, \"recipients\": [\"u1\"], \"variables\": {\"code\": \"123456\"}}\nfirst = a.create(\"t1\", \"key-1\", req)\nagain = a.create(\"t1\", \"key-1\", dict(reversed(list(req.items()))))   # same content, different key order\nprint(first, again, len(a.notifications))\nassert first == again and len(a.notifications) == 1\ntry:\n    a.create(\"t1\", \"key-1\", {**req, \"recipients\": [\"u2\"]})\n    raise SystemExit(\"expected Conflict\")\nexcept Conflict as e:\n    print(\"conflict:\", e)\n",
+     "caption": "Runnable model of idempotent admission"
+    },
+    {
+     "t": "callout",
+     "tone": "tip",
+     "text": "The outbox is why a queue outage cannot lose work: the intent and the outbox row commit together, and a publisher drains the outbox when the queue is back. The email note makes the same point for its admission path.",
+     "title": "Why an outbox"
+    }
+   ]
+  },
+  {
+   "id": "expansion",
+   "kind": "how",
+   "title": "Deterministic records, leases and retries",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Expansion turns one intent into many records. The push note derives each delivery ID from `(notification, user, device, token version)` and uses insert-if-absent, so a crashed audience worker can replay without duplicating device work. Email does the same with `hash(message ID, address hash)`; webhooks use a unique `(event, subscription)` pair."
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "import hashlib\n\n\ndef delivery_id(notification_id, user_id, device_id, token_version):\n    material = f\"{notification_id}|{user_id}|{device_id}|{token_version}\"\n    return hashlib.sha256(material.encode()).hexdigest()[:16]\n\n\nclass Deliveries:\n    \"\"\"Deterministic delivery IDs and versioned token deactivation (push note sections 7 and 10).\"\"\"\n\n    def __init__(self):\n        self.tokens = {(\"u1\", \"phone\"): {\"version\": 3, \"active\": True},\n                       (\"u1\", \"tablet\"): {\"version\": 1, \"active\": True}}\n        self.rows = {}\n        self.queue = []\n\n    def expand(self, notification_id, user_id):\n        for (uid, device), tok in self.tokens.items():\n            if uid != user_id or not tok[\"active\"]:\n                continue\n            did = delivery_id(notification_id, uid, device, tok[\"version\"])\n            if did not in self.rows:            # insertIfAbsent\n                self.rows[did] = \"READY\"\n                self.queue.append(did)\n\n    def deactivate_if_version(self, user_id, device, version):\n        tok = self.tokens[(user_id, device)]\n        if tok[\"version\"] == version:\n            tok[\"active\"] = False\n            return True\n        return False\n\n\nd = Deliveries()\nd.expand(\"n1\", \"u1\")\nd.expand(\"n1\", \"u1\")                             # audience worker replays after a crash\nprint(len(d.rows), \"delivery rows for 2 devices\")\nassert len(d.rows) == 2 and len(d.queue) == 2\n\nd.tokens[(\"u1\", \"phone\")] = {\"version\": 4, \"active\": True}     # the app rotated its token\nprint(\"late invalid-token callback for v3 applied:\", d.deactivate_if_version(\"u1\", \"phone\", 3))\nassert d.tokens[(\"u1\", \"phone\")][\"active\"] is True            # the new token survives\nprint(\"callback for v4 applied:\", d.deactivate_if_version(\"u1\", \"phone\", 4))\nassert d.tokens[(\"u1\", \"phone\")][\"active\"] is False\n",
+     "caption": "Runnable model of deterministic delivery IDs and versioned token deactivation"
+    },
+    {
+     "t": "stepper",
+     "title": "One delivery attempt",
+     "steps": [
+      {
+       "title": "Claim",
+       "text": "Lease the delivery (push: 30 s, email: 60 s) so only one worker handles it; if the lease cannot be taken, return.",
+       "highlight": [
+        "worker"
+       ]
+      },
+      {
+       "title": "Gate",
+       "text": "Check TTL expiry, token active, suppression at send time, subscription ACTIVE. Fail the record with an explicit state instead of sending.",
+       "highlight": [
+        "worker"
+       ]
+      },
+      {
+       "title": "Send",
+       "text": "Render within the provider's byte limit, then send. The network call is outside any database transaction.",
+       "highlight": [
+        "worker",
+        "ext"
+       ]
+      },
+      {
+       "title": "Classify",
+       "text": "Accepted, invalid token or hard bounce, transient failure, or permanent failure.",
+       "highlight": [
+        "worker"
+       ]
+      },
+      {
+       "title": "Record",
+       "text": "Conditionally write the new state (SUBMITTED, RETRY_WAIT, DEAD_LETTERED, ...) and an outbox event; clear the lease.",
+       "highlight": [
+        "worker",
+        "fb"
+       ]
+      }
+     ],
+     "diagram": {
+      "direction": "LR",
+      "nodes": [
+       {
+        "id": "worker",
+        "label": "Worker",
+        "detail": "Leases and decides.",
+        "group": "worker"
+       },
+       {
+        "id": "ext",
+        "label": "Provider or endpoint",
+        "detail": "External system.",
+        "group": "ext"
+       },
+       {
+        "id": "fb",
+        "label": "State and outbox",
+        "detail": "Conditional update.",
+        "group": "core"
+       }
+      ],
+      "edges": [
+       [
+        "worker",
+        "ext"
+       ],
+       [
+        "ext",
+        "worker",
+        "result"
+       ],
+       [
+        "worker",
+        "fb"
+       ]
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "id": "retries",
+   "kind": "how",
+   "title": "Retries: what to retry and how long to wait",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "The webhook note is the most explicit. 2xx is success; 408, 425, 429, 5xx, timeouts, resets and transient DNS errors are retryable; most other 4xx are permanent. A bounded `Retry-After` is honoured. Backoff is **full jitter**: a random delay between zero and `min(24h, 30s * 2^(attempt-1))`, with maximum attempts and age. Jitter matters because many deliveries that failed together would otherwise retry together."
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "import random\n\nMAX_RETRY_AFTER_S = 3600          # lesson's bound; the note only says \"bounded\"\n\n\ndef classify(status):\n    \"\"\"None stands for a timeout, connection reset or DNS failure.\"\"\"\n    if status is None:\n        return \"RETRY\"\n    if 200 <= status < 300:\n        return \"SUCCESS\"\n    if status in (408, 425, 429) or 500 <= status < 600:\n        return \"RETRY\"\n    return \"PERMANENT\"            # most other 4xx; redirects are not followed in this model\n\n\ndef backoff_cap(attempt, base_s=30, cap_s=24 * 3600):\n    return min(cap_s, base_s * 2 ** (attempt - 1))\n\n\ndef retry_delay(attempt, rng, retry_after_s=None):\n    delay = rng.uniform(0, backoff_cap(attempt))        # full jitter\n    if retry_after_s is not None:\n        delay = max(delay, min(retry_after_s, MAX_RETRY_AFTER_S))\n    return delay\n\n\nrng = random.Random(7)\nprint([backoff_cap(n) for n in (1, 2, 3, 4, 12, 13, 20)])\nassert [backoff_cap(n) for n in (1, 2, 3, 4, 12, 13, 20)] == [30, 60, 120, 240, 61440, 86400, 86400]\nassert all(0 <= retry_delay(4, rng) <= 240 for _ in range(1000))\nassert retry_delay(1, rng, retry_after_s=120) == 120               # honoured\nassert retry_delay(1, rng, retry_after_s=10**6) == MAX_RETRY_AFTER_S   # but bounded\nassert [classify(s) for s in (200, 204, 408, 429, 500, 503, 404, 410, None)] == [\n    \"SUCCESS\", \"SUCCESS\", \"RETRY\", \"RETRY\", \"RETRY\", \"RETRY\", \"PERMANENT\", \"PERMANENT\", \"RETRY\"]\nprint(\"classification and backoff ok\")\n",
+     "caption": "Runnable classification and full-jitter backoff. The 3,600 s Retry-After bound is the lesson's choice; the note says only that it is bounded."
+    },
+    {
+     "t": "callout",
+     "tone": "note",
+     "text": "Push and email use the same rules in prose: retry only transient errors, keep the same logical delivery ID across retries, dead-letter poison messages, and stop at TTL or maximum attempts. For email, retry only temporary SMTP failures before expiry; a hard bounce adds the address to suppression.",
+     "title": "Same policy, different vocabulary"
+    }
+   ]
+  },
+  {
+   "id": "signing",
+   "kind": "how",
+   "title": "Signing webhooks and receiving them safely",
+   "level": "advanced",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "The dispatcher signs `timestamp + \".\" + body` with HMAC-SHA-256 and sends `Webhook-Id`, `Webhook-Timestamp` and `Webhook-Signature: v1=<hex>`. The consumer verifies with a constant-time comparison, rejects timestamps outside a window (the note suggests five minutes), and stores `Webhook-Id` durably before applying the effect. During secret rotation the sender includes both signatures for a short overlap."
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "import hashlib\nimport hmac\n\n\ndef sign(secret, timestamp, body):\n    \"\"\"HMAC-SHA-256 over timestamp + \".\" + raw body, as in the webhook note's dispatcher.\"\"\"\n    msg = str(timestamp).encode() + b\".\" + body\n    return \"v1=\" + hmac.new(secret, msg, hashlib.sha256).hexdigest()\n\n\ndef verify(secrets, timestamp, body, header, now, tolerance_s=300):\n    if abs(now - timestamp) > tolerance_s:\n        return False                                   # outside the replay window\n    offered = [part.strip() for part in header.split(\",\")]\n    for secret in secrets:                             # current and, during rotation, previous\n        expected = sign(secret, timestamp, body)\n        for sig in offered:\n            if hmac.compare_digest(sig, expected):     # constant-time comparison\n                return True\n    return False\n\n\nold, new = b\"secret-v1\", b\"secret-v2\"\nts, body = 1_700_000_000, b'{\"id\":\"evt_1\",\"type\":\"order.paid\"}'\nheader = sign(new, ts, body) + \",\" + sign(old, ts, body)       # overlap: v1=<new>,v1=<old>\n\nassert verify([old], ts, body, header, now=ts + 5)             # consumer not yet rotated\nassert verify([new], ts, body, header, now=ts + 5)             # consumer already rotated\nassert not verify([b\"other\"], ts, body, header, now=ts + 5)    # wrong secret\nassert not verify([new], ts, body + b\" \", header, now=ts + 5)  # tampered body\nassert not verify([new], ts + 1, body, header, now=ts + 5)     # the timestamp is signed too\nassert not verify([new], ts, body, header, now=ts + 301)       # replayed after 5 minutes\nprint(\"all signature checks behaved\")\n",
+     "caption": "Runnable signing and verification, including rotation overlap and replay window"
+    },
+    {
+     "t": "expand",
+     "title": "SSRF-safe egress for customer URLs",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "Customers choose the URL, so the sender is a proxy for attackers. The note requires HTTPS, no URL credentials, and DNS through a controlled resolver. It rejects loopback, link-local, private, multicast and metadata ranges for every A/AAAA answer, pins the validated IP to defeat DNS rebinding, sends through a network proxy with the same deny rules and no internal credentials, prefers no redirects (revalidating any), and caps request and response bytes and time. Endpoint verification with a challenge does not replace these checks on every delivery."
+      }
+     ]
+    },
+    {
+     "t": "expand",
+     "title": "Ordering versus throughput",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "Default webhook delivery is best-effort ordered with several deliveries in flight per subscription, so consumers use occurrence time or sequence when order matters. Strict mode assigns a per-subscription sequence and lets only the lowest non-terminal sequence run, so one failed event blocks the rest until success, an operator skip, or expiry. Pick strict only when consumers cannot cope with reordering."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "capacity",
+   "kind": "example",
+   "title": "Capacity arithmetic, computed",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "The notes size queues, concurrency and storage from daily volumes. The code recomputes each stated figure."
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "SEC_PER_DAY = 86_400\nKB, TB = 10**3, 10**12\n\n# Push note: 1B notifications/day, 10x bursts, five devices each\npush_avg = 1_000_000_000 / SEC_PER_DAY\nprint(\"push avg/s:\", round(push_avg), \" peak/s:\", round(push_avg * 10), \" peak deliveries/s:\", round(push_avg * 10 * 5))\n\n# Email note: 500M deliveries/day, 10x bursts, 100 KB rendered\nemail_avg = 500_000_000 / SEC_PER_DAY\nprint(\"email avg/s:\", round(email_avg), \" peak/s:\", round(email_avg * 10), \" rendered TB/day:\", 500_000_000 * 100 * KB / TB)\n\n# Webhook note: 1B logical deliveries/day, 3 attempts, 4 KB payload, 100 ms median latency\nhook_avg = 1_000_000_000 / SEC_PER_DAY\nattempts_per_s = hook_avg * 3\nprint(\"webhook logical/s:\", round(hook_avg), \" attempts/s:\", round(attempts_per_s))\nprint(\"webhook avg concurrency at 100 ms:\", round(attempts_per_s * 0.1))\nprint(\"webhook payload TB/day:\", 1_000_000_000 * 4 * KB / TB)\nprint(\"webhook attempt metadata TB/day:\", 3_000_000_000 * 500 / TB)\n",
+     "caption": "Figures from examples 14, 15 and 20 (decimal units)"
+    },
+    {
+     "t": "callout",
+     "tone": "note",
+     "text": "All figures in these three notes check out against their assumptions (for example 11.6K/s, 116K/s, 580K/s, 5.8K/s, 58K/s, 50 TB/day, 3,500 concurrent, 4 TB/day and 1.5 TB/day). No errors found.",
+     "title": "Verified"
+    },
+    {
+     "t": "reveal",
+     "prompt": "Webhook average concurrency is only about 3,500 at 100 ms median latency. Why does the note still insist on concurrency and timeout limits?",
+     "hint": "Think about the tail, not the median.",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "Concurrency is rate times latency. If a subset of endpoints becomes slow, say 10 s instead of 100 ms, the workers waiting on them multiply by up to 100x and can exhaust the pool for everyone. Per-endpoint concurrency tokens, strict connect and total timeouts, circuit breakers and fair queues keep a few bad customer endpoints from consuming shared capacity."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "isolation",
+   "kind": "advanced",
+   "title": "Isolation, reputation and failure behaviour",
+   "level": "advanced",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Bulk campaigns are 10x bursts in all three notes, so each design isolates classes of traffic: separate queues, worker pools, quotas and reserved capacity. Email goes further with sending identities and IP pools, because reputation is shared state: dedicated pools isolate a large sender's reputation at higher cost, shared pools use capacity better but couple tenants' behaviour."
+    },
+    {
+     "t": "compare",
+     "title": "Failure behaviour",
+     "columns": [
+      "Push",
+      "Email",
+      "Webhook"
+     ],
+     "rows": [
+      {
+       "label": "Queue unavailable",
+       "cells": [
+        "Outbox retains work",
+        "Outbox prevents loss",
+        "Sweeper republishes due rows"
+       ]
+      },
+      {
+       "label": "Provider or endpoint down",
+       "cells": [
+        "Circuit, provider-specific backoff, queue isolation",
+        "Circuit and bounded temporary retries; other pools only by policy",
+        "Timeout, per-host concurrency and circuit breaker"
+       ]
+      },
+      {
+       "label": "Gate store down",
+       "cells": [
+        "Preference cache; marketing fails closed (suppressed)",
+        "Bulk and marketing fail closed; critical policy explicit",
+        "Result DB down: stop new sends before leases become unsafe"
+       ]
+      },
+      {
+       "label": "Duplicate or late feedback",
+       "cells": [
+        "Versioned monotonic state ignores regression",
+        "Event dedupe; late delivered cannot erase a complaint",
+        "Stable ID and unique event-subscription pair"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "callout",
+     "tone": "warn",
+     "text": "Never fail over repeatedly across email providers in a way that multiplies duplicates, and never collapse independent security or payment push events with a collapse key; a collapse key is for state updates such as the latest score.",
+     "title": "Two easy ways to hurt users"
+    }
+   ]
+  },
+  {
+   "id": "mistakes",
+   "kind": "mistakes",
+   "title": "Common mistakes",
+   "level": "intermediate",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Most notification bugs are really missing idempotency, missing versioning, or a status that claims more than is known. The interactive list covers the usual five."
+    }
+   ]
+  },
+  {
+   "id": "best",
+   "kind": "best-practices",
+   "title": "Best practices",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "- Store the intent and an outbox row in one transaction; return an ID only after that commit.\n- Pin template and policy versions at admission; recheck suppression and token state at send time.\n- Use deterministic IDs and insert-if-absent so replay is safe.\n- Keep the same logical ID across retries; make payload actions idempotent.\n- Separate transactional and bulk traffic end to end.\n- Redact payloads, hash tokens and addresses in logs; never put secrets or regulated data in lock-screen payloads.\n- Expose honest, monotonic statuses and counts by state, not a boolean.\n- Use synthetic probes: a transactional message must stay on time during a bulk campaign."
+    }
+   ]
+  },
+  {
+   "id": "related",
+   "kind": "related",
+   "title": "Related topics",
+   "level": "beginner",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Queues, outbox and event-driven patterns come from *Services and Events*. Chat delivery has similar fan-out problems, and delivery metrics, queue age and error rates belong in the observability platforms design."
+    }
+   ]
+  }
+ ],
+ "mistakes": [
+  {
+   "id": "m1",
+   "title": "Claiming delivery on provider acceptance",
+   "wrong": "Mark the notification DELIVERED when APNs, FCM or SMTP accepts it.",
+   "why": "Acceptance does not mean the device displayed it or the inbox received it.",
+   "fix": "Use states like QUEUED, SUBMITTED, provider-accepted, FAILED, and receipt only where a client callback exists."
+  },
+  {
+   "id": "m2",
+   "title": "Retrying everything",
+   "wrong": "Any non-2xx response is retried until it works.",
+   "why": "Permanent errors (most 4xx, invalid tokens, hard bounces) never succeed and waste capacity or hurt sender reputation.",
+   "fix": "Retry transient errors with bounded jittered backoff; stop and dead-letter or suppress the rest."
+  },
+  {
+   "id": "m3",
+   "title": "Deactivating a token from a late callback",
+   "wrong": "An invalid-token response disables whatever token the user has now.",
+   "why": "A delayed callback for an old token can disable a freshly rotated one.",
+   "fix": "Deactivate only if the token version matches, and log a token hash, never the raw token."
+  },
+  {
+   "id": "m4",
+   "title": "Checking suppression only at admission",
+   "wrong": "Filter unsubscribed addresses when the campaign is created.",
+   "why": "Campaigns wait in queues; a user may unsubscribe or complain before the send.",
+   "fix": "Recheck suppression at expansion and again immediately before sending."
+  },
+  {
+   "id": "m5",
+   "title": "Promising exactly-once webhooks",
+   "wrong": "Retry on failure but tell customers each event arrives exactly once.",
+   "why": "A crash after the customer accepts but before the result is saved forces a resend.",
+   "fix": "State at-least-once, send a stable signed Webhook-Id, and require consumers to dedupe it."
+  }
+ ],
+ "quiz": [
+  {
+   "id": "q1",
+   "type": "tf",
+   "kind": "concept",
+   "difficulty": 1,
+   "prompt": "Once APNs or FCM accepts a push message, the platform can truthfully report that the user's device displayed it.",
+   "answer": false,
+   "explain": "Provider acceptance is not proof of display. The note distinguishes provider-accepted from device receipt, which exists only where a client callback is implemented.",
+   "hint": "What does the provider actually know?"
+  },
+  {
+   "id": "q2",
+   "type": "mcq",
+   "kind": "concept",
+   "difficulty": 1,
+   "prompt": "What delivery guarantee does the webhook platform provide?",
+   "options": [
+    "Exactly once",
+    "Durable at-least-once with a stable delivery ID so consumers can deduplicate",
+    "At most once, to avoid duplicates",
+    "Best effort with no records of attempts"
+   ],
+   "answer": 1,
+   "explain": "The contract is durable at-least-once: leases and retries prevent loss, and consumers deduplicate on the stable ID.",
+   "wrong": {
+    "0": "The note explicitly says it is not exactly once.",
+    "2": "At-most-once would lose events when a worker crashes.",
+    "3": "Every attempt is recorded for audit and replay."
+   },
+   "hint": "Think about a crash after the customer accepts."
+  },
+  {
+   "id": "q3",
+   "type": "mcq",
+   "kind": "code",
+   "difficulty": 2,
+   "prompt": "With the lesson's backoff_cap (30 s base, 24 h cap), what is the maximum delay before the fourth attempt?",
+   "code": {
+    "lang": "python",
+    "code": "print(backoff_cap(4))"
+   },
+   "options": [
+    "120",
+    "480",
+    "240",
+    "30"
+   ],
+   "answer": 2,
+   "explain": "min(86400, 30 * 2^(4-1)) = 240 seconds. Full jitter then picks a random delay between 0 and that value.",
+   "wrong": {
+    "0": "120 is the cap for attempt 3.",
+    "1": "480 would be attempt 5.",
+    "3": "30 is attempt 1."
+   },
+   "hint": "Double 30 three times."
+  },
+  {
+   "id": "q4",
+   "type": "mcq",
+   "kind": "debug",
+   "difficulty": 2,
+   "prompt": "This webhook verifier accepts replays and is vulnerable to timing attacks. What is wrong?",
+   "code": {
+    "lang": "python",
+    "code": "def verify(secret, body, header):\n    expected = hmac.new(secret, body, hashlib.sha256).hexdigest()\n    return header == \"v1=\" + expected"
+   },
+   "options": [
+    "HMAC-SHA-256 is too weak",
+    "The secret should be hashed before use",
+    "The header should hold the secret",
+    "It compares with == and signs only the body, so there is no constant-time compare and no signed timestamp or replay window"
+   ],
+   "answer": 3,
+   "explain": "The note signs timestamp + \".\" + body, verifies with constant-time comparison, and rejects timestamps outside a window such as five minutes.",
+   "wrong": {
+    "0": "HMAC-SHA-256 is what the note uses.",
+    "1": "Hashing the secret first adds nothing here.",
+    "2": "Secrets are never sent in headers."
+   },
+   "hint": "Two separate defects."
+  },
+  {
+   "id": "q5",
+   "type": "multi",
+   "kind": "concept",
+   "difficulty": 2,
+   "prompt": "Which HTTP outcomes does the webhook note treat as retryable? Select all that apply.",
+   "options": [
+    "408 Request Timeout",
+    "429 Too Many Requests",
+    "503 Service Unavailable",
+    "404 Not Found"
+   ],
+   "answer": [
+    0,
+    1,
+    2
+   ],
+   "explain": "408, 425, 429, 5xx, timeouts, resets and transient DNS errors retry. Most other 4xx are permanent.",
+   "wrong": {
+    "3": "A 404 usually means the endpoint is wrong; retrying will not fix it."
+   },
+   "hint": "Which one is the client's permanent mistake?"
+  },
+  {
+   "id": "q6",
+   "type": "short",
+   "kind": "concept",
+   "difficulty": 2,
+   "prompt": "Which header carries the stable delivery ID that consumers should deduplicate on? (header name)",
+   "accept": [
+    "webhook-id"
+   ],
+   "modelAnswer": "Webhook-Id.",
+   "explain": "It stays the same across retries and replays of one logical delivery, so duplicates can be dropped before the business effect.",
+   "hint": "The three signing headers all start with the same word."
+  },
+  {
+   "id": "q7",
+   "type": "mcq",
+   "kind": "scenario",
+   "difficulty": 3,
+   "prompt": "A delayed provider callback says token v3 for a user's phone is invalid, but the app has already rotated to v4. What should the platform do?",
+   "options": [
+    "Deactivate only token version 3 and leave v4 active",
+    "Deactivate the phone's current token",
+    "Deactivate all of the user's tokens",
+    "Ignore every invalid-token callback"
+   ],
+   "answer": 0,
+   "explain": "The push note deactivates only that version so a delayed callback cannot disable a newly rotated token.",
+   "wrong": {
+    "1": "That would kill the working v4 token.",
+    "2": "That would silence the user's other devices.",
+    "3": "Invalid tokens must be suppressed or sends keep failing."
+   },
+   "hint": "Tokens carry a monotonically increasing version."
+  },
+  {
+   "id": "q8",
+   "type": "mcq",
+   "kind": "scenario",
+   "difficulty": 2,
+   "prompt": "A bulk marketing campaign is delaying password-reset pushes. What does the design prescribe?",
+   "options": [
+    "Add retries to the campaign",
+    "Use separate queues, worker pools, quotas and reserved capacity for transactional, normal and bulk traffic",
+    "Make resets wait for campaigns to finish",
+    "Drop campaign messages at random"
+   ],
+   "answer": 1,
+   "explain": "Isolation by class keeps urgent traffic on its own capacity; tenant admission limits stop bulk bursts at the door.",
+   "wrong": {
+    "0": "More retries add load without isolating it.",
+    "2": "That is exactly the starvation to avoid.",
+    "3": "Random dropping hurts campaigns without protecting resets in a principled way."
+   },
+   "hint": "Think resource isolation."
+  },
+  {
+   "id": "q9",
+   "type": "tf",
+   "kind": "concept",
+   "difficulty": 3,
+   "prompt": "If an SMTP send times out locally, the platform can safely assume the remote server did not accept the message.",
+   "answer": false,
+   "explain": "The remote server may have accepted it just after the local timeout. The email note retries with a stable Message-ID and records the duplicate risk.",
+   "hint": "Who knows what happened after the timeout?"
+  },
+  {
+   "id": "q10",
+   "type": "mcq",
+   "kind": "scenario",
+   "difficulty": 2,
+   "prompt": "Webhook traffic: 1 billion logical deliveries per day, three attempts each, 100 ms median endpoint latency. About how many requests are in flight on average?",
+   "options": [
+    "35,000",
+    "350",
+    "3,500",
+    "116,000"
+   ],
+   "answer": 2,
+   "explain": "Attempts per second are about 34,700; multiplied by 0.1 s gives about 3,470, which the note rounds to 3,500.",
+   "wrong": {
+    "0": "That is the request rate, not the concurrency.",
+    "1": "That would be 10 ms latency.",
+    "3": "That is the burst rate of logical deliveries, not concurrency."
+   },
+   "hint": "Concurrency = rate x latency."
+  }
+ ],
+ "exercises": [
+  {
+   "id": "e1",
+   "title": "Size a push platform",
+   "difficulty": 1,
+   "kind": "concept",
+   "objective": "Redo the push capacity estimate for new inputs.",
+   "concepts": [
+    "capacity",
+    "fan-out"
+   ],
+   "statement": "A platform sends 2 billion notifications per day, with 10x bursts and four devices per recipient on average. Compute average intents per second, burst intents per second and burst delivery records per second.",
+   "hints": [
+    "Divide by 86,400.",
+    "Multiply by the burst factor, then by devices."
+   ],
+   "expected": "About 23,148 average, 231,481 burst, 925,926 delivery records per second.",
+   "checklist": [
+    "Used 86,400 seconds per day",
+    "Applied burst before fan-out",
+    "Kept intents and deliveries separate"
+   ],
+   "solution": [
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "avg = 2_000_000_000 / 86_400\nburst = avg * 10\nprint(round(avg), round(burst), round(burst * 4))\nassert (round(avg), round(burst), round(burst * 4)) == (23148, 231481, 925926)"
+    }
+   ],
+   "explanation": "Fan-out multiplies per-device work, which is why the note separates intent storage from per-device attempts.",
+   "extra": "At what rate would you need to batch provider calls?"
+  },
+  {
+   "id": "e2",
+   "title": "Verify a webhook",
+   "difficulty": 2,
+   "kind": "implementation",
+   "objective": "Write a verifier with a replay window and rotation support.",
+   "concepts": [
+    "HMAC",
+    "replay window"
+   ],
+   "statement": "Implement `verify(secrets, timestamp, body, header, now, tolerance_s=300)` where the signed message is `timestamp + \".\" + body` and the header may carry several comma-separated `v1=` values. Use a constant-time comparison. Add tests for tampering and replay.",
+   "starter": {
+    "lang": "python",
+    "code": "import hashlib\nimport hmac\n\ndef verify(secrets, timestamp, body, header, now, tolerance_s=300):\n    # your code here\n    pass"
+   },
+   "hints": [
+    "Check the timestamp window first.",
+    "Use hmac.compare_digest.",
+    "Try every secret against every offered signature."
+   ],
+   "expected": "True for valid current or previous secrets; False for tamper, wrong secret, replay.",
+   "checklist": [
+    "Window check",
+    "Constant-time compare",
+    "Rotation overlap handled",
+    "Tamper and replay tested"
+   ],
+   "solution": [
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "import hashlib\nimport hmac\n\n\ndef make(secret, ts, body):\n    return \"v1=\" + hmac.new(secret, str(ts).encode() + b\".\" + body, hashlib.sha256).hexdigest()\n\n\ndef verify(secrets, timestamp, body, header, now, tolerance_s=300):\n    if abs(now - timestamp) > tolerance_s:\n        return False\n    offered = [p.strip() for p in header.split(\",\")]\n    return any(hmac.compare_digest(sig, make(sec, timestamp, body)) for sec in secrets for sig in offered)\n\n\nts, body = 1_700_000_000, b\"{}\"\nh = make(b\"k2\", ts, body) + \",\" + make(b\"k1\", ts, body)\nassert verify([b\"k1\"], ts, body, h, now=ts)\nassert verify([b\"k2\"], ts, body, h, now=ts)\nassert not verify([b\"k3\"], ts, body, h, now=ts)\nassert not verify([b\"k2\"], ts, b\"{ }\", h, now=ts)\nassert not verify([b\"k2\"], ts, body, h, now=ts + 600)\nprint(\"ok\")"
+    }
+   ],
+   "explanation": "The timestamp is part of the signed message, so an attacker cannot reuse a captured body with a fresh time. The window bounds replay, and durable Webhook-Id dedupe closes the rest.",
+   "extra": "Why must the consumer verify the raw bytes rather than re-serialised JSON?"
+  },
+  {
+   "id": "e3",
+   "title": "The token that came back from the dead",
+   "difficulty": 2,
+   "kind": "debug",
+   "objective": "Fix versioned token deactivation.",
+   "concepts": [
+    "token lifecycle",
+    "versioning"
+   ],
+   "statement": "Users report that after reinstalling the app they stop receiving pushes for hours. Logs show an invalid-token callback for their old token arriving after the new token registered. The code below deactivates by user and device only. Explain the bug and fix it so only the matching version is deactivated.",
+   "starter": {
+    "lang": "python",
+    "code": "tokens = {(\"u1\", \"phone\"): {\"version\": 4, \"active\": True}}\n\ndef deactivate(user, device, version):\n    tokens[(user, device)][\"active\"] = False"
+   },
+   "hints": [
+    "What does the callback know about which token failed?",
+    "Compare versions before changing anything."
+   ],
+   "expected": "A callback for v3 leaves v4 active.",
+   "checklist": [
+    "Version compared",
+    "Return value says whether it applied",
+    "Test with stale and current version"
+   ],
+   "solution": [
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "tokens = {(\"u1\", \"phone\"): {\"version\": 4, \"active\": True}}\n\n\ndef deactivate(user, device, version):\n    tok = tokens[(user, device)]\n    if tok[\"version\"] != version:\n        return False\n    tok[\"active\"] = False\n    return True\n\n\nassert deactivate(\"u1\", \"phone\", 3) is False\nassert tokens[(\"u1\", \"phone\")][\"active\"] is True\nassert deactivate(\"u1\", \"phone\", 4) is True\nassert tokens[(\"u1\", \"phone\")][\"active\"] is False\nprint(\"ok\")"
+    }
+   ],
+   "explanation": "Callbacks are asynchronous and can arrive after rotation. Version-guarded updates make them harmless.",
+   "extra": "What is the equivalent guard for out-of-order delivery-state callbacks?"
+  },
+  {
+   "id": "e4",
+   "title": "Retry policy with Retry-After",
+   "difficulty": 2,
+   "kind": "implementation",
+   "objective": "Combine classification, full jitter and a bounded Retry-After.",
+   "concepts": [
+    "backoff",
+    "jitter"
+   ],
+   "statement": "Write `next_delay(attempt, status, retry_after_s, rng)` returning `None` for success or permanent failure and a delay in seconds for retryable outcomes. Use the webhook note's cap `min(24h, 30s * 2^(attempt-1))`, full jitter, and honour `Retry-After` up to one hour.",
+   "starter": {
+    "lang": "python",
+    "code": "import random\n\ndef next_delay(attempt, status, retry_after_s, rng):\n    # your code here\n    pass"
+   },
+   "hints": [
+    "Decide retryability first.",
+    "rng.uniform(0, cap) gives full jitter.",
+    "Use max(jitter, min(retry_after, 3600))."
+   ],
+   "expected": "None for 200 and 404; a delay in range for 503; at least the bounded Retry-After for 429.",
+   "checklist": [
+    "Success and permanent give None",
+    "Jitter within cap",
+    "Retry-After bounded"
+   ],
+   "solution": [
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "import random\n\n\ndef next_delay(attempt, status, retry_after_s, rng):\n    retryable = status is None or status in (408, 425, 429) or 500 <= status < 600\n    if not retryable:\n        return None\n    delay = rng.uniform(0, min(24 * 3600, 30 * 2 ** (attempt - 1)))\n    if retry_after_s is not None:\n        delay = max(delay, min(retry_after_s, 3600))\n    return delay\n\n\nrng = random.Random(1)\nassert next_delay(1, 200, None, rng) is None\nassert next_delay(1, 404, None, rng) is None\nassert 0 <= next_delay(3, 503, None, rng) <= 120\nassert next_delay(1, 429, 90, rng) >= 90\nassert next_delay(1, 429, 10**7, rng) == 3600\nassert next_delay(1, None, None, rng) is not None\nprint(\"ok\")"
+    }
+   ],
+   "explanation": "Retry-After lets the receiver ask for slower traffic; the bound stops a hostile or buggy header from parking a delivery forever.",
+   "extra": "Where would you stop retrying based on age rather than attempt count?"
+  },
+  {
+   "id": "e5",
+   "title": "Protect transactional mail",
+   "difficulty": 3,
+   "kind": "design",
+   "objective": "Design isolation, suppression and reputation controls for an email service.",
+   "concepts": [
+    "isolation",
+    "suppression",
+    "reputation"
+   ],
+   "statement": "Your email service sends password resets and a weekly newsletter to 20 million users. A bad newsletter run causes a spike of complaints. Design how password resets stay on time and keep their deliverability. Cover queues and workers, sending identities or pools, suppression checks, guardrails, and what happens if the suppression store is down.",
+   "hints": [
+    "Use the isolation list in the email note, section 10.",
+    "Where does suppression get checked?",
+    "What should bulk do when the suppression store is down?"
+   ],
+   "expected": "Separate queues, workers, pools and quotas; suppression at expansion and send; guardrail pause; bulk fails closed.",
+   "checklist": [
+    "Transactional and bulk separated end to end",
+    "Suppression checked twice",
+    "Guardrails slow or pause the campaign",
+    "Failure choice stated per class"
+   ],
+   "solution": [
+    {
+     "t": "md",
+     "text": "- **Isolation:** separate class queues, worker pools and provider quotas; transactional mail has reserved capacity and its own sending identity or pool so newsletter complaints do not damage its reputation.\n- **Suppression:** check at expansion (before rendering) and again at send time; global legal and complaint suppression wins over tenant preference; transactional mail may bypass marketing opt-out only when policy allows, never hard-bounce or abuse blocks.\n- **Guardrails:** a reputation controller watches complaint and bounce rates and slows or pauses the campaign, per tenant, domain and pool, leaving other traffic alone.\n- **Feedback:** verified webhooks or bounce mailbox, deduplicated, applied as monotonic state; a hard bounce or complaint writes suppression immediately.\n- **Suppression store down:** bulk and marketing fail closed (do not send); critical transactional behaviour is an explicit written policy.\n- **Probes:** a seed inbox measures transactional latency during the campaign."
+    }
+   ],
+   "explanation": "Reputation is shared state, so the design separates both capacity and identity. Failing closed for bulk avoids mailing people who opted out.",
+   "extra": "When would you accept shared pools despite the coupling?"
+  }
+ ],
+ "interview": [
+  {
+   "id": "i1",
+   "level": 1,
+   "type": "conceptual",
+   "question": "How do you prevent duplicate notifications when a producer retries an API call?",
+   "hint": "Idempotency key and canonical request hash.",
+   "answer": "Require an `Idempotency-Key`, hash the canonical request, and in one transaction look up `(tenant, key)`. If found with the same hash, return the original ID; with a different hash, return a conflict; otherwise insert the notification, idempotency row and outbox record. Pin the template version at that moment.",
+   "keyPoints": [
+    "Key plus request hash",
+    "Conflict on mismatch",
+    "Single transaction with outbox",
+    "Pinned template version"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Deduplicate by recipient and timestamp.",
+     "why": "Different legitimate notifications can share recipient and time; the client-supplied key expresses intent."
+    }
+   ],
+   "followups": [
+    {
+     "q": "What about duplicates created later in expansion?",
+     "a": "Deterministic delivery IDs with insert-if-absent make expansion replay safe."
+    },
+    {
+     "q": "Can the provider still deliver twice?",
+     "a": "Yes; the note says duplicate display remains possible, so payload actions must be idempotent."
+    }
+   ]
+  },
+  {
+   "id": "i2",
+   "level": 2,
+   "type": "scenario",
+   "question": "Design a webhook delivery system with at-least-once semantics.",
+   "hint": "Durable event, stable delivery, lease, retries, consumer dedupe.",
+   "answer": "Persist one immutable payload and an event record; materialise one delivery per matching subscription with a unique `(event, subscription)`. Drive a leased state machine (PENDING, IN_FLIGHT, SUCCEEDED, RETRY_WAIT, DEAD_LETTERED) from a due-time index, with the broker as an accelerator and a sweeper for lost publishes. Sign timestamp plus body, send a stable Webhook-Id, classify results, retry with jitter, cap per-endpoint concurrency, and use SSRF-safe egress. Consumers dedupe the ID.",
+   "keyPoints": [
+    "One payload, stable delivery per subscription",
+    "Leases and sweeper",
+    "Retry classification and jitter",
+    "Signing and rotation",
+    "Per-destination limits",
+    "Consumer dedupe"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Use a queue message as the only record.",
+     "why": "A lost message loses the delivery; the database due index is the recoverable source of work."
+    }
+   ],
+   "followups": [
+    {
+     "q": "What if the worker dies after the customer responds?",
+     "a": "The lease expires and the request is resent with the same Webhook-Id."
+    },
+    {
+     "q": "How do you offer ordering?",
+     "a": "Optional strict mode with a per-subscription sequence; one failure blocks successors."
+    }
+   ]
+  },
+  {
+   "id": "i3",
+   "level": 2,
+   "type": "conceptual",
+   "question": "How do you handle bounces and complaints in an email platform?",
+   "hint": "Verify, dedupe, monotonic state, suppression.",
+   "answer": "Verify provider webhook signatures or an authenticated bounce mailbox; deduplicate provider event IDs; resolve the stable message and recipient; apply monotonic transitions so a late `delivered` cannot erase a complaint; write hard bounces, complaints and unsubscribes to suppression immediately; and update reputation metrics asynchronously. Treat feedback as untrusted input and quarantine unknown formats.",
+   "keyPoints": [
+    "Verify source",
+    "Deduplicate",
+    "Monotonic state",
+    "Immediate suppression",
+    "Reputation guardrails"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Retry hard bounces a few times in case it clears.",
+     "why": "Hard bounces are permanent and hurt sender reputation; suppress them."
+    }
+   ],
+   "followups": [
+    {
+     "q": "Why check suppression again at send?",
+     "a": "A user may unsubscribe while a campaign waits in the queue."
+    }
+   ]
+  },
+  {
+   "id": "i4",
+   "level": 3,
+   "type": "scenario",
+   "question": "Push providers are throttling you during a campaign while critical alerts must still go out. What do you do?",
+   "hint": "Isolation and backpressure.",
+   "answer": "Keep transactional, normal and bulk traffic in separate queues, worker pools and quotas so alerts have reserved capacity. For the throttled provider use a circuit with provider-specific backoff and honour provider limits; apply tenant admission and backpressure to the campaign. Coalesce bursts where semantics allow and use TTLs so stale bulk messages expire. Measure queue age by priority and verify with a synthetic transactional probe.",
+   "keyPoints": [
+    "Priority isolation",
+    "Provider-specific retry and circuit",
+    "Tenant quotas",
+    "TTL",
+    "Queue age metrics"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Increase the global worker count.",
+     "why": "More workers raise throttling and still let bulk starve urgent traffic."
+    }
+   ],
+   "followups": [
+    {
+     "q": "What should the status API say about cancelled scheduled sends?",
+     "a": "Cancellation prevents unleased deliveries, but submitted messages usually cannot be recalled; report that honestly."
+    }
+   ]
+  },
+  {
+   "id": "i5",
+   "level": 3,
+   "type": "debugging",
+   "question": "A customer says they get each webhook twice. How do you diagnose it and what do you tell them?",
+   "hint": "Same Webhook-Id or different?",
+   "answer": "Compare `Webhook-Id` on the two requests. The same ID means a retry or ambiguity (customer was slow or the worker crashed after acceptance): check attempt history, timeouts and lease expiries, and tell them to dedupe on the ID and respond within the timeout. Different IDs with the same event mean duplicate deliveries, which the unique `(event, subscription)` constraint should prevent (a replay with a new ID, or two subscriptions).",
+   "keyPoints": [
+    "Webhook-Id comparison",
+    "Attempt and timeout history",
+    "Lease expiry",
+    "Unique constraint check",
+    "Consumer dedupe guidance"
+   ],
+   "commonWrong": [
+    {
+     "answer": "We will make delivery exactly once.",
+     "why": "It is not achievable across a network the platform does not control; the contract is at-least-once."
+    }
+   ],
+   "followups": []
+  },
+  {
+   "id": "i6",
+   "level": 2,
+   "type": "conceptual",
+   "question": "Should webhook delivery be ordered?",
+   "hint": "Throughput versus head-of-line blocking.",
+   "answer": "Default to unordered with concurrency per subscription, and give consumers an occurrence time or sequence. Offer strict ordering as an option: a monotonically increasing subscription sequence with only the lowest non-terminal one in flight, accepting that a failing event blocks successors until success, operator skip or expiry.",
+   "keyPoints": [
+    "Default unordered",
+    "Sequence for consumer ordering",
+    "Strict mode trade-off",
+    "Head-of-line blocking"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Always order; it is simpler for consumers.",
+     "why": "One bad event can halt a whole subscription."
+    }
+   ],
+   "followups": []
+  }
+ ],
+ "flashcards": [
+  {
+   "id": "f1",
+   "kind": "definition",
+   "front": "Outbox",
+   "back": "A row committed with the state change and later published to the queue, so a queue outage cannot lose work."
+  },
+  {
+   "id": "f2",
+   "kind": "concept",
+   "front": "Why pin the template version?",
+   "back": "So a retried or delayed job renders the same content as the original request."
+  },
+  {
+   "id": "f3",
+   "kind": "concept",
+   "front": "What makes a push delivery ID deterministic?",
+   "back": "A hash of notification, user, device and token version, with insert-if-absent."
+  },
+  {
+   "id": "f4",
+   "kind": "concept",
+   "front": "Webhook delivery guarantee?",
+   "back": "Durable at-least-once; the stable Webhook-Id lets consumers dedupe."
+  },
+  {
+   "id": "f5",
+   "kind": "concept",
+   "front": "Which HTTP statuses retry?",
+   "back": "408, 425, 429, 5xx, timeouts, resets and transient DNS errors; most other 4xx are permanent."
+  },
+  {
+   "id": "f6",
+   "kind": "concept",
+   "front": "Full-jitter backoff formula?",
+   "back": "random(0, min(24h, 30s * 2^(attempt-1)))."
+  },
+  {
+   "id": "f7",
+   "kind": "concept",
+   "front": "What does a webhook signature cover?",
+   "back": "HMAC-SHA-256 of timestamp + \".\" + raw body, verified in constant time within a time window."
+  },
+  {
+   "id": "f8",
+   "kind": "concept",
+   "front": "Why does an SMTP timeout create ambiguity?",
+   "back": "The remote server may have accepted the message after the local timeout; retry with a stable Message-ID and record duplicate risk."
+  },
+  {
+   "id": "f9",
+   "kind": "concept",
+   "front": "Invalid-token callback arrives late. Action?",
+   "back": "Deactivate only if the token version matches, so a rotated token survives."
+  },
+  {
+   "id": "f10",
+   "kind": "concept",
+   "front": "Dedicated vs shared email pools?",
+   "back": "Dedicated isolates reputation but costs more; shared uses capacity better but couples tenants."
+  }
+ ]
+}

@@ -1,0 +1,1150 @@
+{
+  "id": "ml-reinforcement-bandits",
+  "summary": "The multi-armed bandit problem for ad selection, solved with UCB and Thompson sampling, with a runnable regret comparison.",
+  "minutes": 40,
+  "tags": [
+    "reinforcement learning",
+    "multi-armed bandit",
+    "UCB",
+    "Thompson sampling",
+    "regret",
+    "exploration"
+  ],
+  "sources": [
+    {
+      "path": "ML_Learnings/README.md",
+      "note": "Reinforcement Learning section: bandit problem, UCB and Thompson code, comparison slide"
+    },
+    {
+      "path": "ML_Learnings/Reinforcement_Learning/Upper_Confiednce_Bound_Algorithm/Datasets/upper_confidence_bound.py",
+      "note": "UCB script"
+    },
+    {
+      "path": "ML_Learnings/Reinforcement_Learning/Thompson_Sampling_Algorithm/Datasets/thompson_sampling.py",
+      "note": "Thompson sampling script"
+    },
+    {
+      "path": "ML_Learnings/Reinforcement_Learning/Upper_Confiednce_Bound_Algorithm/Upper_bound_confidence_algorithm.ipynb",
+      "note": "UCB notebook (same logic as README)"
+    },
+    {
+      "path": "ML_Learnings/Reinforcement_Learning/Thompson_Sampling_Algorithm/Thompson_sampling_algorithm.ipynb",
+      "note": "Thompson notebook (same logic as README)"
+    },
+    {
+      "path": "ML_Learnings/Reinforcement_Learning/Upper_Confiednce_Bound_Algorithm/Datasets/Ads_CTR_Optimisation.csv",
+      "note": "10000 rows x 10 ads, 0/1 click data"
+    }
+  ],
+  "recap": {
+    "summary": "A bandit chooses one of several options each round and sees only that option's reward, so it must balance exploring and exploiting. The repo solves ad selection with UCB (average plus a shrinking confidence bonus) and Thompson sampling (pick the highest draw from a Beta belief per ad). Both beat random display by a wide margin.",
+    "keyPoints": [
+      "Only the chosen arm's reward is observed.",
+      "Regret = clicks lost versus always playing the best arm.",
+      "UCB picks max of average + sqrt(3/2 * ln(n+1) / N_i); it is deterministic.",
+      "Untried arms get an infinite bound (1e400) so each is tried once.",
+      "Thompson draws from Beta(ones + 1, zeros + 1) per ad and plays the highest draw.",
+      "Epsilon-greedy explores a fixed share forever, so its regret grows linearly.",
+      "Compare algorithms over several seeds, not one run."
+    ],
+    "definitions": [
+      {
+        "term": "Arm",
+        "meaning": "One option the algorithm can choose, for example one ad."
+      },
+      {
+        "term": "Regret",
+        "meaning": "The reward lost compared with always choosing the best arm."
+      },
+      {
+        "term": "Upper confidence bound",
+        "meaning": "An optimistic estimate: the average reward plus an uncertainty bonus."
+      },
+      {
+        "term": "Beta distribution",
+        "meaning": "A distribution over a probability between 0 and 1, used as the belief about a click rate."
+      },
+      {
+        "term": "Posterior",
+        "meaning": "The updated belief about a quantity after seeing data."
+      }
+    ]
+  },
+  "sections": [
+    {
+      "id": "intro",
+      "kind": "intro",
+      "title": "The multi-armed bandit problem",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The repo's Reinforcement Learning section starts from one story: you have 10 ads for a product. Showing them at random wastes impressions, so you should *learn* which ads the audience prefers and show those more, while you are still finding out which ones those are. That is the **multi-armed bandit problem**.\n\nThe repo's slide states it precisely: there are *d* **arms** (the ads); each visit by a user is a **round**; in each round you choose one ad; ad *i* returns a **reward** of 1 if the user clicked and 0 if not; and the goal is to maximise the total reward over many rounds."
+        },
+        {
+          "t": "image",
+          "src": "ML_Learnings/Reinforcement_Learning/The_Multi_Armed_Bandit_Problem.png",
+          "alt": "Slide titled The Multi-Armed Bandit Problem listing d arms, rounds, a 0/1 reward and the goal of maximising total reward",
+          "caption": "The problem statement slide used in ML_Learnings/README.md"
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "title": "How to read this lesson",
+          "text": "Sections marked *repo* follow `ML_Learnings/Reinforcement_Learning/` (two notebooks, two `.py` scripts, slide images, `Ads_CTR_Optimisation.csv`) and the Reinforcement Learning section of `ML_Learnings/README.md`. The repo has no prose beyond the ad example, so the explanations, the regret comparison and the epsilon-greedy baseline are *supplement*. I ran every code block that is marked runnable with Python 3.9.13; the repo's own code needs pandas and matplotlib, which I did not use, so I re-ran its logic in pure Python on the repo's CSV."
+        }
+      ]
+    },
+    {
+      "id": "why",
+      "kind": "why",
+      "title": "Why bandits matter: explore versus exploit",
+      "level": "beginner",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "- **Exploit**: show the ad that looks best so far and collect clicks now.\n- **Explore**: show an ad you know little about, because it might be better than your current favourite.\n\nA pure exploiter can lock onto a mediocre ad that got lucky early. A pure explorer (the random distribution the repo warns about) never stops wasting impressions. A bandit algorithm balances the two and tries to lose as few clicks as possible *while* learning.\n\nThe lost clicks are called **regret**: the reward you would have collected by always showing the best ad, minus the reward you actually collected. Bandit algorithms are compared by how slowly their regret grows."
+        },
+        {
+          "t": "md",
+          "text": "Bandits also appear in headline testing, recommendations, and choosing among model variants online. They are the simplest case of reinforcement learning: there is no changing state, only a choice and an immediate reward. Full reinforcement learning adds states and delayed consequences."
+        }
+      ]
+    },
+    {
+      "id": "concepts",
+      "kind": "concepts",
+      "title": "Vocabulary and the strategies you can pick",
+      "level": "beginner",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Four terms are enough to read any bandit paper: **arm** (an option), **round** (one decision), **reward** (the feedback, here 0 or 1) and **regret** (clicks lost versus the best arm). The strategies below differ only in *how they decide between exploring and exploiting*."
+        },
+        {
+          "t": "compare",
+          "title": "Strategies for choosing the next ad",
+          "columns": [
+            "Random",
+            "Epsilon-greedy",
+            "UCB (repo)",
+            "Thompson sampling (repo)"
+          ],
+          "rows": [
+            {
+              "label": "Decision rule",
+              "cells": [
+                "Pick any ad uniformly",
+                "Best average ad, but with probability epsilon pick randomly",
+                "Highest average plus a confidence bonus",
+                "Sample a click rate for each ad from its Beta belief, pick the highest sample"
+              ]
+            },
+            {
+              "label": "Randomness",
+              "cells": [
+                "Fully random",
+                "Random exploration steps",
+                "None (deterministic)",
+                "Random draws, shrinking with evidence"
+              ]
+            },
+            {
+              "label": "Exploration",
+              "cells": [
+                "Never stops",
+                "Fixed share (epsilon) forever",
+                "Bonus shrinks as an ad is tried more",
+                "Uncertain ads have wide beliefs, so they still win sometimes"
+              ]
+            },
+            {
+              "label": "Tuning knob",
+              "cells": [
+                "None",
+                "epsilon",
+                "Bonus constant (the repo uses 3/2)",
+                "Prior (the repo uses Beta(1, 1))"
+              ]
+            },
+            {
+              "label": "In the repo?",
+              "cells": [
+                "Mentioned as the inefficient approach",
+                "No (my baseline)",
+                "Yes",
+                "Yes"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "reveal",
+          "prompt": "Every row of the repo's CSV contains a 0/1 for all 10 ads. In a real bandit you only learn the reward of the ad you showed. Why can the repo still use the file?",
+          "hint": "What does the loop read from each row?",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "The loop reads only `dataset.values[n, ad]`, the cell for the ad it chose, and ignores the other nine. The file is a *pre-recorded table of what each user would have done*, used to **replay** the experiment offline. That keeps the simulation honest as long as the algorithm never peeks at the other cells."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ucb",
+      "kind": "how",
+      "title": "Upper Confidence Bound (UCB)",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The repo's UCB slide gives three steps for every round *n* and every ad *i*:\n\n1. Track **N_i(n)**, how many times ad *i* has been shown, and **R_i(n)**, the sum of its rewards.\n2. Compute the average reward `R_i / N_i` and a confidence half-width `delta_i = sqrt(3/2 * log(n) / N_i)`.\n3. Show the ad with the largest **upper bound** `average + delta_i`."
+        },
+        {
+          "t": "image",
+          "src": "ML_Learnings/Reinforcement_Learning/Upper_Confiednce_Bound_Algorithm/Upper_Confiednce_Bound_Algorithm.png",
+          "alt": "Slide with the three steps of the Upper Confidence Bound algorithm and the confidence-interval formula",
+          "caption": "UCB slide used in the repo README (the folder name spelling is the repo's)"
+        },
+        {
+          "t": "md",
+          "text": "The idea is *optimism in the face of uncertainty*: an ad that has been shown rarely has a large `delta_i`, so its upper bound is high and it gets a turn. As an ad is shown more, `delta_i` shrinks and its real average decides."
+        },
+        {
+          "t": "stepper",
+          "title": "One round of UCB",
+          "diagram": {
+            "direction": "LR",
+            "nodes": [
+              {
+                "id": "stats",
+                "label": "Counts and sums",
+                "detail": "no_of_selections[i] and sum_of_rewards[i] for every ad.",
+                "group": "state"
+              },
+              {
+                "id": "avg",
+                "label": "Average reward",
+                "detail": "sum_of_rewards[i] / no_of_selections[i], the exploit part.",
+                "group": "compute"
+              },
+              {
+                "id": "bonus",
+                "label": "Confidence bonus",
+                "detail": "delta_i = sqrt(3/2 * ln(n+1) / count), the explore part.",
+                "group": "compute"
+              },
+              {
+                "id": "pick",
+                "label": "Max upper bound",
+                "detail": "The ad with the largest average + bonus is chosen.",
+                "group": "decide"
+              },
+              {
+                "id": "reward",
+                "label": "Observe reward",
+                "detail": "Read the 0/1 reward of the chosen ad only.",
+                "group": "world"
+              },
+              {
+                "id": "update",
+                "label": "Update state",
+                "detail": "Increment the count and add the reward for that ad.",
+                "group": "state"
+              }
+            ],
+            "edges": [
+              [
+                "stats",
+                "avg"
+              ],
+              [
+                "stats",
+                "bonus"
+              ],
+              [
+                "avg",
+                "pick"
+              ],
+              [
+                "bonus",
+                "pick"
+              ],
+              [
+                "pick",
+                "reward"
+              ],
+              [
+                "reward",
+                "update"
+              ],
+              [
+                "update",
+                "stats",
+                "next round"
+              ]
+            ]
+          },
+          "steps": [
+            {
+              "title": "Start with counts",
+              "text": "Each ad has a count and a reward sum. At the beginning every count is 0.",
+              "highlight": [
+                "stats"
+              ]
+            },
+            {
+              "title": "Untried ads win first",
+              "text": "If an ad's count is 0 the code gives it an infinite upper bound, so every ad is shown once, in order, in the first 10 rounds.",
+              "highlight": [
+                "stats",
+                "pick"
+              ]
+            },
+            {
+              "title": "Average",
+              "text": "For tried ads, compute the average reward so far.",
+              "highlight": [
+                "avg"
+              ]
+            },
+            {
+              "title": "Bonus",
+              "text": "Add `sqrt(3/2 * ln(n+1) / count)`. It grows slowly with the round number and shrinks as the ad is tried more.",
+              "highlight": [
+                "bonus"
+              ]
+            },
+            {
+              "title": "Choose",
+              "text": "Pick the largest sum of the two. No randomness is involved.",
+              "highlight": [
+                "pick"
+              ]
+            },
+            {
+              "title": "Observe and update",
+              "text": "Read the reward, update that ad's count and sum, and go to the next round.",
+              "highlight": [
+                "reward",
+                "update"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ucb-code",
+      "kind": "code",
+      "title": "The repo's UCB code, line by line",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "This is the loop from `upper_confidence_bound.py` (the README and notebooks contain the same logic with `dataset.shape` instead of the constants 10000 and 10). It needs pandas for `dataset.values` and a CSV in the working directory, so it is not run here."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "# Implementing UCB\nimport math\nN = 10000\nd = 10\nads_selected = []\nnumbers_of_selections = [0] * d\nsums_of_rewards = [0] * d\ntotal_reward = 0\nfor n in range(0, N):\n    ad = 0\n    max_upper_bound = 0\n    for i in range(0, d):\n        if (numbers_of_selections[i] > 0):\n            average_reward = sums_of_rewards[i] / numbers_of_selections[i]\n            delta_i = math.sqrt(3/2 * math.log(n + 1) / numbers_of_selections[i])\n            upper_bound = average_reward + delta_i\n        else:\n            upper_bound = 1e400\n        if upper_bound > max_upper_bound:\n            max_upper_bound = upper_bound\n            ad = i\n    ads_selected.append(ad)\n    numbers_of_selections[ad] = numbers_of_selections[ad] + 1\n    reward = dataset.values[n, ad]\n    sums_of_rewards[ad] = sums_of_rewards[ad] + reward\n    total_reward = total_reward + reward",
+          "caption": "Implementing UCB, from upper_confidence_bound.py",
+          "file": "ML_Learnings/Reinforcement_Learning/Upper_Confiednce_Bound_Algorithm/Datasets/upper_confidence_bound.py",
+          "run": false
+        },
+        {
+          "t": "md",
+          "text": "Notes on the code:\n\n- `n` runs from 0, so `math.log(n + 1)` is the log of the *round number* and never `log(0)`.\n- `1e400` is larger than the biggest float, so Python reads it as `inf` (I checked: `1e400 == float('inf')` is `True`). The comparison `upper_bound > max_upper_bound` is strict, so the *first* untried ad wins each time. That is how the first 10 rounds visit ads 0 to 9.\n- `max_upper_bound = 0` and `ad = 0` are the starting values, so ties fall to the lowest index."
+        },
+        {
+          "t": "reveal",
+          "prompt": "At round n = 99 an ad has been shown 10 times with an average reward of 0.2. What is its upper bound with the repo's formula?",
+          "hint": "The code writes math.log(n + 1), so with n = 99 the log is ln(100), about 4.605.",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "The bound is `0.2 + sqrt(1.5 * ln(100) / 10) = 0.2 + 0.831 = 1.031`. Exercise 1 uses round 100 instead and gets 1.032."
+            }
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "Where the 3/2 comes from",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "*Supplement.* The constant sets how aggressively UCB explores. A bound of the form `sqrt(2 ln t / N)` is the textbook UCB1 for rewards in [0, 1]; the repo's 3/2 is a smaller constant, so it explores a little less. I have not derived either constant here. In the simulation below I use the textbook `2` and it explored heavily, so treat the constant as a tuning choice rather than a law."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "thompson",
+      "kind": "how",
+      "title": "Thompson sampling",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Thompson sampling keeps a *belief* about each ad's click rate instead of one number. The repo's slide uses two counts per ad: **N1_i** (times the ad got reward 1) and **N0_i** (times it got reward 0). Each round it draws a random click rate for every ad from `Beta(N1_i + 1, N0_i + 1)` and shows the ad with the highest draw."
+        },
+        {
+          "t": "image",
+          "src": "ML_Learnings/Reinforcement_Learning/Thompson_Sampling_Algorithm/Thompson_Sampling.png",
+          "alt": "Slide with the three steps of the Thompson Sampling algorithm and the Beta distribution formula",
+          "caption": "Thompson sampling slide used in the repo README"
+        },
+        {
+          "t": "md",
+          "text": "The **Beta distribution** is a distribution over a probability between 0 and 1. `Beta(1, 1)` is flat (no opinion). After many clicks and non-clicks it becomes a narrow bump around the observed rate. Ads with little data have wide bumps, so a lucky draw sometimes puts them on top: that is the exploration, and it fades by itself as the bumps narrow."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "# Implementing Thompson Sampling\nimport random\nN = 10000\nd = 10\nads_selected = []\nnumbers_of_rewards_1 = [0] * d\nnumbers_of_rewards_0 = [0] * d\ntotal_reward = 0\nfor n in range(0, N):\n    ad = 0\n    max_random = 0\n    for i in range(0, d):\n        random_beta = random.betavariate(numbers_of_rewards_1[i] + 1, numbers_of_rewards_0[i] + 1)\n        if random_beta > max_random:\n            max_random = random_beta\n            ad = i\n    ads_selected.append(ad)\n    reward = dataset.values[n, ad]\n    if reward == 1:\n        numbers_of_rewards_1[ad] = numbers_of_rewards_1[ad] + 1\n    else:\n        numbers_of_rewards_0[ad] = numbers_of_rewards_0[ad] + 1\n    total_reward = total_reward + reward",
+          "caption": "Implementing Thompson sampling, from thompson_sampling.py",
+          "file": "ML_Learnings/Reinforcement_Learning/Thompson_Sampling_Algorithm/Datasets/thompson_sampling.py",
+          "run": false
+        },
+        {
+          "t": "md",
+          "text": "The `+ 1` on both counts is the flat Beta(1, 1) starting belief (*supplement*: the repo does not name it). Unlike the UCB code, the loop uses Python's module-level `random.betavariate` **without a seed**, so total reward differs from run to run. The notebooks do not print `total_reward`, so the repo records no result number to compare against."
+        },
+        {
+          "t": "reveal",
+          "prompt": "An ad has 3 clicks and 7 non-clicks. Which Beta distribution does the repo's code sample from, and what is its mean?",
+          "hint": "Add one to each count. The mean of Beta(a, b) is a / (a + b).",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "`Beta(3 + 1, 7 + 1) = Beta(4, 8)`, mean `4 / 12 = 0.333`, a little above the raw rate of 0.3 because of the flat prior."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "versus",
+      "kind": "example",
+      "title": "UCB versus Thompson on the repo's data",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The repo ends with a comparison slide. It lists, for **UCB**: *deterministic*, *requires update at every round*; for **Thompson sampling**: *probabilistic*, *can accommodate delayed feedback*, *better empirical evidence*."
+        },
+        {
+          "t": "image",
+          "src": "ML_Learnings/Reinforcement_Learning/Upper_Confidence_Bound_vs_Thompson_Sampling.png",
+          "alt": "Slide comparing UCB (deterministic, needs an update every round) with Thompson sampling (probabilistic, handles delayed feedback, better empirical evidence)",
+          "caption": "Comparison slide from the repo README"
+        },
+        {
+          "t": "md",
+          "text": "I replayed the repo's CSV with pure Python (script below). Facts about the file: 10000 rows, 10 columns (`Ad 1` to `Ad 10`), and the click rate per ad runs from 0.0126 (Ad 6) to 0.2695 (Ad 5). The best single ad would collect **2695** clicks in 10000 rounds."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import csv\nimport math\nimport random\n\n# Replay the repo's dataset with the same algorithms, in pure Python (no pandas).\n# Run from ML_Learnings/Reinforcement_Learning/Upper_Confiednce_Bound_Algorithm/Datasets/\nwith open(\"Ads_CTR_Optimisation.csv\") as fh:\n    rows = list(csv.reader(fh))\ndata = [[int(x) for x in r] for r in rows[1:]]         # 10000 rows x 10 ads, each cell 0 or 1\nN, d = len(data), len(data[0])\n\nbest_fixed = max(sum(r[i] for r in data) for i in range(d))\nprint(\"rows\", N, \"ads\", d, \"best single ad total\", best_fixed)\n\ndef thompson(seed):\n    rng = random.Random(seed)                           # seeded, unlike the repo's module-level random\n    ones, zeros, total = [0] * d, [0] * d, 0\n    for n in range(N):\n        draws = [rng.betavariate(ones[i] + 1, zeros[i] + 1) for i in range(d)]\n        ad = draws.index(max(draws))\n        reward = data[n][ad]\n        if reward:\n            ones[ad] += 1\n        else:\n            zeros[ad] += 1\n        total += reward\n    return total\n\nprint(\"Thompson seed 0:\", thompson(0), \" seed 1:\", thompson(1))",
+          "caption": "Pure-Python replay of the repo's CSV (needs the file in the working directory)",
+          "run": false
+        },
+        {
+          "t": "md",
+          "text": "What I got when I ran it: the repo's UCB loop collected **2178** clicks and showed Ad 5 in 6323 rounds. Thompson sampling collected **2620** (seed 0) and **2609** (seed 1), showing Ad 5 in 9413 and 9153 rounds. Both beat random display, which would give about 1240 clicks (the mean of the 10 click rates is about 0.124, so roughly 1240 in 10000 rounds). These numbers are mine, not the repo's, and depend on the Thompson seed."
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "title": "Unused lines in the repo's setup cell",
+          "text": "The README and notebooks run `X = dataset.iloc[:,:-1].values` and `y = dataset.iloc[:,-1].values` and print them. I checked that neither is used afterwards: a bandit has no features and labels, and `y` is just the *Ad 10* column. They are harmless, but they are classification habits, not part of either algorithm."
+        }
+      ]
+    },
+    {
+      "id": "simulation",
+      "kind": "code",
+      "title": "Compare regret yourself: a runnable simulation",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "This simulation builds a bandit with 10 hidden click rates close to the repo's CSV column means and runs four strategies for 10000 rounds. Everything is seeded with `random.Random`, so the printed output below is exactly what you will see. **Regret** here is the *expected* regret: for each round, best click rate minus the chosen ad's click rate."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import math\nimport random\n\nTRUE_P = [0.17, 0.13, 0.07, 0.12, 0.27, 0.01, 0.11, 0.21, 0.10, 0.05]   # hidden click rates\nN = 10000                                                              # rounds\nD = len(TRUE_P)\nBEST = max(TRUE_P)\n\n\ndef pull(rng, arm):\n    \"\"\"Bernoulli reward: 1 (click) with probability TRUE_P[arm], else 0.\"\"\"\n    return 1 if rng.random() < TRUE_P[arm] else 0\n\n\ndef pick_random(rng, t, wins, losses):\n    return rng.randrange(D)\n\n\ndef pick_epsilon_greedy(rng, t, wins, losses, eps=0.1):\n    if rng.random() < eps:                                # explore\n        return rng.randrange(D)\n    means = [wins[i] / (wins[i] + losses[i]) if wins[i] + losses[i] else 0.0 for i in range(D)]\n    return means.index(max(means))                        # exploit\n\n\ndef pick_ucb1(rng, t, wins, losses):\n    best_arm, best_ub = 0, -1.0\n    for i in range(D):\n        n_i = wins[i] + losses[i]\n        if n_i == 0:\n            return i                                      # try every arm once first\n        ub = wins[i] / n_i + math.sqrt(2 * math.log(t) / n_i)\n        if ub > best_ub:\n            best_arm, best_ub = i, ub\n    return best_arm\n\n\ndef pick_thompson(rng, t, wins, losses):\n    draws = [rng.betavariate(wins[i] + 1, losses[i] + 1) for i in range(D)]\n    return draws.index(max(draws))\n\n\ndef run(picker, seed):\n    rng = random.Random(seed)\n    wins, losses = [0] * D, [0] * D\n    reward = 0\n    regret = 0.0                                          # expected regret: best p minus chosen p\n    for t in range(1, N + 1):\n        arm = picker(rng, t, wins, losses)\n        r = pull(rng, arm)\n        if r:\n            wins[arm] += 1\n        else:\n            losses[arm] += 1\n        reward += r\n        regret += BEST - TRUE_P[arm]\n    return reward, regret, wins, losses\n\n\nalgos = [(\"random\", pick_random), (\"epsilon-greedy 0.1\", pick_epsilon_greedy),\n         (\"UCB1\", pick_ucb1), (\"Thompson\", pick_thompson)]\n\nprint(\"one run, seed 42\")\nfor name, fn in algos:\n    reward, regret, wins, losses = run(fn, 42)\n    pulls = [w + l for w, l in zip(wins, losses)]\n    print(f\"{name:20s} reward={reward:5d} regret={regret:7.1f} best-arm pulls={pulls[4]:5d}\")\n\nprint(\"mean regret over seeds 0-4\")\nfor name, fn in algos:\n    mean = sum(run(fn, s)[1] for s in range(5)) / 5\n    print(f\"{name:20s} {mean:7.1f}\")",
+          "caption": "Random, epsilon-greedy, UCB1 and Thompson sampling on a simulated 10-arm bandit"
+        },
+        {
+          "t": "code",
+          "lang": "text",
+          "code": "one run, seed 42\nrandom               reward= 1222 regret= 1471.9 best-arm pulls=  942\nepsilon-greedy 0.1   reward= 2551 regret=  174.1 best-arm pulls= 8878\nUCB1                 reward= 2115 regret=  595.6 best-arm pulls= 5240\nThompson             reward= 2539 regret=  105.7 best-arm pulls= 9133\nmean regret over seeds 0-4\nrandom                1458.1\nepsilon-greedy 0.1     216.6\nUCB1                   569.9\nThompson                89.5",
+          "caption": "Output (Python 3.9.13)"
+        },
+        {
+          "t": "md",
+          "text": "Reading the results:\n\n- **Random** loses about 1470 expected clicks, because it shows the best ad only about 1 time in 10.\n- **Thompson sampling** has the lowest regret in both the single run and the 5-seed mean (about 90).\n- **Epsilon-greedy** is also strong here, and **UCB1 (with the textbook `sqrt(2 ln t / N)` bonus) loses more than epsilon-greedy** in this setup. The gaps between click rates are small (0.27 vs 0.21 vs 0.17), so a large bonus keeps UCB exploring many ads for a long time.\n\nDo not read this as 'UCB is bad'. It is one environment, one bonus constant and 5 seeds. Epsilon-greedy's regret still grows linearly because 10% of pulls stay random forever, so in theory it falls behind UCB and Thompson over a long enough horizon (I did not simulate a longer horizon)."
+        },
+        {
+          "t": "reveal",
+          "prompt": "Why does epsilon-greedy with epsilon = 0.1 still lose clicks even after it has identified the best ad?",
+          "hint": "What fraction of rounds is spent exploring?",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "It keeps exploring 10% of rounds forever, and a random pick is the best ad only 1 time in 10. So about 9% of rounds are spent on a worse ad no matter how much it knows. Its regret grows linearly with the number of rounds, while UCB and Thompson reduce exploration as evidence accumulates."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mistakes",
+      "kind": "mistakes",
+      "title": "Common mistakes",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The usual traps are treating a few early clicks as proof, giving untried arms a bound of 0, using a different random stream on every run and then comparing totals, and forgetting that a bandit only sees the reward of the arm it chose. See the interactive list."
+        }
+      ]
+    },
+    {
+      "id": "best-practices",
+      "kind": "best-practices",
+      "title": "Best practices and going further",
+      "level": "advanced",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "- Seed your random generator while developing, so a result can be reproduced; remove or log the seed in production.\n- Compare algorithms over several seeds. One run can flip the ranking.\n- Log per-arm pulls and rewards: a histogram of selections (the repo plots one with `plt.hist(ads_selected)`) shows at a glance whether the algorithm converged.\n- Check the assumptions: rewards that change over time, or clicks that arrive late, need adjusted algorithms."
+        },
+        {
+          "t": "expand",
+          "title": "Delayed feedback",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "Clicks often arrive minutes or hours later. Thompson sampling copes naturally: keep sampling from the current beliefs and add each late click to the Beta counts when it arrives. In the batch simulation of exercise 3, with feedback delayed by 1000 rounds, regret was clearly worse (about 120 versus 41 to 71 for batches of 1 to 100, averaged over 10 seeds), so very long delays still hurt."
+            }
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "Contextual and non-stationary bandits",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "A **contextual bandit** also sees features such as user location and picks an arm per context. A **non-stationary** bandit has click rates that drift, so old data must be discounted (for example with a sliding window or decayed counts). Neither is covered by the repo; both are the usual next steps in real ad and recommendation systems."
+            }
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "Relation to full reinforcement learning",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "In a bandit each choice has an immediate reward and does not change the future situation. Full reinforcement learning adds *state* and *delayed reward*, and algorithms such as Q-learning and policy gradients. The repo section stops at bandits."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "related",
+      "kind": "related",
+      "title": "Related topics",
+      "level": "beginner",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "*Unsupervised learning* is the previous ML topic in this path, and it is a good contrast: there is no feedback signal there, while a bandit is driven entirely by reward. *Deep learning basics* is next; deep reinforcement learning replaces the count tables here with neural networks."
+        }
+      ]
+    }
+  ],
+  "mistakes": [
+    {
+      "id": "m1",
+      "title": "Trusting early luck",
+      "wrong": "An ad with 2 clicks in its first 2 shows is the best ad, so show it from now on.",
+      "why": "Two samples say almost nothing. A greedy rule that never revisits other ads can lock onto a lucky mediocre ad forever.",
+      "fix": "Keep an explicit exploration mechanism: a confidence bonus (UCB), a wide posterior (Thompson) or at least epsilon-greedy."
+    },
+    {
+      "id": "m2",
+      "title": "Giving untried arms a score of 0",
+      "wrong": "An ad that has never been shown can start with an upper bound of 0 or an average of 0.",
+      "why": "It then never beats any tried ad, so it is never tried (and an average of 0/0 would raise ZeroDivisionError). The repo avoids this with an infinite bound for untried ads.",
+      "fix": "Show every arm once first (infinite bound) or start from an optimistic prior such as Beta(1, 1)."
+    },
+    {
+      "id": "m3",
+      "title": "Comparing two runs of a random algorithm",
+      "wrong": "Thompson got 2620 and UCB got 2178 in one run, so Thompson is always better.",
+      "why": "Thompson sampling in the repo is unseeded, so every run differs, and a single environment cannot show a general ranking.",
+      "fix": "Seed the generator, run many seeds, and report the mean regret (and its spread)."
+    },
+    {
+      "id": "m4",
+      "title": "Looking at the other arms' rewards",
+      "wrong": "Since the CSV has all 10 columns, the algorithm may use them all.",
+      "why": "In a real bandit only the shown ad's reward is revealed. Using the other columns is cheating the replay and gives numbers a live system could never reach.",
+      "fix": "Read only the cell of the chosen arm, as the repo's loop does."
+    },
+    {
+      "id": "m5",
+      "title": "Confusing exploring with failing",
+      "wrong": "Showing a worse ad means the algorithm is broken.",
+      "why": "Some lost clicks are the price of learning which ad is best. What matters is that regret grows slowly.",
+      "fix": "Judge an algorithm by cumulative regret or by whether selections concentrate on the best arm over time."
+    }
+  ],
+  "quiz": [
+    {
+      "id": "q1",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "In a multi-armed bandit, after each round you learn the reward of every arm, not only the arm you chose.",
+      "answer": false,
+      "explain": "Only the chosen arm's reward is revealed. That is why exploration is needed at all. The repo's CSV contains all 10 columns only so that the experiment can be replayed offline.",
+      "hint": "Think about a real ad: what do you learn about ads you did not show?"
+    },
+    {
+      "id": "q2",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "In bandit terminology, what is *exploration*?",
+      "options": [
+        "Choosing the arm with the best average so far",
+        "Choosing an option to gather information about it, even if it currently looks worse",
+        "Resetting all counts to zero",
+        "Choosing the arm that was chosen last time"
+      ],
+      "answer": 1,
+      "wrong": {
+        "0": "That is exploitation.",
+        "2": "Resetting forgets what was learned; it is not exploration.",
+        "3": "Repeating the last choice is neither a standard strategy nor exploration."
+      },
+      "explain": "Exploration means choosing an arm mainly to learn about it, even though another arm currently looks better.",
+      "hint": "Compare it with exploitation."
+    },
+    {
+      "id": "q3",
+      "type": "mcq",
+      "kind": "code",
+      "difficulty": 2,
+      "prompt": "What does this print, rounded to 2 decimals? (Round 100, so n = 99 in the repo's 0-based loop.)",
+      "code": {
+        "lang": "python",
+        "code": "import math\nn, count, avg = 99, 10, 0.2\nprint(round(avg + math.sqrt(3 / 2 * math.log(n + 1) / count), 2))"
+      },
+      "options": [
+        "0.2",
+        "0.83",
+        "1.03",
+        "2.03"
+      ],
+      "answer": 2,
+      "wrong": {
+        "0": "That is only the average; the bonus is added.",
+        "1": "That is only the bonus; the average is added.",
+        "3": "The bonus is 0.83, not 1.83."
+      },
+      "explain": "average 0.2 plus sqrt(1.5 * ln(100) / 10) = 0.2 + 0.831 = 1.03.",
+      "hint": "ln(100) is about 4.605."
+    },
+    {
+      "id": "q4",
+      "type": "tf",
+      "kind": "code",
+      "difficulty": 2,
+      "prompt": "In the repo's UCB loop, `upper_bound = 1e400` is a syntax error because 1e400 is too large for a float.",
+      "code": {
+        "lang": "python",
+        "code": "else:\n    upper_bound = 1e400"
+      },
+      "answer": false,
+      "explain": "Python reads the literal 1e400 as inf, so it is valid; it makes untried ads win. I checked that 1e400 == float('inf') is True.",
+      "hint": "Try it in a Python shell."
+    },
+    {
+      "id": "q5",
+      "type": "multi",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "Which statements about the repo's Thompson sampling are true? Select all that apply.",
+      "options": [
+        "Each round it draws one sample per ad from Beta(ones + 1, zeros + 1)",
+        "It always shows the ad with the highest observed click rate",
+        "An ad with few observations has a wide belief, so it can still win a round",
+        "It needs a hand-tuned confidence constant such as 3/2"
+      ],
+      "answer": [
+        0,
+        2
+      ],
+      "wrong": {
+        "1": "That would be greedy; the choice is the highest random draw.",
+        "3": "The 3/2 belongs to the UCB formula."
+      },
+      "explain": "Each ad gets a draw from Beta(ones + 1, zeros + 1), and ads with little data have wide beliefs so they sometimes win. It always picks the highest *draw*, not the highest observed rate, and has no confidence constant.",
+      "hint": "Look at random.betavariate in the code."
+    },
+    {
+      "id": "q6",
+      "type": "short",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "What is the name for the clicks lost compared with always showing the best ad?",
+      "accept": [
+        "regret"
+      ],
+      "modelAnswer": "Regret (cumulative regret).",
+      "explain": "Regret is the best arm's reward minus the reward actually obtained, accumulated over rounds.",
+      "hint": "It is used to compare bandit algorithms."
+    },
+    {
+      "id": "q7",
+      "type": "mcq",
+      "kind": "debug",
+      "difficulty": 3,
+      "prompt": "A developer changes the UCB code so that untried ads get `upper_bound = 0`. What happens?",
+      "code": {
+        "lang": "python",
+        "code": "if no_of_selections[i] > 0:\n    average_reward = sum_of_rewards[i] / no_of_selections[i]\n    delta_i = math.sqrt(3/2 * math.log(n + 1) / no_of_selections[i])\n    upper_bound = average_reward + delta_i\nelse:\n    upper_bound = 0          # changed from 1e400\nif upper_bound > max_upper_bound:\n    max_upper_bound = upper_bound\n    ad = i"
+      },
+      "options": [
+        "It keeps showing ad 0 and never explores the others",
+        "It crashes with ZeroDivisionError",
+        "It behaves identically to the original",
+        "It shows every ad equally often"
+      ],
+      "answer": 0,
+      "wrong": {
+        "1": "The division is guarded by the if, so there is no division by zero.",
+        "2": "The infinite bound is what forces every ad to be tried once.",
+        "3": "Nothing makes the rounds rotate; the strict comparison keeps ad 0."
+      },
+      "explain": "With every untried ad at 0 and max_upper_bound starting at 0, the strict '>' never fires, so ad stays 0 and the algorithm only ever shows ad 0. Even if it fired, untried ads would lose to any tried ad with a positive average.",
+      "hint": "Trace the first round."
+    },
+    {
+      "id": "q8",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 3,
+      "prompt": "Click reports for your ads reach your server hours late, in batches. Which statement best matches the repo's comparison slide and a sensible design?",
+      "options": [
+        "UCB, because it is deterministic",
+        "Switch to random display until all feedback arrives",
+        "Stop showing ads until the batch is processed",
+        "Thompson sampling: keep sampling from the current Beta beliefs and update the counts when late clicks arrive"
+      ],
+      "answer": 3,
+      "wrong": {
+        "0": "The slide says UCB requires an update every round.",
+        "1": "Random display throws away what you have already learned.",
+        "2": "Pausing loses revenue and is unnecessary."
+      },
+      "explain": "The slide lists 'can accommodate delayed feedback' for Thompson sampling: keep sampling from the current beliefs and add late clicks to the counts when they arrive.",
+      "hint": "Which algorithm does the slide credit with handling delayed feedback?"
+    },
+    {
+      "id": "q9",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "Epsilon-greedy with epsilon = 0.1 runs for a very long time. What is true about its exploration?",
+      "options": [
+        "It stops exploring once one ad has the best average",
+        "Exploration automatically shrinks like a UCB bonus",
+        "About 10% of the pulls stay random forever",
+        "It explores only in the first 10 rounds"
+      ],
+      "answer": 2,
+      "wrong": {
+        "0": "The basic version has no such rule.",
+        "1": "Only UCB and Thompson reduce exploration through evidence.",
+        "3": "There is no round limit on exploration."
+      },
+      "explain": "The exploration probability never decreases, so about 10% of the pulls are random forever and regret keeps growing linearly.",
+      "hint": "Does epsilon change over time in the basic version?"
+    },
+    {
+      "id": "q10",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 3,
+      "prompt": "In the simulation of this lesson epsilon-greedy beat UCB1. A teammate concludes 'UCB is worse, drop it'. What is the best reply?",
+      "options": [
+        "The test used one environment, one bonus constant and 5 seeds, so it supports no general ranking",
+        "Correct; UCB is always worse than epsilon-greedy",
+        "Wrong; UCB is provably the best algorithm in every setting",
+        "The result is invalid because epsilon-greedy uses random numbers"
+      ],
+      "answer": 0,
+      "wrong": {
+        "1": "No such general claim follows from one experiment.",
+        "2": "No algorithm is best in every setting.",
+        "3": "Random numbers are fine when seeded and averaged over runs."
+      },
+      "explain": "The result depends on the arms, the bonus constant and the seeds; one setup with small gaps between arms proves nothing general. Re-run with your own data and several seeds.",
+      "hint": "How many environments and constants were tested?"
+    }
+  ],
+  "exercises": [
+    {
+      "id": "e1",
+      "title": "Compute a UCB upper bound by hand",
+      "difficulty": 1,
+      "kind": "code",
+      "objective": "Apply the repo's UCB formula and see why a rarely shown ad can win.",
+      "concepts": [
+        "upper bound",
+        "confidence bonus"
+      ],
+      "statement": "At round 100 (use `math.log(100 + 1)` as the repo does with n = 100), ad A has been shown 10 times with an average reward of 0.2, and ad B has been shown 50 times with an average of 0.25. Compute both upper bounds with `sqrt(3/2 * log(n + 1) / count)` and say which ad UCB shows.",
+      "starter": {
+        "lang": "python",
+        "code": "import math\n\nn = 100\n# TODO: compute upper bounds for ad A (count 10, avg 0.2) and ad B (count 50, avg 0.25)\n"
+      },
+      "hints": [
+        "The bonus depends on the count, the average does not.",
+        "A smaller count gives a bigger bonus.",
+        "A: 0.2 + about 0.83. B: 0.25 + about 0.37."
+      ],
+      "expected": "Ad A: about 1.032. Ad B: about 0.622. UCB shows ad A, although B has the higher average.",
+      "checklist": [
+        "Both bounds computed",
+        "I can say which ad wins and why",
+        "I can explain how the winner changes as A is shown more"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import math\n\nn = 100\nfor name, count, avg in [(\"A\", 10, 0.2), (\"B\", 50, 0.25)]:\n    bonus = math.sqrt(3 / 2 * math.log(n + 1) / count)\n    print(name, round(avg + bonus, 3))\n# A 1.032\n# B 0.622"
+        }
+      ],
+      "explanation": "A has seen little data, so the uncertainty bonus (0.832) outweighs B's higher average. Each time A is shown its bonus shrinks, until its true average decides.",
+      "extra": "Find the smallest count for ad A at which B's upper bound becomes the larger one."
+    },
+    {
+      "id": "e2",
+      "title": "Why does my UCB never try other ads?",
+      "difficulty": 2,
+      "kind": "debug",
+      "objective": "Find a bug in the untried-arm handling.",
+      "concepts": [
+        "initialisation",
+        "strict comparison"
+      ],
+      "statement": "The function below should show every ad once and then follow UCB, but `ads_selected` is all zeros for any dataset. Find the bug and fix it. (The simulated data makes ad 3 clearly best.)",
+      "starter": {
+        "lang": "python",
+        "code": "import math\nimport random\n\nrng = random.Random(0)\nP = [0.1, 0.1, 0.1, 0.3]\nd, N = len(P), 200\ncounts, sums, picks = [0] * d, [0] * d, []\nfor n in range(N):\n    ad, best = 0, 0\n    for i in range(d):\n        if counts[i] > 0:\n            ub = sums[i] / counts[i] + math.sqrt(3 / 2 * math.log(n + 1) / counts[i])\n        else:\n            ub = 0\n        if ub > best:\n            best, ad = ub, i\n    picks.append(ad)\n    counts[ad] += 1\n    sums[ad] += 1 if rng.random() < P[ad] else 0\nprint(counts)"
+      },
+      "hints": [
+        "What is ub for an untried ad, and what is best at the start?",
+        "The comparison is strict (>).",
+        "Give untried ads a value larger than any real bound."
+      ],
+      "expected": "After the fix every ad is shown at least once and ad 3 is shown most.",
+      "checklist": [
+        "Cause identified (untried ads score 0)",
+        "Fix uses float('inf') or 1e400",
+        "I printed counts and ad 3 dominates"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import math\nimport random\n\nrng = random.Random(0)\nP = [0.1, 0.1, 0.1, 0.3]\nd, N = len(P), 200\ncounts, sums, picks = [0] * d, [0] * d, []\nfor n in range(N):\n    ad, best = 0, 0\n    for i in range(d):\n        if counts[i] > 0:\n            ub = sums[i] / counts[i] + math.sqrt(3 / 2 * math.log(n + 1) / counts[i])\n        else:\n            ub = float(\"inf\")        # untried ads must win\n        if ub > best:\n            best, ad = ub, i\n    picks.append(ad)\n    counts[ad] += 1\n    sums[ad] += 1 if rng.random() < P[ad] else 0\nprint(counts, \"first four picks:\", picks[:4])"
+        }
+      ],
+      "explanation": "With ub = 0 for untried ads and best starting at 0, `ub > best` is never true for them, so ad stays 0 and nothing else is ever tried. An infinite bound (the repo writes 1e400) forces each ad to be shown once.",
+      "extra": "Replace the infinite bound with an optimistic default (for example ub = 1.0 + bonus) and compare."
+    },
+    {
+      "id": "e3",
+      "title": "Design Thompson sampling for delayed clicks",
+      "difficulty": 3,
+      "kind": "design",
+      "objective": "Adapt Thompson sampling to feedback that arrives in batches and measure the cost of delay.",
+      "concepts": [
+        "delayed feedback",
+        "Beta posterior",
+        "regret"
+      ],
+      "statement": "Clicks reach your system only after every `batch_size` users. Within a batch you must keep choosing ads with the beliefs you had at the start. Write `batched_thompson(batch_size, seed)` for 5 arms with click rates `[0.05, 0.10, 0.12, 0.20, 0.25]` over 5000 users, returning expected regret, and compare batch sizes 1, 10, 100 and 1000 averaged over 10 seeds. Say what you conclude.",
+      "hints": [
+        "Collect (arm, clicked) pairs in a list during the batch.",
+        "Update wins and losses only after the batch ends.",
+        "Average over seeds because one run is noisy."
+      ],
+      "expected": "Small batches have similar regret (the differences are noise); a batch of 1000 is clearly worse. My output was 61.1, 70.8, 41.1 and 120.3.",
+      "checklist": [
+        "Beliefs frozen inside a batch",
+        "Late feedback applied after the batch",
+        "Averaged over seeds",
+        "Conclusion does not over-read noise"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import random\n\nTRUE_P = [0.05, 0.10, 0.12, 0.20, 0.25]\nN = 5000\n\n\ndef batched_thompson(batch_size, seed):\n    \"\"\"Thompson sampling where feedback only arrives after each batch of users.\"\"\"\n    rng = random.Random(seed)\n    k = len(TRUE_P)\n    wins, losses = [0] * k, [0] * k\n    regret = 0.0\n    for _ in range(N // batch_size):\n        pending = []\n        for _ in range(batch_size):          # posterior is frozen inside the batch\n            draws = [rng.betavariate(wins[i] + 1, losses[i] + 1) for i in range(k)]\n            arm = draws.index(max(draws))\n            pending.append((arm, rng.random() < TRUE_P[arm]))\n            regret += max(TRUE_P) - TRUE_P[arm]\n        for arm, clicked in pending:         # feedback arrives late, all at once\n            if clicked:\n                wins[arm] += 1\n            else:\n                losses[arm] += 1\n    return regret\n\n\nfor batch in (1, 10, 100, 1000):\n    mean = sum(batched_thompson(batch, s) for s in range(10)) / 10\n    print(f\"batch={batch:5d} mean regret over 10 seeds = {mean:6.1f}\")"
+        },
+        {
+          "t": "md",
+          "text": "Printed on my machine: `batch=1 61.1`, `batch=10 70.8`, `batch=100 41.1`, `batch=1000 120.3`. Only the 1000 case stands out; the first three are within noise of each other."
+        }
+      ],
+      "explanation": "Thompson sampling needs only the Beta counts, so late feedback is just a delayed count update. A very large delay means thousands of decisions are made with stale beliefs, which costs regret.",
+      "extra": "Add a 'delay in users' instead of fixed batches: each click is applied delay rounds after it happened."
+    }
+  ],
+  "interview": [
+    {
+      "id": "i1",
+      "level": 1,
+      "type": "conceptual",
+      "question": "What is the multi-armed bandit problem and what is the explore/exploit trade-off? Use ad selection as an example.",
+      "hint": "Arms, rounds, rewards.",
+      "answer": "You have d options (ads). Each round you pick one and observe a reward (click = 1, no click = 0) for **only that option**. The goal is to maximise total reward. *Exploit* means showing the ad that looks best; *explore* means showing others to learn whether they are better. Too little exploration locks you onto a lucky ad, too much wastes impressions.",
+      "keyPoints": [
+        "d arms, one choice per round",
+        "Only the chosen arm's reward is seen",
+        "Exploit versus explore",
+        "Goal: maximise total reward, i.e. minimise regret"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Show all ads equally and compare at the end.",
+          "why": "That explores forever and wastes impressions on bad ads; the repo calls random distribution inefficient."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What is regret?",
+          "a": "Reward of always playing the best arm minus the reward you got, accumulated over rounds."
+        }
+      ]
+    },
+    {
+      "id": "i2",
+      "level": 1,
+      "type": "conceptual",
+      "question": "How does a bandit differ from a classic A/B test?",
+      "hint": "When does each stop learning?",
+      "answer": "An A/B test splits traffic in fixed proportions for a fixed time, then picks a winner, so traffic keeps going to the loser during the test. A bandit shifts traffic toward the better option *as evidence arrives*, lowering the cost of the experiment. A/B tests are simpler to analyse statistically; bandits optimise reward during learning.",
+      "keyPoints": [
+        "Fixed split versus adaptive allocation",
+        "Bandits reduce regret during the test",
+        "A/B tests give cleaner inference",
+        "Choice depends on whether the goal is learning or earning"
+      ],
+      "commonWrong": [
+        {
+          "answer": "A bandit is just an A/B test with more variants.",
+          "why": "The defining difference is adaptive allocation, not the number of variants."
+        }
+      ],
+      "followups": []
+    },
+    {
+      "id": "i3",
+      "level": 2,
+      "type": "coding",
+      "question": "Implement Thompson sampling for a Bernoulli bandit.",
+      "hint": "One Beta draw per arm per round.",
+      "answer": "```python\nimport random\n\ndef thompson(pull, k, rounds, seed=0):\n    rng = random.Random(seed)\n    wins, losses = [0] * k, [0] * k\n    for _ in range(rounds):\n        draws = [rng.betavariate(wins[i] + 1, losses[i] + 1) for i in range(k)]\n        arm = draws.index(max(draws))\n        if pull(arm):\n            wins[arm] += 1\n        else:\n            losses[arm] += 1\n    return wins, losses\n```\nEach arm's belief is `Beta(wins + 1, losses + 1)`; we sample one rate per arm and play the largest, then update that arm's counts. This matches the repo's loop.",
+      "keyPoints": [
+        "Beta(wins + 1, losses + 1) per arm",
+        "Sample, argmax, play, update",
+        "Seed for reproducibility",
+        "No exploration parameter to tune"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Play the arm with the highest wins / (wins + losses).",
+          "why": "That is greedy and has no exploration."
+        }
+      ],
+      "followups": [
+        {
+          "q": "Why is the prior Beta(1, 1)?",
+          "a": "It is flat: no initial preference. Other priors encode earlier knowledge."
+        },
+        {
+          "q": "How would you handle rewards that are not 0/1?",
+          "a": "Use a different conjugate model (for example Gaussian) or rescale rewards to [0, 1] and treat them as Bernoulli-like."
+        }
+      ]
+    },
+    {
+      "id": "i4",
+      "level": 2,
+      "type": "conceptual",
+      "question": "Compare UCB and Thompson sampling. When would you choose each?",
+      "hint": "Deterministic versus probabilistic; what each needs.",
+      "answer": "**UCB** is deterministic: it plays the arm with the highest *average plus confidence bonus*, and needs a bonus constant. It is easy to reason about and reproduce. **Thompson sampling** samples a plausible rate from each arm's belief and plays the best sample; it is random, has no constant to tune, and the repo's slide lists delayed feedback support and better empirical evidence. In practice Thompson often performs very well, UCB is preferred when you need deterministic, auditable choices.",
+      "keyPoints": [
+        "UCB: average + bonus, deterministic",
+        "Thompson: sample from posterior, probabilistic",
+        "Delayed feedback is easier with Thompson",
+        "Both shrink exploration with evidence"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Thompson sampling is always better.",
+          "why": "Performance depends on the problem and tuning; my own simulation had UCB1 behind epsilon-greedy with the textbook constant."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What happens to UCB's bonus as an arm is pulled more?",
+          "a": "It shrinks like 1/sqrt(count), so the average dominates."
+        }
+      ]
+    },
+    {
+      "id": "i5",
+      "level": 3,
+      "type": "debugging",
+      "question": "Your bandit always shows the same ad from the first round and never tries the others. What do you check?",
+      "hint": "Initialisation and tie-breaking.",
+      "answer": "1. How do untried arms score? A score of 0 (or an average of 0/0 guarded to 0) means they never win; use an infinite bound or an optimistic prior.\n2. Is the comparison strict with the starting best value at 0, so nothing ever beats the initial pick?\n3. Is exploration disabled (epsilon 0, prior too strong, bonus constant too small)?\n4. Are rewards updated for the arm that was chosen, not a fixed index?\n5. Print per-arm counts after 100 rounds.",
+      "keyPoints": [
+        "Untried arm initialisation",
+        "Strict comparison and starting values",
+        "Exploration parameters",
+        "Update indexes the chosen arm",
+        "Inspect per-arm counts"
+      ],
+      "commonWrong": [
+        {
+          "answer": "The data must be bad.",
+          "why": "Bugs in initialisation reproduce on any data; check counts first."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What is the effect of a too-strong prior in Thompson sampling?",
+          "a": "Beliefs start narrow and move slowly, so exploration is suppressed."
+        }
+      ]
+    },
+    {
+      "id": "i6",
+      "level": 3,
+      "type": "scenario",
+      "question": "Design arm selection for a homepage banner with 8 variants, delayed conversion events and a click-rate that drifts over weeks.",
+      "hint": "Delay, drift, and monitoring.",
+      "answer": "Use Thompson sampling with Beta counts per variant; apply conversions as they arrive (delayed feedback is just a delayed count update). For drift, discount old data (a sliding window or exponentially decayed counts) so beliefs can move. Keep a small share of traffic on a random or holdout policy to detect drift and to measure true lift. Log per-arm impressions and rewards, and alert when the selection histogram collapses on one arm while the metric drops. Consider contextual features (device, country) if segments behave differently.",
+      "keyPoints": [
+        "Thompson with delayed count updates",
+        "Discount old data for drift",
+        "Holdout traffic for unbiased measurement",
+        "Logging and alerts",
+        "Contextual bandit if segments differ"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Pick the best variant after one week and stop.",
+          "why": "That ignores drift and delayed conversions."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How do you measure lift fairly?",
+          "a": "Compare against a randomised holdout, because the adaptive policy's own data is biased toward the arms it favoured."
+        }
+      ]
+    }
+  ],
+  "flashcards": [
+    {
+      "id": "f1",
+      "kind": "definition",
+      "front": "Arm",
+      "back": "One option the bandit can choose, such as one ad."
+    },
+    {
+      "id": "f2",
+      "kind": "definition",
+      "front": "Regret",
+      "back": "Reward of always choosing the best arm minus the reward actually collected."
+    },
+    {
+      "id": "f3",
+      "kind": "concept",
+      "front": "Exploration vs exploitation",
+      "back": "Explore: try arms to learn. Exploit: choose the arm that currently looks best."
+    },
+    {
+      "id": "f4",
+      "kind": "concept",
+      "front": "UCB selection rule (repo)",
+      "back": "Choose the ad with the largest average reward + sqrt(3/2 * log(n+1) / N_i)."
+    },
+    {
+      "id": "f5",
+      "kind": "concept",
+      "front": "Why does the repo's UCB use 1e400 for untried ads?",
+      "back": "It reads as infinity, so every untried ad wins; each ad is shown once in the first 10 rounds."
+    },
+    {
+      "id": "f6",
+      "kind": "concept",
+      "front": "Thompson sampling rule (repo)",
+      "back": "Draw random.betavariate(ones + 1, zeros + 1) for every ad and show the ad with the highest draw."
+    },
+    {
+      "id": "f7",
+      "kind": "definition",
+      "front": "Beta(1, 1)",
+      "back": "A flat belief about a probability: no initial opinion about the click rate."
+    },
+    {
+      "id": "f8",
+      "kind": "concept",
+      "front": "UCB vs Thompson (repo slide)",
+      "back": "UCB: deterministic, updates every round. Thompson: probabilistic, handles delayed feedback, better empirical evidence."
+    },
+    {
+      "id": "f9",
+      "kind": "concept",
+      "front": "Why does epsilon-greedy keep losing clicks?",
+      "back": "A fixed share (epsilon) of pulls stays random forever, so regret grows linearly."
+    },
+    {
+      "id": "f10",
+      "kind": "concept",
+      "front": "Why use the repo's CSV only at [n, ad]?",
+      "back": "Only the chosen ad's reward may be used; the other columns are for offline replay only."
+    }
+  ]
+}

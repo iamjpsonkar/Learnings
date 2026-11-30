@@ -1,0 +1,1332 @@
+{
+  "id": "python-tkinter-gui",
+  "summary": "Build desktop windows with Tkinter: widgets, StringVar, pack and grid layout, a distance converter, OOP frames and frame switching, with two verified bugs.",
+  "minutes": 40,
+  "tags": [
+    "tkinter",
+    "gui",
+    "ttk",
+    "pack",
+    "grid",
+    "event loop",
+    "oop"
+  ],
+  "sources": [
+    {
+      "path": "Tkinter_Learn_udemy/02_label.py",
+      "note": "First window and label"
+    },
+    {
+      "path": "Tkinter_Learn_udemy/03_button.py",
+      "note": "Button and pack"
+    },
+    {
+      "path": "Tkinter_Learn_udemy/04_entry.py",
+      "note": "Entry and StringVar"
+    },
+    {
+      "path": "Tkinter_Learn_udemy/07_grid.py",
+      "note": "grid layout"
+    },
+    {
+      "path": "Tkinter_Learn_udemy/19_Distance_converter_app.py",
+      "note": "Converter app"
+    },
+    {
+      "path": "Tkinter_Learn_udemy/21_distance_converter_app_using_OOP.py",
+      "note": "OOP converter"
+    },
+    {
+      "path": "Tkinter_Learn_udemy/22_frame_switching_Distance_conerter_app_using_OOP.py",
+      "note": "Frame switching"
+    },
+    {
+      "path": "Tkinter_Learn_udemy/23_tkinter_style.py",
+      "note": "ttk styles"
+    }
+  ],
+  "recap": {
+    "summary": "A Tkinter program builds widgets in a root window, lays them out with pack or grid and then hands control to mainloop, the event loop that calls your handlers. StringVar links widget text to Python, classes organise frames, and tkraise switches between stacked frames.",
+    "keyPoints": [
+      "tk.Tk() creates the window; mainloop() runs the event loop.",
+      "command= takes a function without parentheses.",
+      "StringVar plus textvariable links widget text to code.",
+      "pack uses sides; grid uses rows and columns; never mix them in one container.",
+      "Row and column weights plus sticky make a grid stretch.",
+      "Handlers use *args so one method serves buttons and key bindings.",
+      "Frames stacked in one grid cell are switched with tkraise().",
+      "Long work in a callback freezes the window."
+    ],
+    "definitions": [
+      {
+        "term": "Event loop",
+        "meaning": "The loop started by mainloop() that waits for events and calls your handlers."
+      },
+      {
+        "term": "Widget",
+        "meaning": "A GUI element such as a Label, Button or Entry."
+      },
+      {
+        "term": "Geometry manager",
+        "meaning": "The mechanism (pack, grid, place) that positions widgets in a container."
+      },
+      {
+        "term": "StringVar",
+        "meaning": "A Tk variable holding a string that widgets can display or edit."
+      },
+      {
+        "term": "Frame",
+        "meaning": "A container widget used to group widgets and give them their own layout."
+      }
+    ]
+  },
+  "sections": [
+    {
+      "id": "intro",
+      "kind": "intro",
+      "title": "What is in the Tkinter folder",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "**Tkinter** is the GUI toolkit that ships with Python. The repo's `Tkinter_Learn_udemy` folder holds 23 numbered scripts that grow from a one-line test window into a small distance-converter app: labels and buttons (01 to 04), layout with `pack` and `grid` (05 to 08), a tour of widgets (09 to 18), the converter app (19), the same app as classes (20, 21), switching between two screens (22) and themes (23). It also has `logo.png`, a `bind.rtf` that is a pasted copy of the Tk `bind` manual page, and a `Readme.md` that is **empty**."
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "title": "How to read this lesson",
+          "text": "The folder is code only, so every *repo* section quotes and explains the real scripts and says nothing the code does not show. Sections marked *supplement* add background. I compiled all 23 scripts with `python3 -m py_compile`, then ran each one on macOS with Python 3.9.13 and Tk 8.6 (with `mainloop` disabled so they return) and tested handlers by driving the widgets. Two real defects came out of that, in the frame-switching section."
+        }
+      ]
+    },
+    {
+      "id": "why",
+      "kind": "why",
+      "title": "Why learn Tkinter",
+      "level": "beginner",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "- It needs no installation: `import tkinter` works with a standard Python on most systems, so it is the quickest way to put a window around a script.\n- It teaches **event-driven programming**: you do not call your code in order, you register functions that the toolkit calls when the user acts. The same idea sits behind web front ends.\n- Small internal tools (converters, file renamers, launchers) are a good fit; it is not the right tool for a polished consumer app."
+        }
+      ]
+    },
+    {
+      "id": "first-window",
+      "kind": "concepts",
+      "title": "The window, widgets and the event loop",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Every script follows one skeleton: create the root window with `tk.Tk()`, create **widgets** (the things you see: labels, buttons, entries), place them with a geometry manager, then call `root.mainloop()`. `mainloop` is the **event loop**: it waits for clicks and key presses and calls your functions. Code after `mainloop()` runs only once the window is closed."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import tkinter as tk\nfrom tkinter import ttk\n\nroot=tk.Tk()\nttk.Label(root,text=\"I am On\", padding=(30,10)).pack()\n\nroot.mainloop()",
+          "caption": "02_label.py: the smallest useful window",
+          "file": "Tkinter_Learn_udemy/02_label.py",
+          "run": false
+        },
+        {
+          "t": "md",
+          "text": "Script 01 is even shorter: `tkinter._test()` opens Tk's own built-in test window. Script 02 uses `ttk.Label` from `tkinter.ttk`, the **themed** widget set; the repo uses `ttk` widgets for most of the early scripts and plain `tk` widgets for the OOP scripts 21 to 23."
+        },
+        {
+          "t": "stepper",
+          "title": "What happens when you click a button",
+          "diagram": {
+            "direction": "LR",
+            "nodes": [
+              {
+                "id": "user",
+                "label": "User",
+                "detail": "Clicks the Greet button or presses a key.",
+                "group": "world"
+              },
+              {
+                "id": "loop",
+                "label": "mainloop",
+                "detail": "The event loop receives the event from the operating system.",
+                "group": "tk"
+              },
+              {
+                "id": "widget",
+                "label": "Widget",
+                "detail": "The button, entry or frame the event happened in.",
+                "group": "tk"
+              },
+              {
+                "id": "callback",
+                "label": "Your function",
+                "detail": "The function given as command= or registered with bind().",
+                "group": "code"
+              },
+              {
+                "id": "var",
+                "label": "StringVar",
+                "detail": "A Tk variable that holds the text shown in or read from a widget.",
+                "group": "code"
+              },
+              {
+                "id": "screen",
+                "label": "Screen",
+                "detail": "Tk redraws the changed widgets.",
+                "group": "tk"
+              }
+            ],
+            "edges": [
+              [
+                "user",
+                "loop",
+                "event"
+              ],
+              [
+                "loop",
+                "widget",
+                "dispatch"
+              ],
+              [
+                "widget",
+                "callback",
+                "calls"
+              ],
+              [
+                "callback",
+                "var",
+                "get / set"
+              ],
+              [
+                "var",
+                "screen",
+                "update"
+              ],
+              [
+                "screen",
+                "user",
+                "result"
+              ]
+            ]
+          },
+          "steps": [
+            {
+              "title": "Event arrives",
+              "text": "The user clicks. The operating system sends the event to the Tk application.",
+              "highlight": [
+                "user",
+                "loop"
+              ]
+            },
+            {
+              "title": "Dispatch",
+              "text": "`mainloop` finds the widget under the pointer and delivers the event.",
+              "highlight": [
+                "loop",
+                "widget"
+              ]
+            },
+            {
+              "title": "Callback runs",
+              "text": "The widget calls the function you registered, for example `greetme`.",
+              "highlight": [
+                "widget",
+                "callback"
+              ]
+            },
+            {
+              "title": "State changes",
+              "text": "The function reads or writes a variable such as `name.get()` or `fval.set(...)`.",
+              "highlight": [
+                "callback",
+                "var"
+              ]
+            },
+            {
+              "title": "Screen updates",
+              "text": "Widgets bound to that variable redraw, and the loop waits for the next event.",
+              "highlight": [
+                "var",
+                "screen"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "reveal",
+          "prompt": "Script 10 calls `print(text_content)` before `root.mainloop()`. What does it print, and why is that not what the user later types?",
+          "hint": "Which code runs before the window is even shown?",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "It prints the text inserted just before (`Please write some comments...`, plus the newline Tk's `Text` adds), because the line runs once at start-up, before any event is processed. Text the user types later is not read unless a callback calls `text.get(...)` again. I ran the script to confirm the printed text."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "widgets",
+      "kind": "how",
+      "title": "Widgets and variables (scripts 03 to 04, 09 to 18)",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "A **button** takes `command=` (a function, passed without parentheses). An **entry** is tied to a `tk.StringVar` with `textvariable=`: the variable always holds what is typed, and `name.get()` reads it. Script 04 uses `name.get() or \"World\"` so an empty box greets the world."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import tkinter as tk\nfrom tkinter import ttk\n\ndef greetme():\n    print(\"Hello {}!!!\".format(name.get() or \"World\"))\n\nroot=tk.Tk()\nname=tk.StringVar()\nname_l=ttk.Label(root,text=\"Name: \")\nname_l.pack(side=\"left\")\nname_e=ttk.Entry(root,textvariable=name, width=15)\nname_e.pack(side=\"left\")\nname_e.focus()\ngreet_b=ttk.Button(root,text=\"Greet\",command=greetme)\ngreet_b.pack(side=\"left\")\nquit_b=ttk.Button(root,text=\"Quit\",command=root.destroy)\nquit_b.pack(side=\"right\")\n\n\nroot.mainloop()",
+          "caption": "04_entry.py: StringVar, Entry, Button, focus()",
+          "file": "Tkinter_Learn_udemy/04_entry.py",
+          "run": false
+        },
+        {
+          "t": "md",
+          "text": "`pack(side=..., fill=..., expand=...)` places widgets (explained in the next section). `name_e.focus()` puts the cursor in the box when the window opens. The remaining scripts each show one widget:"
+        },
+        {
+          "t": "tabs",
+          "tabs": [
+            {
+              "label": "Text and Scrollbar",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "`10_text.py` creates a `tk.Text` and reads it with `text.get(\"1.0\", \"end\")` (line 1, character 0 to the end). `11_scrollbar.py` links a `ttk.Scrollbar` to the text both ways: the scrollbar's `command=text.yview` and the text's `yscrollcommand`."
+                },
+                {
+                  "t": "code",
+                  "lang": "python",
+                  "code": "text=tk.Text(root,height=8)\ntext.grid(row=0,column=0,sticky=\"EW\")\ntext.insert(\"1.0\",\"Please Enter some Comments...\")\n\ntext_scroll=ttk.Scrollbar(root,orient=\"vertical\",command=text.yview)\ntext_scroll.grid(row=0,column=1,sticky=\"NS\")\ntext['yscrollcommand']=text_scroll.set",
+                  "caption": "11_scrollbar.py (excerpt)",
+                  "file": "Tkinter_Learn_udemy/11_scrollbar.py",
+                  "run": false
+                }
+              ]
+            },
+            {
+              "label": "Choice widgets",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "`13_checkbutton.py`: a `ttk.Checkbutton` with `onvalue=\"ON\"` and `offvalue=\"OFF\"`. `14_radiobutton.py`: three radio buttons share one `StringVar` and each has its own `value`. `15_combobox.py`: a read-only drop-down that reacts to the `<<ComboboxSelected>>` event. `16_listbox.py`: a `tk.Listbox` with `selectmode=\"extended\"` that reacts to `<<ListboxSelect>>`."
+                },
+                {
+                  "t": "code",
+                  "lang": "python",
+                  "code": "selected_options=tk.StringVar() \n\ndef print_selected_options():\n    print(\"Selected Option is {}\".format(selected_options.get()))\n\ncheckbutton=ttk.Checkbutton(\n    root,\n    text=\"CheckButton Example\",\n    variable=selected_options,\n    onvalue=\"ON\",\n    offvalue=\"OFF\",\n    command=print_selected_options\n)",
+                  "caption": "13_checkbutton.py (excerpt)",
+                  "file": "Tkinter_Learn_udemy/13_checkbutton.py",
+                  "run": false
+                }
+              ]
+            },
+            {
+              "label": "Number widgets",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "`17_spinbox.py`: a `ttk.Spinbox` from 0 to 100 starting at 20 (`tk.IntVar(value=20)`). `18_scale.py`: a `ttk.Scale` from 0 to 100 whose `command` is called on every move with the new value."
+                },
+                {
+                  "t": "code",
+                  "lang": "python",
+                  "code": "def print_cur(event):\n    print(scale.get())\n\ncur_val=tk.DoubleVar()\n\nscale=ttk.Scale(\n    root,\n    from_=0,\n    to=100,\n    variable=cur_val,\n    command=print_cur\n)",
+                  "caption": "18_scale.py (excerpt)",
+                  "file": "Tkinter_Learn_udemy/18_scale.py",
+                  "run": false
+                }
+              ]
+            },
+            {
+              "label": "Label, image, window options",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "`09_label_image_font.py` loads `logo.png` with Pillow (`from PIL import Image, ImageTk`, so `pip install Pillow` is needed), resizes it to 64 by 64 and shows it beside the text with `compound=\"right\"`. `geometry(\"600x400\")`, `resizable(False, False)` and `title(...)` set the window's size, resizing and caption. The script opens `\"logo.png\"` relatively, so run it from inside the folder."
+                },
+                {
+                  "t": "callout",
+                  "tone": "note",
+                  "title": "Font name",
+                  "text": "The script sets `font=(\"Sego UI\", 20)`. That looks like a typo for the Windows font *Segoe UI*. The script ran without an error on macOS, so Tk simply falls back to a default font when a family is unknown; I did not check what it picked."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "t": "reveal",
+          "prompt": "In `15_combobox.py` the handler runs `day.set(\"Friday\")` and then prints `cbox.current(), day.get()`. After you pick Monday, what are the last two printed values?",
+          "hint": "current() is the index of the current value in the values list.",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "`5 Friday`. Setting the variable changes the box to Friday, and `current()` returns Friday's position (index 5) in `Sunday, Monday, Tuesday, Wednesday, Thurseday, Friday, Saturday`. I triggered the event in a real Tk window to confirm. (The repo's list spells *Thursday* as `Thurseday`.)"
+            }
+          ]
+        },
+        {
+          "t": "reveal",
+          "prompt": "In `13_checkbutton.py` nothing is set on the `StringVar` at start. What does it print on the first click, and on the second?",
+          "hint": "What are onvalue and offvalue?",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "`Selected Option is ON`, then `Selected Option is OFF`. Before the first click the variable holds an empty string, which is neither value, so the box looks unchecked; I checked all three states by invoking the widget."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "layout",
+      "kind": "how",
+      "title": "Layout: pack, grid and frames (scripts 03, 05 to 08)",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "A **geometry manager** decides where a widget goes and how it resizes. The repo uses two. **`pack`** stacks widgets against a side of their container. **`grid`** places them in rows and columns. A **Frame** is an invisible container, so different parts of a window can use different layouts."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import tkinter as tk\nfrom tkinter import ttk \n\ndef greetme():\n    print(\"Hello World!!!\")\n\nroot=tk.Tk()\n\ngreet_button=ttk.Button(root, text=\"Greet\", command=greetme)\ngreet_button.pack(side=\"left\",fill=\"both\",expand=True) \n# side: left, top,right, bottom\n# fill: x, y, both\n# expand: True , False\n\nquit_button=ttk.Button(root, text=\"Quit\",command=root.destroy)\nquit_button.pack(side=\"left\",fill=\"both\",expand=True)\n# side: left, top,right, bottom\n# fill: x, y, both\n# expand: True , False\n\nroot.mainloop()",
+          "caption": "03_button.py: two buttons packed side by side",
+          "file": "Tkinter_Learn_udemy/03_button.py",
+          "run": false
+        },
+        {
+          "t": "md",
+          "text": "Both buttons use `side=\"left\", fill=\"both\", expand=True`, so extra window space is shared between them. I resized the window to 500 wide and both buttons measured 250 pixels. Script 07 does the same job with `grid`:"
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import tkinter as tk\nfrom tkinter import ttk \n\ndef greetme():\n    print(\"Hello {}!!!\".format(name.get() or \"World\"))\n    \nroot=tk.Tk()\nname=tk.StringVar()\nroot.columnconfigure(0,weight=1)\nroot.rowconfigure(0,weight=1)\nroot.rowconfigure(1,weight=1)\n\nframe_0=ttk.Frame(root)\nframe_0.columnconfigure(0,weight=1)\nframe_0.columnconfigure(1,weight=1)\nframe_0.grid(row=0,column=0,sticky=\"EW\")\n\nname_l=ttk.Label(frame_0,text=\"Name: \",background=\"red\");\nname_l.grid(row=0,column=0,sticky=\"EW\")\nname_e=ttk.Entry(frame_0,textvariable=name,background=\"red\")\nname_e.grid(row=0,column=1,sticky=\"EW\")\n\nframe_1=ttk.Frame(root)\nframe_1.columnconfigure(0,weight=1)\nframe_1.columnconfigure(1,weight=1)\nframe_1.grid(row=1,column=0,sticky=\"EW\")\n\ngreet_b=ttk.Button(frame_1,text=\"Greet\",command=greetme)\ngreet_b.grid(row=0,column=0,sticky=\"EW\")\nquit_b=ttk.Button(frame_1,text=\"Quit!\",command=root.destroy)\nquit_b.grid(row=0,column=1,sticky=\"EW\")\n\nroot.mainloop()",
+          "caption": "07_grid.py: grid with weights and sticky",
+          "file": "Tkinter_Learn_udemy/07_grid.py",
+          "run": false
+        },
+        {
+          "t": "compare",
+          "title": "pack versus grid",
+          "columns": [
+            "pack",
+            "grid"
+          ],
+          "rows": [
+            {
+              "label": "Placement",
+              "cells": [
+                "Against a side: top, bottom, left, right",
+                "By row and column numbers"
+              ]
+            },
+            {
+              "label": "Growing",
+              "cells": [
+                "`expand=True` plus `fill=\"x\"`, `\"y\"` or `\"both\"`",
+                "`columnconfigure/rowconfigure(weight=...)` plus `sticky`"
+              ]
+            },
+            {
+              "label": "Best for",
+              "cells": [
+                "A row or a column of widgets",
+                "Forms and aligned tables, as in the converter"
+              ]
+            },
+            {
+              "label": "Repo scripts",
+              "cells": [
+                "03, 04, 05, 06, 12",
+                "07, 08, 11, 19 to 23"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "md",
+          "text": "`sticky=\"EW\"` stretches a widget horizontally inside its cell; a column or row only receives extra space when it has a **weight**, which is why script 07 sets `columnconfigure(0, weight=1)` on the root and both columns of each frame. Script 08 is script 07 plus a `try:` block that calls `windll.shcore.SetProcessDpiAwareness(1)`: on Windows it asks for sharp rendering on high-DPI screens, and on other systems the import fails and the bare `except: pass` skips it."
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "title": "Do not mix managers in one container",
+          "text": "Inside one container (the same parent) use either `pack` or `grid`, never both. I tried `pack` then `grid` on children of the same window and Tk raised `TclError: cannot use geometry manager grid inside . which already has slaves managed by pack`. The repo avoids it by putting each manager in its own Frame."
+        },
+        {
+          "t": "reveal",
+          "prompt": "In `05_frame.py`, `lb1` and `lb2` are packed into `main_f`, and `main_f` and `lb` are packed with `side=\"left\"` into root. Are lb1 and lb2 side by side or stacked?",
+          "hint": "Check the side of the labels inside main_f.",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "**Stacked.** Inside `main_f` the labels use `pack(fill=\"both\", expand=True)` with the default side `top`, so they stack vertically. `main_f` itself sits to the left of the green label. That is the point of frames: each container has its own layout."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "converter",
+      "kind": "code",
+      "title": "The distance converter app (script 19)",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Script 19 combines the pieces: a `ttk.Entry` for meters, a `ttk.Label` that shows feet, a button, and a `meter2feet` handler. The result label is bound to `fval` with `textvariable`, so `fval.set(...)` is all it takes to update the screen."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import tkinter as tk\nfrom tkinter import ttk\n\ndef meter2feet(*args):\n    try:\n        m=float(mval.get())\n        f=m*3.281\n        fval.set(f\"{f:.3f}\")\n    except:\n        pass\n\nroot=tk.Tk()\nroot.title(\"Distance converter\")\nroot.columnconfigure(0,weight=1)\nmain=ttk.Frame(root,padding=(30,15))\nmain.grid()\n\nmval=tk.StringVar();\nfval=tk.StringVar(value=\"Feet shown here\");\n\nmlabel=ttk.Label(main,text=\"Meter: \")\n\nminput=ttk.Entry(main,textvariable=mval)\nminput.focus()\n\nflabel=ttk.Label(main,text=\"Feet: \")\n\n# finput=ttk.Entry(main,textvariable=fval)\nfout=ttk.Label(main,textvariable=fval)\n\ncal_buuton=ttk.Button(main,text=\"Calculate\",command=meter2feet)\n\n\nmlabel.grid(row=0,column=0,sticky=\"W\")\nminput.grid(row=0,column=1,sticky=\"EW\")\nflabel.grid(row=1,column=0,sticky=\"W\")\nfout.grid(row=1,column=1,sticky=\"EW\")\ncal_buuton.grid(row=2,column=0,columnspan=2,sticky=\"EW\")\n\nfor child in main.winfo_children():\n    child.grid_configure(padx=10,pady=10)\n\n\nroot.bind(\"<Return>\",meter2feet)\nroot.bind(\"<KP_Enter>\",meter2feet)\n\nroot.mainloop()",
+          "caption": "19_Distance_converter_app.py",
+          "file": "Tkinter_Learn_udemy/19_Distance_converter_app.py",
+          "run": false
+        },
+        {
+          "t": "md",
+          "text": "Points to notice:\n\n- `meter2feet(*args)` accepts any arguments because `root.bind(\"<Return>\", ...)` passes an *event*, while the button's `command` passes nothing.\n- The conversion constant is `3.281` and the result is formatted with `:.3f`.\n- `for child in main.winfo_children(): child.grid_configure(padx=10, pady=10)` adds padding to every child in one loop.\n- The `try/except: pass` ignores bad input silently, so typing `abc` does nothing and gives no message. A bare `except` also hides unrelated bugs."
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "title": "Precision",
+          "text": "`3.281` is a rounded value; one meter is about 3.28084 feet. For 100 m the app shows 328.100 while the exact figure is 328.084. That is fine for a tutorial and worth knowing for real work."
+        }
+      ]
+    },
+    {
+      "id": "oop",
+      "kind": "code",
+      "title": "Classes, frame switching and styles (scripts 20 to 23)",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Script 20 shows the OOP pattern: `class Root(tk.Tk)` subclasses the window and `class MyFrame(ttk.Frame)` subclasses a frame. Script 21 rebuilds the converter this way: the widgets and `meter2feet` live in a `MyFrame` class, and `Root` creates it and binds the Enter key. Variables become `self.mval` and `self.fval`, so each frame owns its state."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "class MyFrame(tk.Frame):\n    def __init__(self,*args,**kwargs):\n        super().__init__(*args,**kwargs)\n        \n        self.mval=tk.StringVar()\n        self.fval=tk.StringVar(value=\"Feet shown here\")\n        \n        self.mlabel=tk.Label(self,text=\"Meter: \")\n        \n        self.minput=tk.Entry(self,textvariable=self.mval)\n        self.minput.focus()\n        \n        self.flabel=tk.Label(self,text=\"Feet: \")\n        \n        self.fout=tk.Label(self,textvariable=self.fval)\n        \n        self.calc=tk.Button(self,text=\"Calculate\",command=self.meter2feet)\n        \n        \n        self.mlabel.grid(row=0,column=0,sticky=\"W\")\n        self.minput.grid(row=0,column=1,sticky=\"EW\")\n        self.flabel.grid(row=1,column=0,sticky=\"W\")\n        self.fout.grid(row=1,column=1,sticky=\"EW\")\n        \n        self.calc.grid(row=2,column=0,columnspan=2,sticky=\"EW\")\n        \n        for child in self.winfo_children():\n            child.grid_configure(padx=10,pady=10)\n            \n        \n        \n        \n    def meter2feet(self,*args):\n        try:\n            m=float(self.mval.get())\n            f=m*3.281\n            self.fval.set(f\"{f:.3f}\")\n        except:\n            pass",
+          "caption": "21_distance_converter_app_using_OOP.py: the converter as a Frame class (class MyFrame)",
+          "file": "Tkinter_Learn_udemy/21_distance_converter_app_using_OOP.py",
+          "run": false
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "title": "Verified oddity in script 20",
+          "text": "`MyFrame.__init__` calls `self.pack()` but creates its label with `ttk.Label(container, ...)`, so the label's parent is the root window, not the frame. I listed the children after running it: the frame has none (`[]`), and both labels belong to `.`. The frame is an empty, invisible box. Use `ttk.Label(self, ...)` to put the label inside the frame. It is harmless in a demo and confusing when you later try to hide or move the frame."
+        },
+        {
+          "t": "md",
+          "text": "Script 22 adds a second frame, `F2M` (feet to meters), stacks both frames in the **same grid cell** (`row=0, column=0`) and flips between them with `tkraise()`, which lifts a widget above its siblings. `WinD` is the list of frames and `WinL` is the index of the visible one."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "class Root(tk.Tk):\n    def __init__(self):\n        super().__init__()\n        self.title(\"Distance Converter App\")\n        self.columnconfigure(0,weight=1)\n        self.mframe=M2F(self)\n        self.mframe.grid(row=0,column=0,padx=10,pady=10)\n        self.fframe=F2M(self)\n        self.fframe.grid(row=0,column=0,padx=10,pady=10)\n        self.sbtn=tk.Button(self,text=\"Switch\",command=self.switch)\n        self.sbtn.grid(row=1,column=0,sticky=\"EW\")\n        \n        self.bind(\"<Return>\",self.mframe.meter2feet)\n        self.bind(\"<KP_Enter>\",self.mframe.meter2feet)\n        \n        self.WinD=[self.mframe,self.fframe]\n        self.WinL=1\n        \n    def switch(self,*args,**kwargs):\n        self.WinL=(self.WinL+1)%2\n        self.WinD[self.WinL].tkraise()\nroot=Root()\nroot.mainloop()",
+          "caption": "The Root class of script 22 (the file name's spelling is the repo's)",
+          "file": "Tkinter_Learn_udemy/22_frame_switching_Distance_conerter_app_using_OOP.py",
+          "run": false
+        },
+        {
+          "t": "stepper",
+          "title": "How Switch works",
+          "diagram": {
+            "direction": "TB",
+            "nodes": [
+              {
+                "id": "root",
+                "label": "Root window",
+                "detail": "Holds both frames in grid cell (0, 0) and the Switch button in row 1.",
+                "group": "window"
+              },
+              {
+                "id": "m2f",
+                "label": "M2F frame",
+                "detail": "Meters to feet. Created first, so it starts underneath.",
+                "group": "frame"
+              },
+              {
+                "id": "f2m",
+                "label": "F2M frame",
+                "detail": "Feet to meters. Created last, so it starts on top.",
+                "group": "frame"
+              },
+              {
+                "id": "btn",
+                "label": "Switch button",
+                "detail": "Calls Root.switch.",
+                "group": "control"
+              },
+              {
+                "id": "state",
+                "label": "WinL index",
+                "detail": "WinL = (WinL + 1) % 2 chooses which frame to lift.",
+                "group": "state"
+              }
+            ],
+            "edges": [
+              [
+                "root",
+                "m2f"
+              ],
+              [
+                "root",
+                "f2m"
+              ],
+              [
+                "root",
+                "btn"
+              ],
+              [
+                "btn",
+                "state",
+                "click"
+              ],
+              [
+                "state",
+                "m2f",
+                "tkraise (0)"
+              ],
+              [
+                "state",
+                "f2m",
+                "tkraise (1)"
+              ]
+            ]
+          },
+          "steps": [
+            {
+              "title": "Start",
+              "text": "Both frames occupy the same cell. `F2M` is created last, so it is on top, and `WinL` starts at 1 to match.",
+              "highlight": [
+                "root",
+                "m2f",
+                "f2m",
+                "state"
+              ]
+            },
+            {
+              "title": "Click Switch",
+              "text": "`switch` computes `(WinL + 1) % 2`, which is 0.",
+              "highlight": [
+                "btn",
+                "state"
+              ]
+            },
+            {
+              "title": "Raise a frame",
+              "text": "`self.WinD[0].tkraise()` lifts `M2F` above `F2M`; clicking again lifts `F2M` and so on.",
+              "highlight": [
+                "state",
+                "m2f"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "title": "Verified bug: Enter only works for meters",
+          "text": "In scripts 22 and 23 the keys are bound once to `self.mframe.meter2feet`. When the feet-to-meters frame is showing (it is the frame shown at start), pressing Enter still runs the *meters* handler. I typed 10 into the feet box and generated a Return key event: the result stayed `Meter shown here`; clicking Calculate gave `3.048`. Fix: bind Enter to a `Root.calculate` method that calls `self.mframe.meter2feet()` when `WinL == 0` and `self.fframe.feet2meter()` otherwise. I patched a copy and confirmed that Enter then gives 3.048 in feet mode and 6.562 for 2 m in meter mode."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "    def calculate(self, *args):\n        if self.WinL == 0:\n            self.mframe.meter2feet()\n        else:\n            self.fframe.feet2meter()\n\n# in Root.__init__, replace the two bind lines:\n#     self.bind(\"<Return>\", self.calculate)\n#     self.bind(\"<KP_Enter>\", self.calculate)",
+          "caption": "Fix for scripts 22 and 23 (supplement, tested on a copy)",
+          "run": false
+        },
+        {
+          "t": "md",
+          "text": "Script 23 is script 22 plus a **style** step: it creates `style = ttk.Style(root)`, prints `style.theme_names()`, and calls `style.theme_use(\"xpnative\")`."
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "title": "Verified bug: xpnative exists only on Windows",
+          "text": "The comment in the file lists `winnative`, `clam`, `alt`, `default`, `classic`, `vista`, `xpnative`, which is a Windows list. On my macOS Tk the names were `aqua, clam, alt, default, classic` and `theme_use(\"xpnative\")` raised `TclError: can't find package ttk::theme::xpnative`, so the script crashes before the window appears. Pick a name from `style.theme_names()` (for example `\"clam\"`). Also, the file's frames and buttons are plain `tk` widgets, which ttk themes do not style (from reading the code, not tested), so a theme would only affect `ttk` widgets."
+        }
+      ]
+    },
+    {
+      "id": "logic",
+      "kind": "example",
+      "title": "Test the logic without a window",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "GUI code is hard to test because it needs a display. Keep the *logic* in plain functions and the widgets thin. This example extracts the conversion and the frame-switching state from scripts 19 to 22 (same constant 3.281, same `% 2` idea) with logging, and returns `None` on bad input instead of silently swallowing it. It runs anywhere, with no Tk."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import logging\nimport sys\n\nlogging.basicConfig(level=logging.INFO, stream=sys.stdout, format=\"%(levelname)s %(name)s: %(message)s\")\nlog = logging.getLogger(\"converter\")\n\nFEET_PER_METER = 3.281          # the constant the repo uses (the exact value is 3.28084)\n\n\ndef meters_to_feet(text):\n    \"\"\"Return the feet string for a meter string, or None if the text is not a number.\"\"\"\n    try:\n        meters = float(text)\n    except ValueError:\n        log.warning(\"meters_to_feet: not a number: %r\", text)     # the repo's bare except hides this\n        return None\n    result = f\"{meters * FEET_PER_METER:.3f}\"\n    log.info(\"meters_to_feet: %s m -> %s ft\", text, result)\n    return result\n\n\ndef feet_to_meters(text):\n    try:\n        feet = float(text)\n    except ValueError:\n        log.warning(\"feet_to_meters: not a number: %r\", text)\n        return None\n    result = f\"{feet / FEET_PER_METER:.3f}\"\n    log.info(\"feet_to_meters: %s ft -> %s m\", text, result)\n    return result\n\n\nclass FrameSwitcher:\n    \"\"\"The state logic of the repo's Root.switch, without any window.\"\"\"\n\n    def __init__(self, frames, start=1):\n        self.frames = frames\n        self.index = start                    # the repo starts at 1 (the last frame created is on top)\n\n    def switch(self):\n        self.index = (self.index + 1) % len(self.frames)\n        log.info(\"switch: raising %s\", self.frames[self.index])\n        return self.frames[self.index]\n\n\nassert meters_to_feet(\"2\") == \"6.562\"\nassert meters_to_feet(\"abc\") is None\nassert feet_to_meters(\"10\") == \"3.048\"\nassert meters_to_feet(\" 1.5 \") == \"4.921\"      # float() accepts surrounding spaces\nassert meters_to_feet(\"\") is None\n\nswitcher = FrameSwitcher([\"M2F\", \"F2M\"])\nassert switcher.switch() == \"M2F\"\nassert switcher.switch() == \"F2M\"\nprint(\"all checks passed\")",
+          "caption": "Pure-logic version of the converter and the switch state, with checks"
+        },
+        {
+          "t": "code",
+          "lang": "text",
+          "code": "INFO converter: meters_to_feet: 2 m -> 6.562 ft\nWARNING converter: meters_to_feet: not a number: 'abc'\nINFO converter: feet_to_meters: 10 ft -> 3.048 m\nINFO converter: meters_to_feet:  1.5  m -> 4.921 ft\nWARNING converter: meters_to_feet: not a number: ''\nINFO converter: switch: raising M2F\nINFO converter: switch: raising F2M\nall checks passed",
+          "caption": "Output"
+        },
+        {
+          "t": "md",
+          "text": "In the GUI, a handler would call `meters_to_feet(self.mval.get())` and set `fval` only if the result is not `None` (or show an error label). The log lines tell you which input failed, which the repo's bare `except: pass` never does."
+        }
+      ]
+    },
+    {
+      "id": "mistakes",
+      "kind": "mistakes",
+      "title": "Common mistakes",
+      "level": "beginner",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Typical Tkinter problems: calling the handler when you wire it (`command=greetme()`), mixing `pack` and `grid` in one container, forgetting weights so the layout will not stretch, blocking the event loop with slow work, and keeping a bare `except: pass`. See the interactive list."
+        }
+      ]
+    },
+    {
+      "id": "best-practices",
+      "kind": "best-practices",
+      "title": "Best practices and going further",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "- Use `ttk` widgets by default; they follow the platform theme.\n- Keep the logic in functions or classes you can import and test; keep widget code thin.\n- Catch specific exceptions (`except ValueError`) and tell the user what is wrong.\n- Give each container one geometry manager and set weights on rows and columns that should stretch.\n- Never run long work inside a callback: the window freezes because the event loop cannot run."
+        },
+        {
+          "t": "expand",
+          "title": "Keeping the window responsive",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "A callback that takes seconds (a download, `time.sleep`) blocks `mainloop`, so the window cannot repaint or react. Either split the work into short steps scheduled with `root.after(milliseconds, function)`, or run it in a background thread and pass results back to the main thread, for example through a `queue.Queue` polled with `after`. Tk widgets should only be touched from the main thread."
+            }
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "Other pieces to explore",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "`bind.rtf` in the folder is a copy of the Tk `bind` manual page: events such as `<Return>`, `<Button-1>` and `<Key>` can be attached to any widget. Beyond the scripts: `Canvas` for drawing, `Menu`, the `messagebox` and `filedialog` modules, and `Toplevel` for extra windows. The repo does not cover them."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "related",
+      "kind": "related",
+      "title": "Related topics",
+      "level": "beginner",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "*Python for interviews* covers the classes, closures and error handling used here. *Flask and Jinja* is the web counterpart: instead of a window event loop you register view functions for URLs, which is the same event-driven idea."
+        }
+      ]
+    }
+  ],
+  "mistakes": [
+    {
+      "id": "m1",
+      "title": "Calling the handler while building the button",
+      "wrong": "ttk.Button(root, text=\"Greet\", command=greetme()) runs my function on click.",
+      "why": "greetme() runs immediately when the line executes (I saw it print at build time) and its return value, None, becomes the command, so the button then does nothing.",
+      "fix": "Pass the function itself: command=greetme. Use a lambda or functools.partial if you need arguments."
+    },
+    {
+      "id": "m2",
+      "title": "Mixing pack and grid in the same container",
+      "wrong": "I can pack the label and grid the button in the same window.",
+      "why": "Tk refuses: it raises TclError because one container cannot be managed by two geometry managers.",
+      "fix": "Choose one per container; use a Frame when you need both layouts in one window."
+    },
+    {
+      "id": "m3",
+      "title": "Layout that will not stretch",
+      "wrong": "sticky=\"EW\" is enough to make a widget grow with the window.",
+      "why": "The cell only receives extra space if its row or column has a weight; without it the cell keeps its natural size.",
+      "fix": "Call columnconfigure(i, weight=1) / rowconfigure(i, weight=1) on the container and set sticky on the widget."
+    },
+    {
+      "id": "m4",
+      "title": "Blocking the event loop",
+      "wrong": "A time.sleep(5) inside a button callback is fine for simulating work.",
+      "why": "mainloop cannot process events while your function runs, so the window freezes and shows as not responding.",
+      "fix": "Split the work with root.after(...) or run it in a thread and send results back to the main thread."
+    },
+    {
+      "id": "m5",
+      "title": "except: pass around input handling",
+      "wrong": "A bare except keeps the app from crashing, so it is the safe choice.",
+      "why": "It hides every error, including real bugs, and the user never learns that their input was rejected (the repo's meter2feet does this).",
+      "fix": "Catch ValueError for bad numbers, log it and show a message."
+    }
+  ],
+  "quiz": [
+    {
+      "id": "q1",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "Code written after root.mainloop() runs only after the window is closed.",
+      "answer": true,
+      "explain": "mainloop is the event loop and does not return until the window is destroyed, so later lines run afterwards.",
+      "hint": "What does mainloop do while the window is open?"
+    },
+    {
+      "id": "q2",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "In script 04, what does textvariable=name do for the Entry?",
+      "options": [
+        "It sets the placeholder text only",
+        "It links the entry to the StringVar so the variable always holds the typed text",
+        "It makes the entry read-only",
+        "It names the widget for the layout manager"
+      ],
+      "answer": 1,
+      "wrong": {
+        "0": "Tk entries have no placeholder from textvariable; the variable holds the live text.",
+        "2": "Read-only is controlled by the state option.",
+        "3": "Layout managers do not use that name."
+      },
+      "explain": "A StringVar is linked to the widget: name.get() returns the current text and name.set() changes what the box shows.",
+      "hint": "Look at name.get() in greetme."
+    },
+    {
+      "id": "q3",
+      "type": "mcq",
+      "kind": "code",
+      "difficulty": 2,
+      "prompt": "Script 03 packs two buttons with side=\"left\", fill=\"both\", expand=True and the window is made 500 pixels wide. How wide is each button?",
+      "code": {
+        "lang": "python",
+        "code": "greet_button.pack(side=\"left\", fill=\"both\", expand=True)\nquit_button.pack(side=\"left\", fill=\"both\", expand=True)"
+      },
+      "options": [
+        "250 each",
+        "Greet 500 and Quit 0",
+        "Greet keeps its natural size and Quit takes the rest",
+        "They stack vertically"
+      ],
+      "answer": 0,
+      "wrong": {
+        "1": "expand=True shares space, it does not give everything to the first.",
+        "2": "Both have expand=True, so neither is left at natural size.",
+        "3": "side=\"left\" places them next to each other."
+      },
+      "explain": "Both buttons expand, so they share the spare space equally; I measured 250 px each.",
+      "hint": "Both have identical options."
+    },
+    {
+      "id": "q4",
+      "type": "tf",
+      "kind": "code",
+      "difficulty": 2,
+      "prompt": "style.theme_use(\"xpnative\") in script 23 works on every operating system.",
+      "code": {
+        "lang": "python",
+        "code": "style = ttk.Style(root)\nprint(style.theme_names())\nstyle.theme_use(\"xpnative\")"
+      },
+      "answer": false,
+      "explain": "xpnative is a Windows theme; on my macOS Tk it raised TclError: can't find package ttk::theme::xpnative.",
+      "hint": "Compare the theme names the script prints."
+    },
+    {
+      "id": "q5",
+      "type": "multi",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "Which statements about grid are true? Select all that apply.",
+      "options": [
+        "Widgets are placed by row and column numbers",
+        "sticky=\"EW\" stretches a widget horizontally inside its cell",
+        "columnconfigure(weight=1) lets a column take extra space",
+        "You can freely mix pack and grid on children of the same container"
+      ],
+      "answer": [
+        0,
+        1,
+        2
+      ],
+      "wrong": {
+        "3": "Tk raises TclError when one container is managed by both."
+      },
+      "explain": "grid places by row and column, sticky stretches a widget within its cell, and weights decide who gets extra space. Mixing grid and pack in one container raises TclError.",
+      "hint": "Think about script 07."
+    },
+    {
+      "id": "q6",
+      "type": "short",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "Which widget method does script 22 call to bring one frame above another in the same grid cell?",
+      "accept": [
+        "tkraise"
+      ],
+      "modelAnswer": "tkraise()",
+      "explain": "tkraise() lifts a widget above its siblings in the stacking order.",
+      "hint": "It is not called lift_up or raise_frame."
+    },
+    {
+      "id": "q7",
+      "type": "mcq",
+      "kind": "debug",
+      "difficulty": 2,
+      "prompt": "This button prints its message as soon as the program starts, and clicking it does nothing. What is wrong?",
+      "code": {
+        "lang": "python",
+        "code": "def greetme():\n    print(\"Hello World!!!\")\n\ngreet = ttk.Button(root, text=\"Greet\", command=greetme())"
+      },
+      "options": [
+        "The button needs side=\"left\"",
+        "greetme is called immediately; the command should be greetme without parentheses",
+        "ttk.Button does not support command",
+        "greetme must return a string"
+      ],
+      "answer": 1,
+      "wrong": {
+        "0": "Layout options do not affect when the function runs.",
+        "2": "ttk.Button supports command, as script 03 shows.",
+        "3": "The return value is not used for output; the call itself is the problem."
+      },
+      "explain": "greetme() is called when the line executes, and its result None becomes the command. Pass the function itself: command=greetme.",
+      "hint": "Compare with script 03."
+    },
+    {
+      "id": "q8",
+      "type": "mcq",
+      "kind": "debug",
+      "difficulty": 3,
+      "prompt": "In script 22 the feet-to-meters frame is showing, you type 10 and press Enter, and nothing changes, while clicking Calculate works. Why?",
+      "code": {
+        "lang": "python",
+        "code": "self.bind(\"<Return>\", self.mframe.meter2feet)\nself.bind(\"<KP_Enter>\", self.mframe.meter2feet)"
+      },
+      "options": [
+        "Enter is never delivered to a Tk window",
+        "The Entry widget has no focus handler",
+        "calculate must be a ttk widget",
+        "Enter is bound to the meters handler, not the handler of the visible frame"
+      ],
+      "answer": 3,
+      "wrong": {
+        "0": "Enter works; the meters handler ran.",
+        "1": "Focus is irrelevant; the binding is on the root window.",
+        "2": "The problem is which function is bound, not widget types."
+      },
+      "explain": "The Return key is bound to self.mframe.meter2feet only, so it runs the meters handler even while the feet frame is visible. I reproduced it.",
+      "hint": "Which handler do the two bind lines name?"
+    },
+    {
+      "id": "q9",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 3,
+      "prompt": "A button callback downloads a file for 10 seconds and the window freezes. What is the right fix?",
+      "options": [
+        "Call root.update() once at the top",
+        "Use time.sleep so Tk has time to redraw",
+        "Switch from grid to pack",
+        "Move the work off the event loop: a worker thread or short steps scheduled with root.after"
+      ],
+      "answer": 3,
+      "wrong": {
+        "0": "One update does not keep the loop running during 10 seconds.",
+        "1": "Sleeping blocks the loop even more.",
+        "2": "Layout managers do not affect blocking."
+      },
+      "explain": "Long work blocks mainloop. Run it in a worker thread (or split it into short steps with root.after) and pass results back to the main thread.",
+      "hint": "What does the event loop need to do while the download runs?"
+    },
+    {
+      "id": "q10",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "Why is meter2feet defined as meter2feet(self, *args) in scripts 21 to 23?",
+      "options": [
+        "Because Tk needs exactly one extra argument for buttons",
+        "Because the method must be static",
+        "So it can be called with no arguments from the button and with an event from bind",
+        "Because StringVar.get requires arguments"
+      ],
+      "answer": 2,
+      "wrong": {
+        "0": "Buttons pass no arguments.",
+        "1": "It is an instance method, not static.",
+        "3": "StringVar.get() takes none."
+      },
+      "explain": "A key binding passes an event object to the handler, while the button's command passes nothing; *args accepts both.",
+      "hint": "Think of root.bind(\"<Return>\", ...) versus command=...."
+    }
+  ],
+  "exercises": [
+    {
+      "id": "e1",
+      "title": "Convert and format in plain Python",
+      "difficulty": 1,
+      "kind": "code",
+      "objective": "Write the conversion logic of script 19 so it can be tested without a window.",
+      "concepts": [
+        "float",
+        "f-string formatting",
+        "constants"
+      ],
+      "statement": "Write `km_to_miles(text)` that converts a string such as `\"10\"` to miles using `0.621371`, returns a string with 2 decimals, and returns `None` for text that is not a number. Print the result for `\"10\"` and `\"abc\"`.",
+      "starter": {
+        "lang": "python",
+        "code": "MILES_PER_KM = 0.621371\n\ndef km_to_miles(text):\n    pass\n\nprint(km_to_miles(\"10\"), km_to_miles(\"abc\"))"
+      },
+      "hints": [
+        "float() raises ValueError for text that is not a number.",
+        "Use `except ValueError`, not a bare except.",
+        "f\"{value:.2f}\" formats to two decimals."
+      ],
+      "expected": "6.21 None",
+      "checklist": [
+        "Returns a string with 2 decimals",
+        "Returns None on bad input",
+        "Uses except ValueError"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "MILES_PER_KM = 0.621371\n\n\ndef km_to_miles(text):\n    try:\n        km = float(text)\n    except ValueError:\n        return None\n    return f\"{km * MILES_PER_KM:.2f}\"\n\n\nprint(km_to_miles(\"10\"), km_to_miles(\"abc\"))"
+        }
+      ],
+      "explanation": "This is the repo's meter2feet without the GUI and without the bare except, so a handler can show an error when the result is None.",
+      "extra": "Add `miles_to_km` and a round-trip check."
+    },
+    {
+      "id": "e2",
+      "title": "Fix the dead Enter key",
+      "difficulty": 2,
+      "kind": "debug",
+      "objective": "Find why Enter does nothing in feet mode and fix the binding.",
+      "concepts": [
+        "bind",
+        "frame switching",
+        "state"
+      ],
+      "statement": "In script 22, Enter only converts meters. Write the `Root` pieces so that Enter runs the handler of the frame that is currently visible. Use the repo's `WinL` index (0 is `M2F`, 1 is `F2M`). Explain in a comment why binding to `self.mframe.meter2feet` was wrong.",
+      "starter": {
+        "lang": "python",
+        "code": "# in Root.__init__\nself.bind(\"<Return>\", self.mframe.meter2feet)\nself.bind(\"<KP_Enter>\", self.mframe.meter2feet)"
+      },
+      "hints": [
+        "The binding names one fixed function.",
+        "Bind to a method of Root that decides at event time.",
+        "Use self.WinL to pick the frame."
+      ],
+      "expected": "Enter converts feet to meters while F2M is showing, and meters to feet when M2F is showing.",
+      "checklist": [
+        "Bind to a Root method, not to a frame's method",
+        "The method reads WinL when it runs",
+        "Both Return and KP_Enter are bound"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "# in Root.__init__\nself.bind(\"<Return>\", self.calculate)\nself.bind(\"<KP_Enter>\", self.calculate)\n\n# new method on Root\ndef calculate(self, *args):\n    # decided when the key is pressed, so it follows the visible frame\n    if self.WinL == 0:\n        self.mframe.meter2feet()\n    else:\n        self.fframe.feet2meter()",
+          "run": false
+        }
+      ],
+      "explanation": "A binding fixed to `mframe.meter2feet` always runs the meters handler. A Root method looks at `WinL` when the key is pressed, so it chooses the visible frame. I tested this change on a copy of the script.",
+      "extra": "Avoid the index: keep a reference to the current frame in `self.current` and call `self.current.calculate()`, giving both frames a method of the same name."
+    },
+    {
+      "id": "e3",
+      "title": "Design a three-screen unit converter",
+      "difficulty": 3,
+      "kind": "design",
+      "objective": "Generalise the repo's frame-switching to many converters without copy-paste.",
+      "concepts": [
+        "OOP",
+        "frame switching",
+        "design"
+      ],
+      "statement": "Scripts 21 to 23 copy the same frame class for each direction. Design a single `ConverterFrame` class parameterised by labels and a factor, and a `Root` that holds a list of them (meters to feet, kilometres to miles, kilograms to pounds), with a Switch button that cycles through them. Give the class outline and say how Enter reaches the visible frame. Also give the pure-logic function you would unit test.",
+      "hints": [
+        "A converter is a label pair plus a number.",
+        "Store the frames in a list and keep an index.",
+        "Test the arithmetic function without Tk."
+      ],
+      "expected": "One class, many instances; Root cycles with tkraise; the testable function is `convert(text, factor)`.",
+      "checklist": [
+        "One reusable class",
+        "Index cycles with modulo of the list length",
+        "Enter handled in Root",
+        "Testable logic separated from widgets"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import tkinter as tk\n\n\ndef convert(text, factor):\n    try:\n        return f\"{float(text) * factor:.3f}\"\n    except ValueError:\n        return None\n\n\nclass ConverterFrame(tk.Frame):\n    def __init__(self, parent, from_label, to_label, factor):\n        super().__init__(parent)\n        self.factor = factor\n        self.inp = tk.StringVar()\n        self.out = tk.StringVar(value=to_label + \" shown here\")\n        tk.Label(self, text=from_label + \": \").grid(row=0, column=0, sticky=\"W\")\n        tk.Entry(self, textvariable=self.inp).grid(row=0, column=1, sticky=\"EW\")\n        tk.Label(self, textvariable=self.out).grid(row=1, column=1, sticky=\"EW\")\n        tk.Button(self, text=\"Calculate\", command=self.calculate).grid(row=2, column=0, columnspan=2, sticky=\"EW\")\n\n    def calculate(self, *args):\n        result = convert(self.inp.get(), self.factor)\n        if result is not None:\n            self.out.set(result)\n\n\nclass Root(tk.Tk):\n    def __init__(self):\n        super().__init__()\n        specs = [(\"Meter\", \"Feet\", 3.281), (\"Kilometre\", \"Mile\", 0.621371), (\"Kilogram\", \"Pound\", 2.20462)]\n        self.frames = [ConverterFrame(self, a, b, f) for a, b, f in specs]\n        for frame in self.frames:\n            frame.grid(row=0, column=0, padx=10, pady=10)\n        self.index = len(self.frames) - 1          # the last frame created is on top\n        tk.Button(self, text=\"Switch\", command=self.switch).grid(row=1, column=0, sticky=\"EW\")\n        self.bind(\"<Return>\", lambda event: self.frames[self.index].calculate())\n\n    def switch(self):\n        self.index = (self.index + 1) % len(self.frames)\n        self.frames[self.index].tkraise()\n\n\nif __name__ == \"__main__\":\n    Root().mainloop()",
+          "run": false
+        },
+        {
+          "t": "md",
+          "text": "I ran this on macOS with a display: the first screen converted 2 kg to 4.409 lb on Enter, and after Switch, 10 m gave 32.810 ft. The unit-testable part is `convert(text, factor)`: `convert(\"2\", 3.281)` is `\"6.562\"` and `convert(\"abc\", 1)` is `None`."
+        }
+      ],
+      "explanation": "The repo's M2F and F2M differ only in labels and the operation, so one parameterised class removes the duplicate. Because Root looks at `self.index` when Enter is pressed, the key works on every screen.",
+      "extra": "Add a Combobox instead of the Switch button to choose the converter by name."
+    }
+  ],
+  "interview": [
+    {
+      "id": "i1",
+      "level": 1,
+      "type": "conceptual",
+      "question": "What does root.mainloop() do, and why does a Tkinter program freeze if a callback takes too long?",
+      "hint": "Event loop.",
+      "answer": "`mainloop()` runs the **event loop**: it waits for events (clicks, keys, timers), dispatches them to the registered callbacks and redraws widgets. It runs in one thread, so while your callback is running the loop cannot process or paint anything, and the window looks frozen. Long work should be split with `after()` or moved to a worker thread.",
+      "keyPoints": [
+        "Event loop dispatches callbacks",
+        "Single-threaded",
+        "A slow callback blocks repainting",
+        "after() or threads"
+      ],
+      "commonWrong": [
+        {
+          "answer": "mainloop is just a normal while True loop for my code.",
+          "why": "It is Tk's own loop; your code runs only inside callbacks."
+        }
+      ],
+      "followups": [
+        {
+          "q": "Can a worker thread update a label directly?",
+          "a": "It should not. Pass results to the main thread, e.g. via a queue polled with after()."
+        }
+      ]
+    },
+    {
+      "id": "i2",
+      "level": 1,
+      "type": "conceptual",
+      "question": "What is the difference between pack and grid, and can you mix them?",
+      "hint": "Side versus row/column.",
+      "answer": "`pack` stacks widgets against a side of the container and is simple for rows or columns of widgets. `grid` places widgets by row and column, with `sticky` and row/column weights, so it suits forms. You cannot mix them on children of the **same** container: Tk raises a TclError. Use frames, one manager per frame.",
+      "keyPoints": [
+        "pack: sides; grid: rows/columns",
+        "sticky and weights in grid",
+        "One manager per container",
+        "Frames for mixed layouts"
+      ],
+      "commonWrong": [
+        {
+          "answer": "You can mix them freely as long as you are careful.",
+          "why": "Tk raises TclError: cannot use geometry manager grid inside . which already has slaves managed by pack."
+        }
+      ],
+      "followups": [
+        {
+          "q": "Why does a grid column not stretch?",
+          "a": "It needs columnconfigure(weight=1) and the widget needs sticky."
+        }
+      ]
+    },
+    {
+      "id": "i3",
+      "level": 2,
+      "type": "conceptual",
+      "question": "How do StringVar and textvariable work, and why use them?",
+      "hint": "Linked state.",
+      "answer": "A `StringVar` holds a string that Tk widgets can share. With `textvariable=var` a widget shows the variable's value, and an `Entry` writes what the user types back into it. In code you use `var.get()` and `var.set()`, so the program reads and updates the GUI through state instead of touching widgets. The repo's converter shows the result by calling `fval.set(...)`.",
+      "keyPoints": [
+        "Shared observable value",
+        "get() and set()",
+        "Entry writes back",
+        "Label shows updates automatically"
+      ],
+      "commonWrong": [
+        {
+          "answer": "StringVar is a Python string with extra methods.",
+          "why": "It is a Tk variable object, not a str; you must call get()."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What other variable types exist?",
+          "a": "IntVar, DoubleVar and BooleanVar."
+        }
+      ]
+    },
+    {
+      "id": "i4",
+      "level": 2,
+      "type": "coding",
+      "question": "Structure a small Tkinter app with classes and add Enter-key support.",
+      "hint": "Subclass Tk and Frame.",
+      "answer": "Subclass `tk.Tk` for the window and `tk.Frame` for each screen. The frame builds its own widgets, owns its `StringVar`s and exposes a handler such as `calculate(self, *args)`; `*args` lets the same method serve a button (no arguments) and a key binding (an event). The root creates the frames and calls `self.bind(\"<Return>\", self.on_enter)`, where `on_enter` calls the visible frame's handler.",
+      "keyPoints": [
+        "Tk subclass plus Frame subclasses",
+        "Frames own variables and handlers",
+        "*args for button and bind",
+        "Bind on the root, route to the active frame"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Bind Return to the first frame's handler.",
+          "why": "It is the repo's bug: Enter then ignores whichever other frame is visible."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How do you switch screens?",
+          "a": "Stack frames in one grid cell and call tkraise() on the one to show."
+        }
+      ]
+    },
+    {
+      "id": "i5",
+      "level": 2,
+      "type": "debugging",
+      "question": "A teammate's button runs its function at program start and then never again. Diagnose it.",
+      "hint": "Parentheses.",
+      "answer": "They wrote `command=handler()`. The parentheses call the function when the button is created, and the return value (None) becomes the command. The fix is `command=handler`. For arguments use `lambda: handler(x)` or `functools.partial(handler, x)`.",
+      "keyPoints": [
+        "Callable versus call result",
+        "command=handler without parentheses",
+        "lambda or partial for arguments"
+      ],
+      "commonWrong": [
+        {
+          "answer": "ttk.Button ignores command until mainloop starts.",
+          "why": "The function was already called at construction."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What if the lambda is created in a loop?",
+          "a": "Late binding: all lambdas share the loop variable; bind it with a default argument, lambda i=i: handler(i)."
+        }
+      ]
+    },
+    {
+      "id": "i6",
+      "level": 3,
+      "type": "scenario",
+      "question": "Your Tkinter tool must fetch data from an API and show it without freezing the window. Describe the design.",
+      "hint": "Keep the main thread free.",
+      "answer": "Run the request in a worker thread (or use `after()` to poll a non-blocking job). The worker puts the result or the error into a `queue.Queue`; the main thread polls the queue every ~100 ms with `root.after(100, poll)` and updates widgets. Disable the button and show a status label while loading, handle errors with a message, and log request and failure details. Never touch widgets from the worker.",
+      "keyPoints": [
+        "Worker thread for I/O",
+        "Queue to the main thread",
+        "after() polling",
+        "Loading state and error handling",
+        "No widget access from workers"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Call time.sleep or root.update() repeatedly in the callback.",
+          "why": "It still blocks the loop or leads to re-entrancy bugs."
+        }
+      ],
+      "followups": [
+        {
+          "q": "Why not call widget methods from the thread?",
+          "a": "Tk is not thread-safe; calls can fail or crash."
+        }
+      ]
+    }
+  ],
+  "flashcards": [
+    {
+      "id": "f1",
+      "kind": "concept",
+      "front": "What does root.mainloop() do?",
+      "back": "Runs the event loop that dispatches events to your callbacks; later code runs only after the window closes."
+    },
+    {
+      "id": "f2",
+      "kind": "definition",
+      "front": "Widget",
+      "back": "A visible element such as a Label, Button or Entry placed inside a window or frame."
+    },
+    {
+      "id": "f3",
+      "kind": "concept",
+      "front": "command=greetme vs command=greetme()",
+      "back": "Without parentheses the function is called on click; with them it runs at build time and None is stored."
+    },
+    {
+      "id": "f4",
+      "kind": "definition",
+      "front": "StringVar",
+      "back": "A Tk variable that holds a string shared with widgets via textvariable; read with get(), write with set()."
+    },
+    {
+      "id": "f5",
+      "kind": "concept",
+      "front": "pack vs grid",
+      "back": "pack stacks against a side; grid uses rows and columns. Never mix them in one container."
+    },
+    {
+      "id": "f6",
+      "kind": "concept",
+      "front": "Why use weight in grid?",
+      "back": "A row or column only receives extra space when it has a weight; sticky then stretches the widget."
+    },
+    {
+      "id": "f7",
+      "kind": "concept",
+      "front": "What does tkraise() do?",
+      "back": "Lifts a widget above its siblings; the repo stacks frames in one grid cell and raises one."
+    },
+    {
+      "id": "f8",
+      "kind": "concept",
+      "front": "Why meter2feet(self, *args)?",
+      "back": "bind passes an event but a button command passes nothing; *args accepts both."
+    },
+    {
+      "id": "f9",
+      "kind": "concept",
+      "front": "Repo bug: script 22 Enter key",
+      "back": "Bound only to the meters handler, so Enter does nothing useful while the feet-to-meters frame is shown."
+    },
+    {
+      "id": "f10",
+      "kind": "concept",
+      "front": "Repo bug: script 23 xpnative",
+      "back": "xpnative is a Windows theme; elsewhere theme_use raises TclError. Choose from style.theme_names()."
+    }
+  ]
+}

@@ -1,0 +1,1287 @@
+{
+  "id": "sd-ecommerce-order-flow",
+  "summary": "Design cart, catalog, inventory and order management together: versioned carts, projected catalog reads, conserved stock reservations, order state machines and sagas with exact capacity arithmetic.",
+  "minutes": 90,
+  "tags": [
+    "system design",
+    "e-commerce",
+    "shopping cart",
+    "product catalog",
+    "inventory",
+    "order management",
+    "saga",
+    "idempotency"
+  ],
+  "sources": [
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/31-shopping-cart/README.md",
+      "note": "Scope, optimistic versions, price-in-cart trade-off"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/31-shopping-cart/SOLUTION.md",
+      "note": "Cart aggregate, idempotent set-quantity, guest merge, checkout snapshot, expiry"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/32-product-catalog/README.md",
+      "note": "Scope, read models, schema trade-off"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/32-product-catalog/SOLUTION.md",
+      "note": "Write model, typed schemas, outbox projections, versioned reads, bulk import"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/33-inventory-service/README.md",
+      "note": "Scope, serialization per SKU-location, oversell trade-off"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/33-inventory-service/SOLUTION.md",
+      "note": "Stock buckets, reserve/commit/release/ship, expiry, hot SKU escrow, reconciliation"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/34-order-management-system/README.md",
+      "note": "Scope, saga orchestration trade-off"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/34-order-management-system/SOLUTION.md",
+      "note": "Order aggregate, orthogonal state machines, saga, cancellation, returns, UNKNOWN handling"
+    }
+  ],
+  "recap": {
+    "summary": "An e-commerce purchase crosses four services, each authoritative for one thing: the cart for intent, the catalog for description, inventory for stock and the order service for workflow. Conditional writes with idempotency records and outbox events keep each consistent, while projections, caches and a saga with compensation connect them without distributed transactions.",
+    "keyPoints": [
+      "Each service owns one fact; others store references and observed values and checkout revalidates price, promotions and stock.",
+      "Carts use absolute set-quantity commands with If-Match versions and idempotency keys; stale versions get 409 with the current cart.",
+      "Guest merge locks carts in sorted order, unions by SKU with a capped sum, and is idempotent; checkout uses an immutable snapshot.",
+      "Catalog read models are rebuilt from the authoritative aggregate and written only if source_version is newer, so reordering and duplicates are harmless.",
+      "Inventory moves quantity between conserved buckets (onHand, reserved, allocated) in guarded transitions; hot SKUs need admission control and escrow, not salted counters.",
+      "The order service keeps orthogonal state machines and a durable saga; a timeout is UNKNOWN, reconciled by the same stable key.",
+      "Under the repo's numbers: 100M carts x 20 = 2B mutations/day = 23,148/s, 115,741/s at 5x peak; 50,000/s x 900 s = 45,000,000 active holds; 10M orders/day = 116/s.",
+      "Orchestration makes workflow explicit and observable; choreography reduces coupling but obscures state and failures."
+    ],
+    "definitions": [
+      {
+        "term": "Checkout snapshot",
+        "meaning": "An immutable copy of the cart's items and promotion codes at a specific cart version."
+      },
+      {
+        "term": "Read model (projection)",
+        "meaning": "A disposable, denormalised copy built asynchronously from authoritative data and tagged with a source version."
+      },
+      {
+        "term": "Reservation",
+        "meaning": "A short-lived claim on stock that is committed to an order or released."
+      },
+      {
+        "term": "Saga",
+        "meaning": "A sequence of local steps with compensations that coordinates several services without a distributed transaction."
+      },
+      {
+        "term": "Escrow bucket",
+        "meaning": "A preallocated share of stock rights that lets regions reserve in parallel without exceeding total stock."
+      }
+    ]
+  },
+  "sections": [
+    {
+      "id": "intro",
+      "kind": "intro",
+      "title": "Four services, one purchase",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Buying something online touches four systems, and the repo documents each under `SYSTEM_DESIGN/system-design-examples/`: `31-shopping-cart`, `32-product-catalog`, `33-inventory-service` and `34-order-management-system`.\n\n- The **cart** is a mutable wish-to-buy list. It promises neither a price nor stock.\n- The **catalog** says what a thing *is* and serves heavy read traffic.\n- **Inventory** counts stock and makes expiring reservations.\n- The **order management system (OMS)** turns a priced snapshot into an order and coordinates payment, inventory and fulfilment.\n\nThe unifying idea is **ownership**: each service is authoritative for one thing, shows stale copies of the others, and revalidates at checkout."
+        },
+        {
+          "t": "diagram",
+          "title": "From cart to confirmed order",
+          "direction": "LR",
+          "nodes": [
+            {
+              "id": "cart",
+              "label": "Cart",
+              "detail": "Versioned aggregate. Idempotent absolute-quantity edits; observed prices are for display only.",
+              "group": "app"
+            },
+            {
+              "id": "catalog",
+              "label": "Catalog read models",
+              "detail": "Denormalised product documents and search, built asynchronously from the catalog write model.",
+              "group": "async"
+            },
+            {
+              "id": "snap",
+              "label": "Checkout snapshot",
+              "detail": "Immutable copy of cart items and promotion codes at a cart version.",
+              "group": "app"
+            },
+            {
+              "id": "oms",
+              "label": "Order service",
+              "detail": "Order aggregate with an immutable commercial snapshot, state machines, outbox and saga.",
+              "group": "app"
+            },
+            {
+              "id": "inv",
+              "label": "Inventory",
+              "detail": "Strongly consistent counters per SKU and location; reserve, commit, release, ship.",
+              "group": "store"
+            },
+            {
+              "id": "pay",
+              "label": "Payment",
+              "detail": "Authorise and capture with stable keys; timeouts are unknown, not failed.",
+              "group": "ext"
+            },
+            {
+              "id": "ful",
+              "label": "Fulfilment / warehouse",
+              "detail": "Allocates, picks, ships; reports back through events.",
+              "group": "ext"
+            }
+          ],
+          "edges": [
+            [
+              "catalog",
+              "cart",
+              "decorates display"
+            ],
+            [
+              "cart",
+              "snap",
+              "checkout"
+            ],
+            [
+              "snap",
+              "oms",
+              "create order"
+            ],
+            [
+              "oms",
+              "inv",
+              "reserve"
+            ],
+            [
+              "oms",
+              "pay",
+              "authorise"
+            ],
+            [
+              "oms",
+              "ful",
+              "fulfil"
+            ],
+            [
+              "inv",
+              "oms",
+              "events"
+            ],
+            [
+              "pay",
+              "oms",
+              "events"
+            ]
+          ],
+          "caption": "Flow as the repo describes it: the order service orchestrates; the catalog only decorates and is never authoritative for checkout."
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "title": "How to read this lesson",
+          "text": "Sections marked *repo* follow the eight files in the sources. Sections marked *supplement* add background or code written for this lesson. The Python models are simplified in-memory versions that run on their own; the repo's pseudocode uses transactions, outbox tables and real services."
+        }
+      ]
+    },
+    {
+      "id": "why",
+      "kind": "why",
+      "title": "Why ownership matters",
+      "level": "beginner",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "A common failure is two services quietly both being the source of truth for something, usually price or stock. Then a seller price update rewrites global product content, or a cached stock number promises units that do not exist. The repo's rule: the cart, catalog and order store *references and observed values*; pricing, inventory and payment stay authoritative for their own domains."
+        },
+        {
+          "t": "reveal",
+          "prompt": "Should a cart store each item's price? What goes wrong if it does, and what goes wrong if it does not?",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "Store an **observed price and version for display and change explanations**, but never treat it as a promise. If the cart *authoritatively* held prices, they would go stale and the customer would be charged an old price. If the cart showed no price at all, the user could not see a change between adding an item and paying. The repo's answer: authoritative **repricing at checkout**, with a reconfirmation response if price or quantity changes beyond policy."
+            }
+          ],
+          "hint": "Think about display stability versus authority."
+        }
+      ]
+    },
+    {
+      "id": "ownership",
+      "kind": "concepts",
+      "title": "Who is authoritative for what",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "compare",
+          "title": "The four services side by side",
+          "columns": [
+            "Cart",
+            "Catalog",
+            "Inventory",
+            "Orders"
+          ],
+          "rows": [
+            {
+              "label": "Owns",
+              "cells": [
+                "One versioned cart: SKU quantities, promotion codes, TTL",
+                "Product, variant, typed attributes, media, publication state",
+                "On-hand, reserved, allocated stock per SKU and location",
+                "Order lines, commercial snapshot, workflow and sub-states"
+              ]
+            },
+            {
+              "label": "Consistency",
+              "cells": [
+                "Strong per cart and version",
+                "Strong per product and version; read models eventual",
+                "Strong per SKU-location",
+                "Strong per order; coordination is a saga"
+              ]
+            },
+            {
+              "label": "Idempotency",
+              "cells": [
+                "Cart id, actor, request key",
+                "Actor and request key; `If-Match` version",
+                "Caller and key; unique source reference",
+                "One checkout key creates one order; callback ids"
+              ]
+            },
+            {
+              "label": "Scales by",
+              "cells": [
+                "Partition by cart id; versioned cache",
+                "Denormalised documents, CDN and search",
+                "Shard by SKU-location; escrow for hot SKUs",
+                "Partition by order id; read projections"
+              ]
+            },
+            {
+              "label": "Stale reads OK?",
+              "cells": [
+                "Decoration only",
+                "Yes, with source version",
+                "Availability hints only",
+                "Lists yes; detail reads primary"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "md",
+          "text": "Notice the repeating pattern: **conditional write on a version or state**, an **idempotency record in the same transaction**, and an **outbox event** so consumers can build disposable projections."
+        }
+      ]
+    },
+    {
+      "id": "estimation",
+      "kind": "concepts",
+      "title": "Capacity estimation with exact arithmetic",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "A day has 86,400 seconds; sizes are decimal. **Cart** (100 million active carts, 20 mutations per cart per day, 5 reads per mutation, 10 items per cart at 200 B each, 5x peak):\n\n| Quantity | Calculation | Average per s | Peak (5x) per s |\n|---|---|---|---|\n| Mutations | 100M x 20 = 2,000,000,000/day | 23,148 | 115,741 |\n| Reads | 2,000,000,000 x 5 = 10,000,000,000/day | 115,741 | 578,704 |\n| Storage | 10 x 200 B = 2 KB/cart; 100M x 2 KB | 200 GB | n/a |\n| Conservative storage | 100M x 10 KB | 1 TB | n/a |\n\nThe repo rounds peak mutations to \"around 120,000\".\n\n**Catalog** (100 million products, 1 billion variants, 10 million updates/day, 100,000 peak product reads/s, 20 KB documents, 1 KB variants, 5 media per product):\n\n| Quantity | Calculation | Result |\n|---|---|---|\n| Update rate | 10,000,000 / 86,400 | 116/s average; 100x bulk burst is 11,574/s |\n| Documents | 100,000,000 x 20 KB | 2 TB |\n| Variants | 1,000,000,000 x 1 KB | 1 TB |\n| Origin payload at peak | 100,000/s x 20 KB | 2 GB/s |\n| Media assets | 100,000,000 x 5 | 500,000,000 |"
+        },
+        {
+          "t": "md",
+          "text": "**Inventory** (100 million SKU-location rows, 300 B each, 50,000 reserve ops/s, 15-minute holds, 100 million changes/day at 500 B):\n\n| Quantity | Calculation | Result |\n|---|---|---|\n| Core rows | 100,000,000 x 300 B | 30 GB |\n| Active holds if all succeed | 50,000/s x 900 s | 45,000,000 |\n| Audit growth | 100,000,000 x 500 B | 50 GB/day |\n| SKUs (5 locations each) | 100,000,000 / 5 | 20,000,000 (derived) |\n\n**Orders** (10 million orders/day, 5 lines, 20 events per order, 10 reads per order, 10 KB snapshot, 7-year retention, 10x peak):\n\n| Quantity | Calculation | Average per s | Peak (10x) per s |\n|---|---|---|---|\n| Order creates | 10,000,000 / 86,400 | 116 | 1,157 |\n| Events | 200,000,000 / 86,400 | 2,315 | 23,148 |\n| Status reads | 100,000,000 / 86,400 | 1,157 | 11,574 |\n| Order data | 10,000,000 x 10 KB | 100 GB/day | n/a |\n| Seven years, snapshots only | 100 GB x 365 x 7 | 255.5 TB | n/a |"
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "title": "Two inventory figures describe different regimes",
+          "text": "The repo gives 50,000 reserve operations/s *and* 100 million changes/day. 100,000,000 / 86,400 is only 1,157 changes/s, so the daily figure is consistent with 50,000/s only as a short flash-sale peak. If 50,000/s were sustained it would be 4,320,000,000 changes/day, or 2.16 TB/day at 500 B. The note does not state which regime it means, so treat the 45 million active holds as a peak scenario. This is my arithmetic on the repo's numbers, not a claim that the note is wrong."
+        }
+      ]
+    },
+    {
+      "id": "cart",
+      "kind": "concepts",
+      "title": "Cart: versions, merge and snapshots",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The cart is an **authoritative versioned aggregate**. The repo makes mutations **absolute** (`PUT /items/{sku}` with a quantity, where 0 removes) rather than increments, guarded by `If-Match` on the cart version and an idempotency key. A version mismatch returns `409` with the current cart so the client can reapply its intent. Absolute commands let concurrent edits to *different* SKUs rebase safely; same-SKU conflicts need an explicit product rule, not hidden arithmetic, and the repo rules out last-write-wins on untrusted device clocks.\n\n**Guest-to-user merge** is deterministic: lock both carts in sorted id order, union by SKU with a capped sum (or max, per product), keep the earlier added time, mark promotions for revalidation, mark the guest `MERGED`, and record the result idempotently. Never delete the source before the destination commits.\n\n**Checkout** creates an *immutable snapshot* conditioned on the cart version. The user may keep editing version N+1 while checkout uses snapshot N."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import logging\n\nlog = logging.getLogger(\"cart\")\nMAX_QTY, MAX_ITEMS = 10, 50\n\n\nclass Conflict(Exception):\n    pass\n\n\nclass CartService:\n    def __init__(self):\n        self.carts, self.idem, self.snapshots = {}, {}, {}\n\n    def create(self, cart_id, owner=None):\n        self.carts[cart_id] = dict(owner=owner, state=\"ACTIVE\", version=1, items={}, merged_into=None)\n\n    def _replay(self, cart_id, key, fingerprint):\n        if (cart_id, key) in self.idem:\n            prior, response = self.idem[(cart_id, key)]\n            if prior != fingerprint:\n                raise ValueError(\"idempotency key reused with a different request\")\n            return response\n        return None\n\n    def set_quantity(self, cart_id, sku, qty, expected_version, key):\n        fp = (\"set\", sku, qty, expected_version)\n        replay = self._replay(cart_id, key, fp)\n        if replay is not None:\n            return replay                                  # retry after a timeout: original response\n        cart = self.carts[cart_id]\n        if cart[\"state\"] != \"ACTIVE\":\n            raise Conflict(f\"cart is {cart['state']}\")\n        if cart[\"version\"] != expected_version:            # optimistic concurrency (If-Match)\n            raise Conflict(f\"409: stale version, current is {cart['version']}\")\n        if not 0 <= qty <= MAX_QTY:\n            raise ValueError(\"quantity out of range\")\n        if qty == 0:\n            cart[\"items\"].pop(sku, None)                   # absolute quantity: 0 removes\n        else:\n            cart[\"items\"][sku] = qty\n        if len(cart[\"items\"]) > MAX_ITEMS:\n            raise ValueError(\"too many distinct items\")\n        cart[\"version\"] += 1\n        response = dict(version=cart[\"version\"], items=dict(cart[\"items\"]))\n        self.idem[(cart_id, key)] = (fp, response)\n        return response\n\n    def merge(self, guest_id, dest_id, key):\n        fp = (\"merge\", guest_id)\n        replay = self._replay(dest_id, key, fp)\n        if replay is not None:\n            return replay\n        first, second = sorted([guest_id, dest_id])        # deterministic lock order\n        guest, dest = self.carts[guest_id], self.carts[dest_id]\n        if guest[\"state\"] != \"ACTIVE\" or guest[\"owner\"] is not None or dest[\"state\"] != \"ACTIVE\":\n            raise Conflict(\"cannot merge\")\n        for sku, qty in guest[\"items\"].items():\n            dest[\"items\"][sku] = min(MAX_QTY, dest[\"items\"].get(sku, 0) + qty)   # union, capped sum\n        dest[\"version\"] += 1\n        guest.update(state=\"MERGED\", merged_into=dest_id, version=guest[\"version\"] + 1)\n        response = dict(version=dest[\"version\"], items=dict(dest[\"items\"]))\n        self.idem[(dest_id, key)] = (fp, response)\n        return response\n\n    def snapshot(self, cart_id, expected_version):\n        cart = self.carts[cart_id]\n        if cart[\"version\"] != expected_version or not cart[\"items\"]:\n            raise Conflict(\"stale version or empty cart\")\n        snap = (cart_id, expected_version, tuple(sorted(cart[\"items\"].items())))   # immutable\n        self.snapshots[f\"snap-{len(self.snapshots) + 1}\"] = snap\n        return snap\n\n\nsvc = CartService()\nsvc.create(\"guest\", owner=None)\nsvc.create(\"user-1\", owner=\"u1\")\nr = svc.set_quantity(\"user-1\", \"shoe\", 8, expected_version=1, key=\"k1\")\nassert svc.set_quantity(\"user-1\", \"shoe\", 8, expected_version=1, key=\"k1\") == r     # retry: same response\ntry:\n    svc.set_quantity(\"user-1\", \"hat\", 1, expected_version=1, key=\"k2\")              # another device, stale\nexcept Conflict as e:\n    print(e)\nsvc.set_quantity(\"guest\", \"shoe\", 5, 1, \"g1\")\nsvc.set_quantity(\"guest\", \"hat\", 2, 2, \"g2\")\nmerged = svc.merge(\"guest\", \"user-1\", \"m1\")\nassert merged[\"items\"] == {\"shoe\": 10, \"hat\": 2}                                     # 8 + 5 capped at 10\nassert svc.merge(\"guest\", \"user-1\", \"m1\") == merged                                  # merge is idempotent\ntry:\n    svc.set_quantity(\"guest\", \"shoe\", 1, 4, \"g3\")                                    # merged carts reject edits\nexcept Conflict as e:\n    print(e)\nsnap = svc.snapshot(\"user-1\", merged[\"version\"])\nsvc.set_quantity(\"user-1\", \"hat\", 5, merged[\"version\"], \"k3\")                        # edit AFTER checkout began\nassert dict(snap[2]) == {\"hat\": 2, \"shoe\": 10}                                       # snapshot did not change\nprint(\"snapshot:\", snap)",
+          "caption": "Cart: absolute quantities, 409 on stale version, idempotent merge, immutable snapshot"
+        },
+        {
+          "t": "reveal",
+          "prompt": "Why is `set quantity to 3` safer than `add 1 to the quantity`? When would an increment be acceptable?",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "A retried or reordered increment changes the result (two retries add 2), while a retried `set` leaves the same state, and multi-device edits stay unambiguous. If you offer increments, the repo says **idempotency is mandatory**, so a retry with the same key replays the stored response instead of adding again."
+            }
+          ],
+          "hint": "Compare what happens when the same request arrives twice."
+        }
+      ]
+    },
+    {
+      "id": "catalog",
+      "kind": "concepts",
+      "title": "Catalog: write model, read models and ordering",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Catalog reads vastly outnumber writes, so the repo separates a **strongly consistent, typed, versioned write model** from **disposable read models**. Product, variant and offer are modelled separately: conflating them would make seller price or stock updates rewrite global content. A transactional outbox emits `ProductChanged(version)`; projectors **re-read the authoritative aggregate at or beyond that version** and write the document only if its `source_version` is newer, so duplicates and reordering are harmless. Unpublish writes a tombstone first so a delayed event cannot republish."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import copy\n\n\nclass Conflict(Exception):\n    pass\n\n\nclass Catalog:                                         # authoritative write model\n    def __init__(self):\n        self.products, self.outbox = {}, []\n\n    def create(self, pid, title):\n        self.products[pid] = dict(id=pid, title=title, state=\"PUBLISHED\", version=1)\n        self.outbox.append((pid, 1))\n\n    def update(self, pid, title, expected_version):\n        p = self.products[pid]\n        if p[\"version\"] != expected_version:           # If-Match: no silent overwrite\n            raise Conflict(f\"409: current version is {p['version']}\")\n        p.update(title=title, version=p[\"version\"] + 1)\n        self.outbox.append((pid, p[\"version\"]))\n\n    def unpublish(self, pid):\n        p = self.products[pid]\n        p.update(state=\"UNPUBLISHED\", version=p[\"version\"] + 1)\n        self.outbox.append((pid, p[\"version\"]))\n\n    def read_at_least(self, pid, version):             # re-read the aggregate, never trust a patch\n        p = self.products[pid]\n        assert p[\"version\"] >= version\n        return copy.deepcopy(p)\n\n\nclass ReadStore:                                       # disposable projection\n    def __init__(self):\n        self.docs = {}\n\n    def put_if_greater(self, doc):\n        cur = self.docs.get(doc[\"id\"])\n        if cur and cur[\"source_version\"] >= doc[\"source_version\"]:\n            return False\n        self.docs[doc[\"id\"]] = doc\n        return True\n\n\ndef on_product_changed(event, catalog, store):\n    pid, version = event\n    cur = store.docs.get(pid)\n    if cur and cur[\"source_version\"] >= version:\n        return \"skipped\"                               # duplicate or older event\n    agg = catalog.read_at_least(pid, version)\n    doc = dict(id=pid, source_version=agg[\"version\"], title=agg[\"title\"], state=agg[\"state\"])\n    return \"written\" if store.put_if_greater(doc) else \"skipped\"\n\n\ncat, store = Catalog(), ReadStore()\ncat.create(\"p1\", \"Blue shirt\")\ncat.update(\"p1\", \"Blue shirt (cotton)\", 1)\ncat.update(\"p1\", \"Blue cotton shirt\", 2)\ntry:\n    cat.update(\"p1\", \"Stale edit\", 2)                  # a second editor still on version 2\nexcept Conflict as e:\n    print(e)\n\ne1, e2, e3 = cat.outbox                                # versions 1, 2, 3\nprint([on_product_changed(e, cat, store) for e in (e3, e2, e3, e1)])   # reordered + duplicate\nassert store.docs[\"p1\"][\"source_version\"] == 3 and store.docs[\"p1\"][\"title\"] == \"Blue cotton shirt\"\n\ncat.unpublish(\"p1\")\nlate = e2\nassert on_product_changed(cat.outbox[-1], cat, store) == \"written\"\nassert on_product_changed(late, cat, store) == \"skipped\"                # a late old event cannot republish\nassert store.docs[\"p1\"][\"state\"] == \"UNPUBLISHED\"\nprint(store.docs[\"p1\"])",
+          "caption": "Version-ordered projection: reordered and duplicated events cannot regress the read model"
+        },
+        {
+          "t": "tabs",
+          "tabs": [
+            {
+              "label": "Write model",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "Normalised, typed attributes validated against a **versioned category schema**; optimistic `If-Match` writes; a revision row per change; outbox event in the same transaction. Strongly consistent per product."
+                }
+              ]
+            },
+            {
+              "label": "Read model",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "Denormalised `ProductDocument` and `SearchDocument` with `source_version`; localised; bounded variants (or paged). Cached at CDN and Redis under versioned keys. Eventual: the repo targets read propagation under 5 seconds and search under 1 minute."
+                }
+              ]
+            },
+            {
+              "label": "Typed schema vs flexible",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "The README trade-off: a flexible document model speeds category growth, while typed schemas and normalised core fields give validation and consistent queries. The repo validates attributes strictly, records the schema version per product, and only indexes explicitly filterable typed fields to avoid unbounded mapping explosion."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "Why re-read the aggregate instead of applying the patch",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "Applying partial patches in arrival order is wrong when events reorder: patch 3 applied before patch 2 leaves a document that never existed in the source. Re-reading the authoritative aggregate at or beyond the event's version always yields a coherent document, and the conditional write discards anything older than what the store already has. The repo says explicitly not to construct a document by blindly applying possibly out-of-order partial patches."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "inventory",
+      "kind": "concepts",
+      "title": "Inventory: conserved buckets and reservations",
+      "level": "advanced",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Inventory tracks counters per SKU and location: `onHand`, `safetyStock`, `activeReserved` and `allocated`. The repo's formula is `availableToPromise = max(0, onHand - safetyStock - activeReserved - allocatedNotShipped)`.\n\n- **Reserve:** `activeReserved += qty` (physical `onHand` unchanged).\n- **Commit:** `activeReserved -= qty; allocated += qty`.\n- **Ship:** `allocated -= qty; onHand -= qty`.\n- **Release or expire:** `activeReserved -= qty`.\n\nEach move is **one transaction** that changes the line state and the counters together, which is what stops a duplicated expiry from releasing a committed order or a duplicated shipment from subtracting twice. Physical counts adjust via immutable adjustments, never by overwriting history."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import logging\nimport random\n\nlog = logging.getLogger(\"inventory\")\n\n\nclass Stock:\n    def __init__(self, on_hand, safety=0):\n        self.on_hand, self.safety, self.reserved, self.allocated = on_hand, safety, 0, 0\n\n    def available(self):\n        return max(0, self.on_hand - self.safety - self.reserved - self.allocated)\n\n    def check(self):                                   # the repo's constraint\n        assert min(self.on_hand, self.reserved, self.allocated) >= 0\n        assert self.safety + self.reserved + self.allocated <= self.on_hand\n\n\nclass Inventory:\n    def __init__(self, stock):\n        self.stock, self.lines = stock, {}             # line id -> {\"qty\": int, \"state\": str}\n\n    def reserve(self, line_id, qty):\n        if line_id in self.lines:                      # idempotent on the stable line id\n            return self.lines[line_id][\"state\"]\n        if self.stock.available() < qty:               # check and increment happen together\n            return \"REJECTED_INSUFFICIENT_STOCK\"\n        self.stock.reserved += qty\n        self.lines[line_id] = {\"qty\": qty, \"state\": \"HELD\"}\n        self.stock.check()\n        return \"HELD\"\n\n    def transition(self, line_id, target):\n        line, s = self.lines[line_id], self.stock\n        if line[\"state\"] == target:\n            return target                              # duplicate command: no second effect\n        if target == \"COMMITTED\" and line[\"state\"] == \"HELD\":\n            s.reserved -= line[\"qty\"]; s.allocated += line[\"qty\"]\n        elif target in (\"RELEASED\", \"EXPIRED\") and line[\"state\"] == \"HELD\":\n            s.reserved -= line[\"qty\"]\n        elif target == \"SHIPPED\" and line[\"state\"] == \"COMMITTED\":\n            s.allocated -= line[\"qty\"]; s.on_hand -= line[\"qty\"]\n        else:\n            raise ValueError(f\"invalid transition {line['state']} -> {target}\")\n        line[\"state\"] = target\n        s.check()\n        return target\n\n    def expire(self, line_id):                         # may be delivered late or twice\n        if self.lines[line_id][\"state\"] == \"HELD\":\n            return self.transition(line_id, \"EXPIRED\")\n        return \"NOOP\"\n\n\ninv = Inventory(Stock(on_hand=10, safety=2))\nassert inv.reserve(\"o1\", 5) == \"HELD\" and inv.stock.available() == 3\nassert inv.reserve(\"o1\", 5) == \"HELD\" and inv.stock.reserved == 5          # retry: no double reserve\nassert inv.reserve(\"o2\", 4) == \"REJECTED_INSUFFICIENT_STOCK\"               # 4 > 3 available\ninv.transition(\"o1\", \"COMMITTED\")\nassert inv.expire(\"o1\") == \"NOOP\"                    # a late expiry cannot release a committed order\ninv.transition(\"o1\", \"SHIPPED\"); inv.transition(\"o1\", \"SHIPPED\")\ns = inv.stock\nprint(\"on_hand\", s.on_hand, \"reserved\", s.reserved, \"allocated\", s.allocated, \"available\", s.available())\nassert (s.on_hand, s.reserved, s.allocated, s.available()) == (5, 0, 0, 3)\n\n# Property-style check: random duplicated and reordered commands never break conservation.\nrng = random.Random(7)\ninv = Inventory(Stock(on_hand=100, safety=5))\nfor step in range(5000):\n    lid = f\"l{rng.randrange(60)}\"\n    op = rng.choice([\"reserve\", \"commit\", \"release\", \"expire\", \"ship\"])\n    try:\n        if op == \"reserve\":\n            inv.reserve(lid, rng.randint(1, 8))\n        elif lid in inv.lines:\n            {\"commit\": lambda: inv.transition(lid, \"COMMITTED\"),\n             \"release\": lambda: inv.transition(lid, \"RELEASED\"),\n             \"expire\": lambda: inv.expire(lid),\n             \"ship\": lambda: inv.transition(lid, \"SHIPPED\")}[op]()\n    except ValueError:\n        pass                                           # invalid transitions are rejected, not applied\n    s = inv.stock\n    s.check()\nby_state = lambda st: sum(l[\"qty\"] for l in inv.lines.values() if l[\"state\"] == st)\nassert s.reserved == by_state(\"HELD\") and s.allocated == by_state(\"COMMITTED\")\nassert s.on_hand == 100 - by_state(\"SHIPPED\")\nprint(\"conservation holds after 5000 random commands; on_hand =\", s.on_hand)",
+          "caption": "Inventory buckets: idempotent reserve, safe transitions, random-command conservation check"
+        },
+        {
+          "t": "reveal",
+          "prompt": "Flash sale: one SKU receives a million requests per second. Why can you not just split its counter into ten salted buckets?",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "Each bucket would decide independently, so the sum of what they promise can exceed the real stock and the **global no-oversell invariant is lost**. The repo's answer is **escrow buckets**: strongly consistent transfers subtract stock from the central bucket *before* regional sellers spend it, so total rights never exceed stock; unused rights go back through an audited transfer. Alongside that: admission control and a fair queue before the stock key, batching on the single owner, and a small safety stock."
+            }
+          ],
+          "hint": "What invariant does a single counter protect that ten independent ones cannot?"
+        },
+        {
+          "t": "expand",
+          "title": "Multi-line baskets: why a saga and not two-phase commit",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "A basket can span several SKU-location shards. The repo reserves lines in deterministic order under a durable intent with stable sub-command ids, and releases acquired lines if any fail. Partial holds are hidden by the intent's state and bounded by lease and expiry. Small baskets colocated in one database should use row locks in one transaction instead, and distributed two-phase commit is avoided unless its availability cost is justified."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "order-flow",
+      "kind": "how",
+      "title": "Order flow: snapshot, reserve, authorise, confirm",
+      "level": "advanced",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "stepper",
+          "title": "What the order service does after checkout",
+          "steps": [
+            {
+              "title": "1. Commit the order",
+              "text": "Checkout supplies an immutable priced snapshot. The order API validates ownership, quote expiry, totals, address and the idempotency key, then commits a `PENDING` order, its event and outbox row in one transaction.",
+              "highlight": [
+                "checkout",
+                "order"
+              ]
+            },
+            {
+              "title": "2. Reserve stock",
+              "text": "The orchestrator sends an idempotent reserve using the order id and a deadline. If it fails the order is cancelled before anything is charged.",
+              "highlight": [
+                "order",
+                "inv"
+              ]
+            },
+            {
+              "title": "3. Authorise payment",
+              "text": "It sends an idempotent authorise for the exact total. A definitive decline releases the reservation and marks payment failure. A timeout becomes `AUTHORIZING_UNKNOWN`, queried by the same reference, never retried as a new charge.",
+              "highlight": [
+                "order",
+                "pay"
+              ]
+            },
+            {
+              "title": "4. Confirm",
+              "text": "Once stock and authorisation are both proven, the order moves to `CONFIRMED` and requests fulfilment.",
+              "highlight": [
+                "order",
+                "ful"
+              ]
+            },
+            {
+              "title": "5. Fulfil and capture",
+              "text": "Shipment events advance per-line quantities, commit the inventory shipment, notify the customer and, if capture-on-ship, capture the matching amount. Overall state is derived from lines and sub-states.",
+              "highlight": [
+                "ful",
+                "inv",
+                "pay"
+              ]
+            },
+            {
+              "title": "6. Cancel, return, refund",
+              "text": "These validate remaining quantities, ask downstream systems, then release, void or refund through durable compensation steps. Quantities become cancelled or returned only from proven results.",
+              "highlight": [
+                "order",
+                "inv",
+                "pay"
+              ]
+            }
+          ],
+          "diagram": {
+            "direction": "LR",
+            "nodes": [
+              {
+                "id": "checkout",
+                "label": "Checkout snapshot",
+                "detail": "Immutable priced basket the order is created from.",
+                "group": "app"
+              },
+              {
+                "id": "order",
+                "label": "Order + orchestrator",
+                "detail": "Order aggregate with a durable saga that claims due steps with leases.",
+                "group": "app"
+              },
+              {
+                "id": "inv",
+                "label": "Inventory",
+                "detail": "Reserve, release, commit and ship counters per SKU-location.",
+                "group": "store"
+              },
+              {
+                "id": "pay",
+                "label": "Payment adapter",
+                "detail": "Translates to the PSP with stable keys; reconciles unknowns.",
+                "group": "ext"
+              },
+              {
+                "id": "ful",
+                "label": "Fulfilment",
+                "detail": "Warehouse and carrier events.",
+                "group": "ext"
+              }
+            ],
+            "edges": [
+              [
+                "checkout",
+                "order"
+              ],
+              [
+                "order",
+                "inv"
+              ],
+              [
+                "order",
+                "pay"
+              ],
+              [
+                "order",
+                "ful"
+              ],
+              [
+                "inv",
+                "order"
+              ],
+              [
+                "pay",
+                "order"
+              ],
+              [
+                "ful",
+                "order"
+              ]
+            ]
+          }
+        },
+        {
+          "t": "md",
+          "text": "The repo avoids one giant status enum. It keeps an overall derived order state plus **orthogonal** payment, inventory, fulfilment and return state machines, so combinations like partially shipped with a pending refund stay representable. History is append-only; corrections add events."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import logging\n\nlog = logging.getLogger(\"oms\")\n\n\nclass FakeInventory:\n    def __init__(self, stock):\n        self.stock, self.held = stock, {}\n\n    def reserve(self, key, qty):\n        if key not in self.held:                       # idempotent on the stable key\n            if self.stock < qty:\n                return \"FAILED\"\n            self.stock -= qty\n            self.held[key] = qty\n        return \"HELD\"\n\n    def release(self, key):\n        if key in self.held:\n            self.stock += self.held.pop(key)           # releases once\n\n\nclass FakePSP:\n    def __init__(self):\n        self.results, self.charges = {}, 0\n\n    def authorize(self, key, amount, outcome, lose_response=False):\n        if key not in self.results:                    # the provider dedupes by our key\n            self.results[key] = outcome\n            self.charges += outcome == \"OK\"\n        return None if lose_response else self.results[key]    # None = timeout, effect still happened\n\n    def query(self, key):\n        return self.results.get(key)\n\n\nclass OrderSaga:\n    ALLOWED = {(\"PENDING\", \"CONFIRMED\"), (\"PENDING\", \"PAYMENT_FAILED\"), (\"PENDING\", \"CANCELLED\")}\n\n    def __init__(self, inventory, psp):\n        self.inv, self.psp, self.orders, self.by_key = inventory, psp, {}, {}\n\n    def create(self, key, lines_qty, total):\n        if key in self.by_key:                         # one idempotency key -> one order\n            return self.by_key[key]\n        oid = f\"o{len(self.orders) + 1}\"\n        self.orders[oid] = dict(id=oid, qty=lines_qty, total=total, state=\"PENDING\",\n                                step=\"RESERVE\", payment=\"NONE\", events=[(\"CREATED\", 1)])\n        self.by_key[key] = oid\n        return oid\n\n    def _move(self, o, new_state):\n        if (o[\"state\"], new_state) not in self.ALLOWED:\n            raise ValueError(f\"invalid transition {o['state']} -> {new_state}\")\n        o[\"state\"] = new_state\n        o[\"events\"].append((new_state, len(o[\"events\"]) + 1))\n\n    def advance(self, oid, authorize_outcome=\"OK\", lose_response=False):\n        o = self.orders[oid]                           # state is durable: a crashed worker resumes here\n        if o[\"step\"] == \"RESERVE\":\n            if self.inv.reserve(f\"{oid}:reserve:v1\", o[\"qty\"]) == \"HELD\":\n                o[\"step\"] = \"AUTHORIZE\"\n            else:\n                self._move(o, \"CANCELLED\"); o[\"step\"] = \"DONE\"; return o\n        if o[\"step\"] == \"AUTHORIZE\":\n            r = self.psp.authorize(f\"{oid}:authorize:v1\", o[\"total\"], authorize_outcome, lose_response)\n            if r is None:\n                o[\"payment\"], o[\"step\"] = \"AUTHORIZING_UNKNOWN\", \"RECONCILE\"   # NOT a failure\n                return o\n            o[\"step\"] = \"CONFIRM\" if r == \"OK\" else \"COMPENSATE\"\n            o[\"payment\"] = \"AUTHORIZED\" if r == \"OK\" else \"FAILED\"\n        if o[\"step\"] == \"RECONCILE\":\n            r = self.psp.query(f\"{oid}:authorize:v1\")  # same stable reference, never a new charge\n            if r is None:\n                return o                               # still unknown: stay put, retry later\n            o[\"step\"] = \"CONFIRM\" if r == \"OK\" else \"COMPENSATE\"\n            o[\"payment\"] = \"AUTHORIZED\" if r == \"OK\" else \"FAILED\"\n        if o[\"step\"] == \"CONFIRM\":\n            self._move(o, \"CONFIRMED\"); o[\"step\"] = \"DONE\"\n        elif o[\"step\"] == \"COMPENSATE\":\n            self.inv.release(f\"{oid}:reserve:v1\")      # compensation is idempotent too\n            self._move(o, \"PAYMENT_FAILED\"); o[\"step\"] = \"DONE\"\n        return o\n\n\ninv, psp = FakeInventory(stock=10), FakePSP()\nsaga = OrderSaga(inv, psp)\n\na = saga.create(\"key-a\", 3, 9900)\nassert saga.create(\"key-a\", 3, 9900) == a                      # client retry: same order\nprint(saga.advance(a)[\"state\"], \"stock\", inv.stock)            # CONFIRMED, 7 left\n\nb = saga.create(\"key-b\", 2, 5000)\nprint(saga.advance(b, authorize_outcome=\"DECLINED\")[\"state\"], \"stock\", inv.stock)\nassert saga.orders[b][\"state\"] == \"PAYMENT_FAILED\" and inv.stock == 7      # stock released again\n\nc = saga.create(\"key-c\", 1, 1200)\no = saga.advance(c, lose_response=True)                        # timeout: provider DID authorise\nassert o[\"payment\"] == \"AUTHORIZING_UNKNOWN\" and o[\"state\"] == \"PENDING\"\no = saga.advance(c)                                            # reconcile by stable reference\nprint(o[\"state\"], \"charges:\", psp.charges)\nassert o[\"state\"] == \"CONFIRMED\" and psp.charges == 2          # orders a and c charged once each\ntry:\n    saga._move(saga.orders[a], \"CANCELLED\")                    # invalid: CONFIRMED -> CANCELLED here\nexcept ValueError as e:\n    print(\"rejected:\", e)",
+          "caption": "Order saga: idempotent create, compensation, UNKNOWN payment reconciled by stable key"
+        },
+        {
+          "t": "callout",
+          "tone": "tip",
+          "title": "Why persist the step",
+          "text": "The saga records its current step durably before each external call. A worker that crashes resumes from the stored step, not from memory, and every external command carries a key derived from the order id (such as `<order>:authorize:v1`), so a replay is a no-op on the other side."
+        }
+      ]
+    },
+    {
+      "id": "tradeoffs",
+      "kind": "advanced",
+      "title": "Failures and trade-offs",
+      "level": "advanced",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "compare",
+          "title": "Trade-offs named in the four briefs",
+          "columns": [
+            "Gain",
+            "Cost"
+          ],
+          "rows": [
+            {
+              "label": "Prices stored in the cart",
+              "cells": [
+                "Stable display",
+                "Staleness; so reprice authoritatively at checkout"
+              ]
+            },
+            {
+              "label": "Flexible catalog documents",
+              "cells": [
+                "Fast category growth",
+                "Weaker validation unless typed schemas are enforced"
+              ]
+            },
+            {
+              "label": "Strong reservation consistency (inventory)",
+              "cells": [
+                "No oversell",
+                "May reject during a partition; backorder is a separate explicit policy"
+              ]
+            },
+            {
+              "label": "Orchestration (orders)",
+              "cells": [
+                "Explicit, observable workflow and compensation",
+                "Central component to run"
+              ]
+            },
+            {
+              "label": "Choreography (orders)",
+              "cells": [
+                "Less central coupling",
+                "State and failure handling become harder to see"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "md",
+          "text": "| Failure | Correct behaviour |\n|---|---|\n| Client retries checkout or cart edit | Same idempotency key returns the same order or response |\n| Two devices edit one cart | One version wins; the other receives 409 and the current cart |\n| Expiry races order commit | Row lock or compare-and-set allows exactly one valid transition |\n| Saga worker dies | Lease expires and the durable step resumes |\n| Payment declines | Release inventory idempotently, mark definitive failure |\n| External call times out | Enter `UNKNOWN`; query or reconcile by stable reference |\n| Read model or cache is stale | Reserve and order writes stay authoritative; detail reads go to primary |\n| Outbox publish repeats | Consumers dedupe by sequence or version |"
+        },
+        {
+          "t": "expand",
+          "title": "Cancellation and partial fulfilment",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "Per line, the repo computes `cancellable = orderedQty - shippedQty - cancelledQty - pendingCancellationQty`, requires `0 < requested <= cancellable`, creates pending cancellation lines, then asks the warehouse to stop unshipped units, releases allocation, voids or refunds, and marks quantities `CANCELLED` only from proven results. Already shipped units go into the return flow, and the whole order is not cancelled until every requested unit is terminal. Discounts and tax are allocated deterministically per line so partial captures and refunds sum exactly to the order total."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mistakes",
+      "kind": "mistakes",
+      "title": "Common mistakes, in one paragraph",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Most e-commerce bugs are ownership bugs: believing a cached price or stock number, treating add-to-cart as a reservation, mutating state without an idempotency record, or reading a timeout as failure. The interactive list gives a fix for each."
+        }
+      ]
+    },
+    {
+      "id": "best-practices",
+      "kind": "best-practices",
+      "title": "Design checklist",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "- One authoritative owner per fact (price, stock, payment, order); store references and observed values elsewhere.\n- Conditional writes on version or state, with the idempotency record and outbox row in the same transaction.\n- Absolute set-quantity commands; `If-Match` versions; `409` returns current state.\n- Immutable checkout snapshot, authoritative repricing and reservation at checkout.\n- Projections written only if `source_version` is newer; tombstones for unpublish.\n- Inventory counters move only through guarded transitions; expiry is durable, conditional and idempotent.\n- Saga steps persisted before external calls, stable keys, UNKNOWN reconciled, compensations idempotent.\n- Alert on business invariants and stuck money or stock, not only infrastructure."
+        }
+      ]
+    },
+    {
+      "id": "related",
+      "kind": "related",
+      "title": "Where to go next",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Payment authorisation, capture and reconciliation are covered in `sd-payments-ledger`, and the reservation and expiry pattern reappears in `sd-booking-systems`. `sd-services-events` covers outbox, inbox and sagas in general."
+        }
+      ]
+    }
+  ],
+  "mistakes": [
+    {
+      "id": "m1",
+      "title": "Treating add-to-cart as a reservation",
+      "wrong": "Adding an item reserves the stock so checkout cannot fail.",
+      "why": "Carts are cheap and abandoned constantly; reserving there would lock stock for browsers.",
+      "fix": "Reserve only at checkout, with a short expiry, and compensate if checkout aborts."
+    },
+    {
+      "id": "m2",
+      "title": "Trusting the price stored in the cart",
+      "wrong": "Charge whatever price the cart item shows.",
+      "why": "It is an observed value that can be stale or tampered with.",
+      "fix": "Reprice authoritatively from pricing and promotion services at checkout and ask for reconfirmation on change."
+    },
+    {
+      "id": "m3",
+      "title": "Applying catalog patches in arrival order",
+      "wrong": "Update the search document with each incoming patch as it arrives.",
+      "why": "Events can be duplicated or reordered, producing a document that never existed.",
+      "fix": "Re-read the aggregate at or beyond the event version and write only if source_version is newer."
+    },
+    {
+      "id": "m4",
+      "title": "Splitting a hot SKU counter into salted buckets",
+      "wrong": "Ten buckets each decrement independently to scale a flash sale.",
+      "why": "The sum of promises can exceed stock, so oversell returns.",
+      "fix": "Use escrow: transfer stock rights from the central bucket first, and add admission control."
+    },
+    {
+      "id": "m5",
+      "title": "Treating a payment timeout as a failure",
+      "wrong": "On timeout release stock, cancel the order and re-authorise.",
+      "why": "The first authorisation may have succeeded, causing a double charge or an orphan.",
+      "fix": "Mark AUTHORIZING_UNKNOWN and query by the same stable reference before any further action."
+    }
+  ],
+  "quiz": [
+    {
+      "id": "q1",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "Adding an item to the cart reserves stock for the customer.",
+      "answer": false,
+      "explain": "The repo says adding to cart does not reserve stock. Reservation happens at checkout with a short expiry.",
+      "hint": "When does the inventory service get called?"
+    },
+    {
+      "id": "q2",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "Why does the cart use `PUT /items/{sku}` with an absolute quantity instead of increment-only commands?",
+      "options": [
+        "It is faster to execute",
+        "A retried or reordered request leaves the same state, so multi-device edits are unambiguous",
+        "Increments are not possible over HTTP",
+        "It avoids needing a database"
+      ],
+      "answer": 1,
+      "wrong": {
+        "0": "Speed is not the reason.",
+        "2": "Increments are possible but need idempotency.",
+        "3": "The cart is still stored in a database."
+      },
+      "explain": "An absolute command is naturally idempotent for the same value; increments need an idempotency key to be safe.",
+      "hint": "What happens if the same request is delivered twice?"
+    },
+    {
+      "id": "q3",
+      "type": "mcq",
+      "kind": "debug",
+      "difficulty": 2,
+      "prompt": "What is wrong with this projector for product documents?",
+      "code": {
+        "lang": "python",
+        "code": "def on_event(store, event):\n    doc = store.get(event.product_id) or {}\n    doc.update(event.patch)           # apply patch as it arrives\n    store.put(event.product_id, doc)"
+      },
+      "options": [
+        "It should write to a cache instead",
+        "It applies each patch in arrival order without checking source versions, so reordering can regress the document",
+        "It should delete the document first",
+        "It reads too much data"
+      ],
+      "answer": 1,
+      "wrong": {
+        "0": "The target store is not the issue.",
+        "2": "Deleting first would create gaps.",
+        "3": "The defect is ordering, not volume."
+      },
+      "explain": "Events may duplicate or reorder. The repo re-reads the aggregate at or beyond the event version and writes only if the version is greater.",
+      "hint": "What if version 3 arrives before version 2?"
+    },
+    {
+      "id": "q4",
+      "type": "multi",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "Which are true of the inventory model in the repo?",
+      "options": [
+        "Reserve increments activeReserved without changing onHand",
+        "Ship decrements both allocated and onHand",
+        "Expiry may be delivered twice without double release because the transition checks state",
+        "A warehouse count overwrites history with the new on-hand value",
+        "Cached availability is enough to promise stock"
+      ],
+      "answer": [
+        0,
+        1,
+        2
+      ],
+      "wrong": {
+        "3": "Counts are applied as immutable adjustments, never by silently overwriting history.",
+        "4": "Cached availability is indicative only."
+      },
+      "explain": "Reserve, commit, ship and release are guarded counter moves; adjustments are appended, and only a successful reservation promises stock.",
+      "hint": "Which options keep history and conservation intact?"
+    },
+    {
+      "id": "q5",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 2,
+      "prompt": "A payment authorisation call times out in the order saga. What should the saga do?",
+      "options": [
+        "Cancel the order and release stock immediately",
+        "Retry with a new idempotency key",
+        "Mark the payment AUTHORIZING_UNKNOWN and query the PSP by the same stable key",
+        "Capture anyway"
+      ],
+      "answer": 2,
+      "wrong": {
+        "0": "The authorisation may have succeeded, leaving a charge without an order.",
+        "1": "A new key is a new operation and can double-authorise.",
+        "3": "Capturing an unproven authorisation is unsafe."
+      },
+      "explain": "A timeout does not mean the PSP did not act. Query by the stable reference and only then confirm or compensate.",
+      "hint": "Which reference identifies the original operation?"
+    },
+    {
+      "id": "q6",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "In the order flow, an inventory reservation failure should be handled before any payment is attempted.",
+      "answer": true,
+      "explain": "The repo's order: reserve inventory first; on failure cancel before charging.",
+      "hint": "Which step is cheaper to undo?"
+    },
+    {
+      "id": "q7",
+      "type": "short",
+      "kind": "concept",
+      "difficulty": 3,
+      "prompt": "A hot SKU needs parallel regional reservations without oversell. What is the repo's term for preallocating stock rights to buckets via a strongly consistent transfer? (one word)",
+      "accept": [
+        "escrow",
+        "escrow buckets"
+      ],
+      "modelAnswer": "Escrow buckets.",
+      "explain": "Escrow: strongly consistent transfers subtract stock from the central bucket before regional sellers spend it, so total rights never exceed stock.",
+      "hint": "It is also a term from finance and contracts."
+    },
+    {
+      "id": "q8",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 3,
+      "prompt": "Using the repo's inventory numbers, what is the number of active holds if 50,000 reservations/s all succeed with 15-minute holds?",
+      "options": [
+        "750,000",
+        "4,500,000",
+        "45,000,000",
+        "450,000,000"
+      ],
+      "answer": 2,
+      "wrong": {
+        "0": "That is 50,000 x 15.",
+        "1": "That divides by 10: 50,000 x 90.",
+        "3": "An extra factor of 10."
+      },
+      "explain": "50,000/s x 900 s = 45,000,000.",
+      "hint": "How many seconds in 15 minutes?"
+    },
+    {
+      "id": "q9",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 3,
+      "prompt": "A client edits a cart on two devices at once, both with `If-Match: 4`. The first commits as version 5. What happens to the second?",
+      "options": [
+        "It silently overwrites version 5",
+        "It gets 409 with the current cart and can reapply its intent",
+        "It is merged by comparing device clocks",
+        "It is queued until the next day"
+      ],
+      "answer": 1,
+      "wrong": {
+        "0": "That is a lost update.",
+        "2": "The repo rejects last-write-wins based on untrusted device clocks.",
+        "3": "No such queueing is described."
+      },
+      "explain": "The version check fails, the server returns 409 with the current cart, and absolute quantities make rebasing safe for different SKUs.",
+      "hint": "What does If-Match protect against?"
+    },
+    {
+      "id": "q10",
+      "type": "tf",
+      "kind": "scenario",
+      "difficulty": 3,
+      "prompt": "An unpublish event is processed, then a delayed older `ProductChanged` event arrives. A correct projector republishes the product.",
+      "answer": false,
+      "explain": "The older event has a lower source_version than the tombstoned document, so the conditional write discards it. Product history is retained so delayed events cannot republish.",
+      "hint": "Compare source_version of the two events."
+    }
+  ],
+  "exercises": [
+    {
+      "id": "e1",
+      "title": "Who owns that fact?",
+      "difficulty": 1,
+      "kind": "concept",
+      "objective": "Assign authoritative owners.",
+      "concepts": [
+        "ownership",
+        "authoritative vs observed"
+      ],
+      "statement": "For each fact say which service is authoritative and which only stores an observed copy: (a) current price at checkout, (b) units available to promise, (c) the product title, (d) the items a user intends to buy, (e) payment authorisation state.",
+      "hints": [
+        "The catalog describes; it does not price or count.",
+        "The order stores references and observed states."
+      ],
+      "expected": "A five-row mapping.",
+      "checklist": [
+        "Price and stock not owned by the catalog or cart",
+        "Order stores references only"
+      ],
+      "solution": [
+        {
+          "t": "md",
+          "text": "(a) Pricing service; cart and order hold observed copies. (b) Inventory; catalog and cart show indicative copies. (c) Catalog write model; read models are projections. (d) Cart. (e) Payment service; the order stores a reference and observed state."
+        }
+      ],
+      "explanation": "This is the repo's domain-boundary rule: catalog, pricing, inventory and offers are separate owners, and checkout revalidates them.",
+      "extra": "Which of these needs an immutable snapshot inside the order, and why?"
+    },
+    {
+      "id": "e2",
+      "title": "Cart merge with a cap",
+      "difficulty": 2,
+      "kind": "code",
+      "objective": "Implement the guest-to-user union with a capped sum.",
+      "concepts": [
+        "merge",
+        "caps",
+        "determinism"
+      ],
+      "statement": "Write `merge_items(guest, dest, cap)` returning a new dict where each SKU's quantity is the sum capped at `cap`. It must not mutate its inputs and must give the same result regardless of the iteration order.",
+      "starter": {
+        "lang": "python",
+        "code": "def merge_items(guest, dest, cap):\n    ..."
+      },
+      "hints": [
+        "Start from a copy of dest.",
+        "Use min(cap, a + b).",
+        "Do not modify the arguments."
+      ],
+      "expected": "The asserts in the solution pass.",
+      "checklist": [
+        "Inputs unchanged",
+        "Sum is capped",
+        "SKUs only in one cart are kept"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "def merge_items(guest, dest, cap):\n    out = dict(dest)\n    for sku, qty in guest.items():\n        out[sku] = min(cap, out.get(sku, 0) + qty)\n    return out\n\n\ng, d = {\"shoe\": 5, \"hat\": 2}, {\"shoe\": 8, \"bag\": 1}\nm = merge_items(g, d, cap=10)\nassert m == {\"shoe\": 10, \"hat\": 2, \"bag\": 1}\nassert g == {\"shoe\": 5, \"hat\": 2} and d == {\"shoe\": 8, \"bag\": 1}\nassert merge_items({\"hat\": 2, \"shoe\": 5}, d, 10) == merge_items({\"shoe\": 5, \"hat\": 2}, d, 10)\nprint(m)"
+        }
+      ],
+      "explanation": "Addition is commutative and min with a constant is applied per SKU, so the result is independent of order. In the service the merge also happens under sorted locks, once per idempotency key, and moves the guest cart to MERGED."
+    },
+    {
+      "id": "e3",
+      "title": "Spot the stock bug",
+      "difficulty": 2,
+      "kind": "debug",
+      "objective": "Find the check-then-act flaw in a reserve function.",
+      "concepts": [
+        "reservation",
+        "atomicity",
+        "oversell"
+      ],
+      "statement": "A service does: `avail = read_available(sku); if avail >= qty: write_reserved(sku, +qty)`. Under load it oversells. Explain why and give the repo's fix.",
+      "hints": [
+        "Two requests can read the same avail.",
+        "Where should the check live?",
+        "What also protects against duplicate delivery?"
+      ],
+      "expected": "A named race and a single conditional update.",
+      "checklist": [
+        "Check and increment in one transaction",
+        "Idempotency on the line id",
+        "Cached read is not authority"
+      ],
+      "solution": [
+        {
+          "t": "md",
+          "text": "Two requests can both read `avail = 3` and both reserve 3. Fix: check and increment under one serializable or conditional transaction on the SKU-location row (`available = onHand - safety - activeReserved - allocated`; `REJECTED_INSUFFICIENT_STOCK` otherwise), and make the command idempotent by line id so a retry cannot reserve twice. A previous cache read can never authorise a reservation."
+        }
+      ],
+      "explanation": "The repo says the availability check and reserved increment must occur under the same serializable or conditional transaction, and that a stale read can cause a rejected reserve but not an oversell."
+    },
+    {
+      "id": "e4",
+      "title": "Design checkout for a multi-warehouse basket",
+      "difficulty": 3,
+      "kind": "design",
+      "objective": "Design reservation, payment and compensation for a basket that spans two warehouses.",
+      "concepts": [
+        "saga",
+        "compensation",
+        "UNKNOWN",
+        "idempotency"
+      ],
+      "statement": "A basket has one line in warehouse A and one in warehouse B (different inventory shards). Design the sequence from the order commit to confirmation, including keys, what happens if line B is out of stock, and what happens if the payment authorisation times out after both lines are held.",
+      "hints": [
+        "Reserve lines in a deterministic order under one intent with sub-keys.",
+        "Stock failure should happen before any charge.",
+        "What do you do with the held lines on payment decline?"
+      ],
+      "expected": "A sequence with keys, a compensation rule and the UNKNOWN rule.",
+      "checklist": [
+        "Order committed PENDING with outbox first",
+        "Deterministic order and stable sub-keys",
+        "Compensation releases acquired lines once",
+        "Payment timeout is UNKNOWN and reconciled by the same key"
+      ],
+      "solution": [
+        {
+          "t": "md",
+          "text": "1. Commit the order as `PENDING` with event and outbox. 2. Create a reservation intent keyed by order id; reserve lines in sorted stock-key order with keys like `<order>:reserve:A` and `<order>:reserve:B`. 3. If B fails, release A with a stable compensation key and cancel the order before any charge. 4. With both held, authorise with `<order>:authorize:v1`. Decline: release both held lines (idempotent), mark `PAYMENT_FAILED`. Timeout: mark `AUTHORIZING_UNKNOWN`; keep both holds until their expiry window allows, query the PSP by the same key and callbacks; when success is proven, confirm; when failure is proven, compensate. 5. Reconciliation compares every non-terminal reference with provider and inventory truth."
+        }
+      ],
+      "explanation": "This mirrors the repo's multi-line saga and OMS saga: stable keys make each step a no-op on replay, deterministic ordering avoids deadlock, and UNKNOWN is never read as success or failure.",
+      "extra": "What should the hold expiry on the reservations be relative to the payment deadline, and what happens if the hold expires while payment is UNKNOWN?"
+    }
+  ],
+  "interview": [
+    {
+      "id": "i1",
+      "level": 1,
+      "type": "scenario",
+      "question": "Design a shopping cart that works across devices and survives retries.",
+      "hint": "Version, idempotency, absolute quantity.",
+      "answer": "Store each cart as a versioned aggregate. Use `PUT /carts/{id}/items/{sku}` with an absolute quantity, `If-Match` on the cart version and an idempotency key. In one transaction check the key, compare the version, upsert or delete the item, bump the version and TTL, write an outbox event and store the response. A stale version returns 409 with the current cart; a retry with the same key returns the stored response. Price and stock are display decoration only.",
+      "keyPoints": [
+        "Versioned aggregate",
+        "Absolute quantities",
+        "If-Match plus idempotency key in one transaction",
+        "409 returns current cart",
+        "No stock or price promise"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Last-write-wins by device timestamp",
+          "why": "Device clocks are untrusted and updates can be lost."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How do you merge a guest cart on login?",
+          "a": "Sorted locks, union by SKU with a capped sum, mark guest MERGED, idempotent per key; never delete the source before the destination commits."
+        },
+        {
+          "q": "Where do prices come from?",
+          "a": "Observed price for display; authoritative repricing at checkout."
+        }
+      ]
+    },
+    {
+      "id": "i2",
+      "level": 2,
+      "type": "conceptual",
+      "question": "How do you serve a product catalog with 100,000 reads per second and keep search fresh?",
+      "hint": "Write model versus read models.",
+      "answer": "Keep a strongly consistent, typed, versioned write model. A transactional outbox emits product-changed events with a version. Projectors re-read the aggregate at or beyond that version and conditionally write a denormalised document, search and category entries only if `source_version` is newer. Reads hit CDN and Redis with versioned keys. At 100,000 reads/s of 20 KB documents the origin payload would be 2 GB/s, so caching and compression are essential.",
+      "keyPoints": [
+        "Write model vs disposable read models",
+        "Outbox and versioned conditional writes",
+        "Re-read the aggregate rather than apply patches",
+        "CDN and cache math: 100,000 x 20 KB = 2 GB/s"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Query the primary SQL database for every read",
+          "why": "It cannot absorb the read rate and couples reads to writes."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How do you keep an unpublished product from appearing?",
+          "a": "Tombstone first, API policy check on read, then remove from search and cache; keep history so delayed events cannot republish."
+        },
+        {
+          "q": "What if the read model is missing?",
+          "a": "A rate-limited fallback to the primary aggregate for detail; search does not scan SQL."
+        }
+      ]
+    },
+    {
+      "id": "i3",
+      "level": 2,
+      "type": "scenario",
+      "question": "Design stock reservation so you never oversell, and explain how expiry works.",
+      "hint": "Conserved counters and conditional transitions.",
+      "answer": "Per SKU-location keep `onHand`, `safetyStock`, `activeReserved`, `allocated`. Reserve checks `onHand - safety - reserved - allocated >= qty` and increments `activeReserved` in the same transaction, idempotent by line id. Commit moves reserved to allocated, ship decrements allocated and onHand, release or expiry decrements reserved. Expiry uses durable time buckets plus an overdue sweeper and runs the same conditional transition, so duplicate or late expiry cannot release a committed order.",
+      "keyPoints": [
+        "Check and increment atomically",
+        "Idempotent by stable id",
+        "Transitions are state-guarded",
+        "Durable expiry plus sweeper",
+        "Cached availability is only a hint"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Read the available count from a cache then decrement",
+          "why": "A stale read can pass the check twice."
+        }
+      ],
+      "followups": [
+        {
+          "q": "A basket spans several shards?",
+          "a": "A saga with deterministic ordering and compensation, not two-phase commit unless justified."
+        },
+        {
+          "q": "Hot SKU?",
+          "a": "Admission control, batching, and escrow buckets; never independent salted counters."
+        }
+      ]
+    },
+    {
+      "id": "i4",
+      "level": 3,
+      "type": "scenario",
+      "question": "An order's payment authorisation timed out. Walk through the order service's behaviour.",
+      "hint": "UNKNOWN, stable key, compensation.",
+      "answer": "The saga persisted the step and the stable key `<order>:authorize:v1` before the call. On timeout the order's payment sub-state becomes `AUTHORIZING_UNKNOWN` and the overall state stays pending. The saga queries the PSP with the same key, accepts signed callbacks and reconciles provider reports. Proven success leads to `CONFIRMED`; proven failure releases the inventory reservation idempotently and marks payment failed. A new authorisation is never issued just because the old one timed out.",
+      "keyPoints": [
+        "Persist step and key before the call",
+        "UNKNOWN sub-state",
+        "Query by the same key",
+        "Compensation on proven failure only",
+        "Reconciliation for stragglers"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Release stock and retry the charge",
+          "why": "Both the first and the second authorisation could succeed."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How do you detect stuck orders?",
+          "a": "Age by stage and sub-state, alerts on UNKNOWN age and compensation rate."
+        },
+        {
+          "q": "Orchestration or choreography?",
+          "a": "The repo picks orchestration for monetary and stock compensations needing an explicit durable plan."
+        }
+      ]
+    },
+    {
+      "id": "i5",
+      "level": 3,
+      "type": "debugging",
+      "question": "Search shows a product that was unpublished an hour ago. How do you investigate?",
+      "hint": "Ordering, tombstones, lag.",
+      "answer": "Check whether the unpublish committed and emitted an outbox event with a higher source_version, then compare the search document's `source_version` with the primary's. Look at outbox and projection lag, consumer errors, and whether a delayed older event republished it (the conditional write should prevent that). Verify the product API's policy check denies it regardless of cache. Rebuild the affected document from the aggregate and compare primary versions with read and search generations in reconciliation.",
+      "keyPoints": [
+        "Compare source versions",
+        "Outbox and consumer lag",
+        "Tombstone prevents republish",
+        "API policy check on read",
+        "Rebuild and reconcile"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Purge the cache and hope",
+          "why": "It does not fix a stale index or ordering bug."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How do you prevent it?",
+          "a": "Tombstone first, deny by authoritative policy on read, and conditional writes by source version."
+        }
+      ]
+    },
+    {
+      "id": "i6",
+      "level": 2,
+      "type": "conceptual",
+      "question": "Orchestration versus choreography for the order workflow: which and why?",
+      "hint": "Visibility and compensation.",
+      "answer": "Orchestration keeps an explicit durable plan in one component (the saga) that sends idempotent commands, records responses through the order command path, and runs compensations. It makes state, retries and stuck steps observable. Choreography lets services react to each other's events with less central coupling but obscures the overall state and failure handling. For money and stock compensation the repo chooses orchestration.",
+      "keyPoints": [
+        "Explicit durable plan",
+        "Observability of stuck states",
+        "Central coupling trade-off",
+        "Compensation is easier to reason about"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Choreography is always better because it is decoupled",
+          "why": "Failure and compensation paths become hard to see and own."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What makes the orchestrator safe to crash?",
+          "a": "Durable step state with leases, stable keys, and idempotent commands."
+        }
+      ]
+    }
+  ],
+  "flashcards": [
+    {
+      "id": "f1",
+      "kind": "concept",
+      "front": "Does adding to cart reserve stock?",
+      "back": "No. Reservation happens at checkout with an expiry; the cart never promises stock or a final price."
+    },
+    {
+      "id": "f2",
+      "kind": "definition",
+      "front": "Absolute set-quantity command",
+      "back": "A command that sets a SKU's quantity to a value (0 removes), so a retry leaves the same state."
+    },
+    {
+      "id": "f3",
+      "kind": "concept",
+      "front": "Cart 409 response",
+      "back": "A stale If-Match version returns 409 with the current cart so the client can reapply its intent."
+    },
+    {
+      "id": "f4",
+      "kind": "definition",
+      "front": "Checkout snapshot",
+      "back": "An immutable copy of cart items and promotion codes at a cart version, used to create the order."
+    },
+    {
+      "id": "f5",
+      "kind": "concept",
+      "front": "Catalog projection rule",
+      "back": "Re-read the aggregate at or beyond the event version and write only if source_version is newer."
+    },
+    {
+      "id": "f6",
+      "kind": "concept",
+      "front": "availableToPromise",
+      "back": "max(0, onHand - safetyStock - activeReserved - allocatedNotShipped)."
+    },
+    {
+      "id": "f7",
+      "kind": "concept",
+      "front": "Inventory transitions",
+      "back": "Reserve: reserved up. Commit: reserved to allocated. Ship: allocated and onHand down. Release or expire: reserved down."
+    },
+    {
+      "id": "f8",
+      "kind": "definition",
+      "front": "Escrow buckets",
+      "back": "Stock rights moved from a central bucket to regional buckets by a strongly consistent transfer so total rights never exceed stock."
+    },
+    {
+      "id": "f9",
+      "kind": "concept",
+      "front": "Payment timeout in the order saga",
+      "back": "AUTHORIZING_UNKNOWN: query by the same stable key; never issue a new authorisation just because of a timeout."
+    },
+    {
+      "id": "f10",
+      "kind": "concept",
+      "front": "Why orthogonal sub-state machines?",
+      "back": "Payment, inventory, fulfilment and return states vary independently, so one giant enum would explode; overall state is derived."
+    }
+  ]
+}

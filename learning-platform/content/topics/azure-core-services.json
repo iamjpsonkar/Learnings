@@ -1,0 +1,1505 @@
+{
+  "id": "azure-core-services",
+  "summary": "How Azure organises accounts into tenants, subscriptions and resource groups, and how its core compute, storage and database services work and differ from AWS.",
+  "minutes": 40,
+  "tags": [
+    "azure",
+    "subscriptions",
+    "resource groups",
+    "virtual machines",
+    "vmss",
+    "storage accounts",
+    "azure sql",
+    "cosmos db"
+  ],
+  "sources": [
+    {
+      "path": "Cloud-Learnings/06-azure/README.md",
+      "note": "AWS-to-Azure equivalents table, regions, zones and pricing models"
+    },
+    {
+      "path": "Cloud-Learnings/06-azure/01-account-setup/README.md",
+      "note": "Tenant, subscription, management group and resource group concepts; naming and tags"
+    },
+    {
+      "path": "Cloud-Learnings/06-azure/01-account-setup/subscriptions.md",
+      "note": "Subscription types, management group patterns, quotas, Azure Policy"
+    },
+    {
+      "path": "Cloud-Learnings/06-azure/01-account-setup/resource-groups.md",
+      "note": "Resource groups, tags, locks, design patterns, moving resources"
+    },
+    {
+      "path": "Cloud-Learnings/06-azure/04-compute/README.md",
+      "note": "Compute service selection, VM series, create, scale set, disks, cost"
+    },
+    {
+      "path": "Cloud-Learnings/06-azure/04-compute/virtual-machines.md",
+      "note": "VM lifecycle (deallocate, resize), disks, availability options, Spot"
+    },
+    {
+      "path": "Cloud-Learnings/06-azure/04-compute/vmss.md",
+      "note": "Scale sets: orchestration modes, autoscale, upgrade policies"
+    },
+    {
+      "path": "Cloud-Learnings/06-azure/05-storage/README.md",
+      "note": "Storage services overview, blob tiers, lifecycle policy, SAS, Python SDK"
+    },
+    {
+      "path": "Cloud-Learnings/06-azure/05-storage/storage-accounts.md",
+      "note": "Redundancy options, access keys vs SAS, network rules, shared-key access"
+    },
+    {
+      "path": "Cloud-Learnings/06-azure/06-databases/README.md",
+      "note": "Database service selection, Cosmos consistency levels, Redis cache-aside"
+    },
+    {
+      "path": "Cloud-Learnings/06-azure/06-databases/azure-sql.md",
+      "note": "Deployment options, service tiers, serverless, elastic pools"
+    },
+    {
+      "path": "Cloud-Learnings/06-azure/06-databases/cosmos-db.md",
+      "note": "APIs, consistency, partition keys, RU/s throughput, change feed"
+    }
+  ],
+  "recap": {
+    "summary": "Everything in Azure lives in a resource group inside a subscription inside a tenant. Compute, storage and databases each have a small set of core services with clear trade-offs (cost, redundancy, consistency). Most mistakes come from deleting or leaving things running by accident, and from using long-lived keys instead of identities.",
+    "keyPoints": [
+      "Hierarchy: tenant (Entra ID) > management groups > subscriptions > resource groups > resources.",
+      "A subscription is the billing, access (RBAC), quota and policy boundary; a resource group is the lifecycle unit.",
+      "Deleting a resource group deletes everything in it; tags on the group do not flow down by themselves.",
+      "az vm stop keeps billing compute; az vm deallocate releases it (disks are still billed).",
+      "VMSS (Flexible mode recommended in the notes) gives autoscale and rolling upgrades; plain VMs scale only by hand.",
+      "Storage redundancy: LRS < ZRS < GRS/GZRS. Prefer Entra ID auth or SAS over account keys.",
+      "Cosmos DB: choose a high-cardinality partition key that your queries filter on; Session is the usual consistency default.",
+      "Azure SQL = relational PaaS (serverless can auto-pause); PostgreSQL Flexible Server is the notes' pick for new Postgres workloads."
+    ],
+    "definitions": [
+      {
+        "term": "Tenant",
+        "meaning": "An Entra ID directory; one per organisation. Every subscription belongs to exactly one tenant."
+      },
+      {
+        "term": "Resource group",
+        "meaning": "A logical container for related resources in one subscription; the unit of lifecycle and a scope for RBAC."
+      },
+      {
+        "term": "Deallocate",
+        "meaning": "Stop a VM and release its compute so compute billing ends; attached disks keep costing money."
+      },
+      {
+        "term": "Storage account",
+        "meaning": "The parent resource that holds Blob, Files, Queue and Table services under one name and redundancy setting."
+      },
+      {
+        "term": "Partition key (Cosmos DB)",
+        "meaning": "The document property that decides which physical partition stores an item; it should spread data and match your query filter."
+      },
+      {
+        "term": "RU/s",
+        "meaning": "Request Units per second: Cosmos DB's currency for throughput."
+      }
+    ]
+  },
+  "sections": [
+    {
+      "id": "intro",
+      "kind": "intro",
+      "title": "Azure in one page",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Azure is Microsoft's cloud. The repository notes describe it as the second-largest cloud, strong in enterprise Windows and Active Directory workloads, hybrid connectivity and .NET. If you already know AWS, the notes' equivalents table is the fastest on-ramp:"
+        },
+        {
+          "t": "compare",
+          "title": "AWS to Azure for this lesson",
+          "columns": [
+            "AWS",
+            "Azure"
+          ],
+          "rows": [
+            {
+              "label": "Accounts",
+              "cells": [
+                "Organizations + accounts",
+                "Management groups + subscriptions"
+              ]
+            },
+            {
+              "label": "VMs / scaling",
+              "cells": [
+                "EC2 / Auto Scaling group",
+                "Virtual Machines / VM Scale Sets (VMSS)"
+              ]
+            },
+            {
+              "label": "Object / block / file",
+              "cells": [
+                "S3 / EBS / EFS",
+                "Blob Storage / Managed Disks / Azure Files"
+              ]
+            },
+            {
+              "label": "Relational",
+              "cells": [
+                "RDS",
+                "Azure SQL, Azure Database for PostgreSQL"
+              ]
+            },
+            {
+              "label": "NoSQL / cache",
+              "cells": [
+                "DynamoDB / ElastiCache",
+                "Cosmos DB / Azure Cache for Redis"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "title": "How to read this lesson",
+          "text": "Sections marked *repo* follow the notes under `Cloud-Learnings/06-azure/`. Sections marked *supplement* add general background. Provider limits, prices and SKU names change: wherever this lesson mentions them, **check current docs** before relying on them."
+        }
+      ]
+    },
+    {
+      "id": "why",
+      "kind": "why",
+      "title": "Why the core services matter",
+      "level": "beginner",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "- **One mental model unlocks the rest.** Identity, networking, containers and monitoring in later lessons all hang off the same hierarchy of tenant, subscription and resource group.\n- **Cost surprises are structural.** A stopped-but-not-deallocated VM, a forgotten disk or a Cosmos container with too many RU/s keeps billing. Knowing the model tells you where to look.\n- **Blast radius is a design choice.** Where you draw subscription and resource-group lines decides who can change what, and what one `az group delete` can destroy."
+        }
+      ]
+    },
+    {
+      "id": "hierarchy",
+      "kind": "concepts",
+      "title": "The Azure hierarchy",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Azure organises everything in a tree. Governance (RBAC, Azure Policy) applies at a level and is inherited by everything below it. The tree matters more than any single service."
+        },
+        {
+          "t": "diagram",
+          "title": "Tenant to resource",
+          "direction": "TB",
+          "nodes": [
+            {
+              "id": "tenant",
+              "label": "Tenant (Entra ID)",
+              "detail": "The identity directory for the organisation. One per organisation; each subscription belongs to exactly one tenant.",
+              "group": "identity"
+            },
+            {
+              "id": "mg",
+              "label": "Management group",
+              "detail": "A container for subscriptions used to apply RBAC and Policy across many of them. A root management group is auto-created per tenant.",
+              "group": "governance"
+            },
+            {
+              "id": "subprod",
+              "label": "Subscription: prod",
+              "detail": "Billing, access, quota and policy boundary for production workloads.",
+              "group": "governance"
+            },
+            {
+              "id": "subdev",
+              "label": "Subscription: dev",
+              "detail": "A separate subscription gives dev its own bill, quotas and permissions.",
+              "group": "governance"
+            },
+            {
+              "id": "rg",
+              "label": "Resource group",
+              "detail": "A logical container for resources that are deployed, updated and deleted together.",
+              "group": "workload"
+            },
+            {
+              "id": "res",
+              "label": "Resources",
+              "detail": "The deployable things: VMs, storage accounts, databases and so on.",
+              "group": "workload"
+            }
+          ],
+          "edges": [
+            [
+              "tenant",
+              "mg",
+              "contains"
+            ],
+            [
+              "mg",
+              "subprod",
+              ""
+            ],
+            [
+              "mg",
+              "subdev",
+              ""
+            ],
+            [
+              "subprod",
+              "rg",
+              ""
+            ],
+            [
+              "rg",
+              "res",
+              ""
+            ]
+          ],
+          "caption": "Click a node to see what it is for."
+        },
+        {
+          "t": "compare",
+          "title": "Which boundary does what?",
+          "columns": [
+            "Subscription",
+            "Resource group",
+            "Management group"
+          ],
+          "rows": [
+            {
+              "label": "Primary job",
+              "cells": [
+                "Billing, access and quota boundary",
+                "Lifecycle container",
+                "Governance across subscriptions"
+              ]
+            },
+            {
+              "label": "RBAC scope",
+              "cells": [
+                "Yes",
+                "Yes",
+                "Yes"
+              ]
+            },
+            {
+              "label": "Deleting it",
+              "cells": [
+                "Cancels the subscription",
+                "Deletes every resource inside",
+                "Does not delete subscriptions"
+              ]
+            },
+            {
+              "label": "Location",
+              "cells": [
+                "Not applicable",
+                "Stores metadata only; resources inside may be in other regions",
+                "Not applicable"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "reveal",
+          "prompt": "Your team wants prod and dev to have separate bills and separate vCPU quotas. Do you need separate resource groups or separate subscriptions?",
+          "hint": "Which boundary owns billing and quotas?",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "**Separate subscriptions.** The notes list billing, access control, quotas and policy as subscription-level properties. Resource groups only help with lifecycle, RBAC and tagging inside one subscription. The notes call environment-per-subscription the cleanest pattern for most organisations."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "resource-groups",
+      "kind": "concepts",
+      "title": "Resource groups, tags, locks and names",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "A resource group has a **location**, but that only says where its metadata is stored; resources inside can live in other regions. Three tools keep a growing estate manageable: **names** (readable and searchable), **tags** (cost allocation and automation), and **locks** (protection from accidents)."
+        },
+        {
+          "t": "code",
+          "lang": "text",
+          "caption": "The naming pattern recommended in the notes (Cloud Adoption Framework)",
+          "code": "{resource-type}-{workload}-{environment}-{region}-{instance}\n\nrg-my-app-prod-eastus          resource group\nvnet-my-app-prod-eastus-001    virtual network\nvm-my-app-prod-eastus-001      virtual machine\nstmyappprodeastus              storage account (no hyphens, max 24 chars)\nkv-my-app-prod-eastus          key vault",
+          "file": "Cloud-Learnings/06-azure/01-account-setup/README.md"
+        },
+        {
+          "t": "compare",
+          "title": "Resource lock types",
+          "columns": [
+            "CanNotDelete",
+            "ReadOnly"
+          ],
+          "rows": [
+            {
+              "label": "Create",
+              "cells": [
+                "Allowed",
+                "Blocked"
+              ]
+            },
+            {
+              "label": "Update",
+              "cells": [
+                "Allowed",
+                "Blocked"
+              ]
+            },
+            {
+              "label": "Delete",
+              "cells": [
+                "Blocked",
+                "Blocked"
+              ]
+            },
+            {
+              "label": "Typical use",
+              "cells": [
+                "Production groups: stop accidental deletion",
+                "Freeze a resource group entirely"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "tabs",
+          "tabs": [
+            {
+              "label": "By environment",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "`rg-my-app-dev-eastus`, `rg-my-app-staging-eastus`, `rg-my-app-prod-eastus`. Simplest layout; the notes call it the simplest pattern."
+                }
+              ]
+            },
+            {
+              "label": "By lifecycle",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "Long-lived pieces (hub network, monitoring) get their own groups, separate from the app group and from the database group. Things that change at different speeds are not deleted together by accident."
+                }
+              ]
+            },
+            {
+              "label": "By team",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "`rg-backend-api-prod-eastus`, `rg-data-pipelines-prod-eastus`, and so on. Maps ownership to RBAC scopes."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "tip",
+          "text": "Rule of thumb from the notes: put resources that are deployed, updated and deleted together in the same resource group."
+        }
+      ]
+    },
+    {
+      "id": "compute",
+      "kind": "concepts",
+      "title": "Compute: VMs and scale sets",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "**Virtual Machines** give you full OS control (IaaS). A **VM Scale Set (VMSS)** manages a group of identical VMs that can scale automatically; the notes call it the Azure equivalent of an AWS Auto Scaling group. VM size names follow `{Series}{Version}{Sub-type}_{vCPUs}`, for example `Standard_D4s_v5`: D series, v5, 4 vCPUs. Series: B burstable (dev/test), D general purpose, E memory, F compute, L storage, M very large memory, N GPU."
+        },
+        {
+          "t": "compare",
+          "title": "VM vs VMSS",
+          "columns": [
+            "Individual VM",
+            "VM Scale Set"
+          ],
+          "rows": [
+            {
+              "label": "Scaling",
+              "cells": [
+                "Manual",
+                "Manual or autoscale rules (for example CPU > 70 percent for 5 minutes)"
+              ]
+            },
+            {
+              "label": "Rolling image upgrades",
+              "cells": [
+                "You orchestrate them",
+                "Upgrade policy: Automatic, Rolling or Manual"
+              ]
+            },
+            {
+              "label": "Load balancing",
+              "cells": [
+                "Configure separately",
+                "Integrates with Azure Load Balancer / Application Gateway"
+              ]
+            },
+            {
+              "label": "Best for",
+              "cells": [
+                "Pets, one-offs, lift-and-shift",
+                "Stateless fleets behind a load balancer"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "vm-lifecycle",
+      "kind": "how",
+      "title": "How a VM changes state",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "stepper",
+          "title": "Resizing a VM safely",
+          "diagram": {
+            "direction": "LR",
+            "nodes": [
+              {
+                "id": "running",
+                "label": "Running",
+                "detail": "VM is up and compute is billed.",
+                "group": "up"
+              },
+              {
+                "id": "dealloc",
+                "label": "Deallocated",
+                "detail": "Compute released; no compute billing; disks still billed.",
+                "group": "down"
+              },
+              {
+                "id": "resized",
+                "label": "New size set",
+                "detail": "az vm resize changes the VM size while it is deallocated.",
+                "group": "down"
+              },
+              {
+                "id": "started",
+                "label": "Running (new size)",
+                "detail": "az vm start brings it back on the new size.",
+                "group": "up"
+              }
+            ],
+            "edges": [
+              [
+                "running",
+                "dealloc",
+                "deallocate"
+              ],
+              [
+                "dealloc",
+                "resized",
+                "resize"
+              ],
+              [
+                "resized",
+                "started",
+                "start"
+              ]
+            ]
+          },
+          "steps": [
+            {
+              "title": "Start state",
+              "text": "The VM is running as Standard_D2s_v5 in the notes' example.",
+              "highlight": [
+                "running"
+              ]
+            },
+            {
+              "title": "Deallocate",
+              "text": "`az vm deallocate` stops the VM and releases compute. The notes' resize procedure always deallocates first.",
+              "highlight": [
+                "running",
+                "dealloc"
+              ]
+            },
+            {
+              "title": "Resize",
+              "text": "`az vm resize --size Standard_D4s_v5` applies the new size while the VM is deallocated.",
+              "highlight": [
+                "dealloc",
+                "resized"
+              ]
+            },
+            {
+              "title": "Start",
+              "text": "`az vm start` boots it on the new size. Disks were never detached, so data is intact.",
+              "highlight": [
+                "resized",
+                "started"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "title": "Stop is not the same as deallocate",
+          "text": "I checked `az vm stop --help` in Azure CLI 2.87.0: it says the VM continues to be billed, and points to `az vm deallocate` to avoid that. Use deallocate for dev VMs you want to stop paying compute for. Disks are billed either way."
+        },
+        {
+          "t": "reveal",
+          "prompt": "Why does the notes' VMSS example use `--zones 1 2 3` and not a single zone?",
+          "hint": "What happens to a fleet confined to one datacenter?",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "Availability Zones are physically separate datacenters in a region. Spreading instances over zones 1, 2 and 3 means one datacenter failure leaves two thirds of the fleet running. Availability sets are called legacy in the notes; they spread VMs across racks inside one datacenter, which is weaker."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "storage",
+      "kind": "concepts",
+      "title": "Storage accounts",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "A **storage account** is the parent for Blob, Files, Queue and Table. Its **redundancy** (how many copies, where) is set on the account, and the account name becomes part of every URL, which is why names are globally unique, lowercase, hyphen-free and at most 24 characters in the notes."
+        },
+        {
+          "t": "compare",
+          "title": "Redundancy options",
+          "columns": [
+            "LRS",
+            "ZRS",
+            "GRS",
+            "GZRS"
+          ],
+          "rows": [
+            {
+              "label": "Copies",
+              "cells": [
+                "3 in one datacenter",
+                "3 across 3 zones in one region",
+                "LRS + async copy to paired region",
+                "ZRS + async copy to paired region"
+              ]
+            },
+            {
+              "label": "Survives",
+              "cells": [
+                "Disk/rack failure",
+                "A zone outage",
+                "A regional disaster (after failover)",
+                "A zone outage and a regional disaster"
+              ]
+            },
+            {
+              "label": "The notes' take",
+              "cells": [
+                "Cheapest",
+                "Recommended default",
+                "Adds DR",
+                "Highest durability"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "compare",
+          "title": "Ways to give an app access",
+          "columns": [
+            "Account key",
+            "SAS token",
+            "Entra ID (managed identity)"
+          ],
+          "rows": [
+            {
+              "label": "Scope",
+              "cells": [
+                "Full account access",
+                "Limited by permissions, resource and expiry",
+                "Whatever RBAC role is granted"
+              ]
+            },
+            {
+              "label": "Secret to leak",
+              "cells": [
+                "Yes, long-lived",
+                "Yes, but time-limited",
+                "None stored in the app"
+              ]
+            },
+            {
+              "label": "Notes' advice",
+              "cells": [
+                "Use with caution; can be disabled",
+                "Good for sharing a single blob briefly",
+                "Most secure; disable shared-key access to enforce it"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "code",
+          "lang": "bash",
+          "caption": "A hardened account from the notes: TLS 1.2, no anonymous blobs, no shared key",
+          "file": "Cloud-Learnings/06-azure/05-storage/storage-accounts.md",
+          "code": "az storage account create \\\n    --resource-group rg-my-app-prod-eastus \\\n    --name stmyappprodeastus \\\n    --location eastus \\\n    --sku Standard_ZRS \\\n    --kind StorageV2 \\\n    --access-tier Hot \\\n    --https-only true \\\n    --min-tls-version TLS1_2 \\\n    --allow-blob-public-access false\n\naz storage account update \\\n    --resource-group rg-my-app-prod-eastus \\\n    --name stmyappprodeastus \\\n    --allow-shared-key-access false"
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "title": "Check the redundancy tables in the notes",
+          "text": "The two storage notes disagree. `05-storage/README.md` lists availability (LRS 99.9 percent, ZRS 99.99 percent). `05-storage/storage-accounts.md` puts figures like 99.9999999 percent and 99.99999999999999 percent under a column titled SLA. Those look like **durability** figures, not availability SLAs. Check current Microsoft docs for both before quoting either."
+        },
+        {
+          "t": "expand",
+          "title": "Blob access tiers and lifecycle rules",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "The notes list four tiers: **Hot** (frequent access), **Cool** (about 30+ days), **Cold** (about 90+ days) and **Archive** (about 180+ days, hours to rehydrate). Colder tiers cost less to store and more to read. A **lifecycle management policy** moves or deletes blobs by age automatically, for example Cool after 30 days, Archive after 90, delete after 365, as in the notes' JSON policy. Minimum retention periods and prices change: check current docs."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "databases",
+      "kind": "concepts",
+      "title": "Databases: pick by workload",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "compare",
+          "title": "Four managed data services",
+          "columns": [
+            "Azure SQL Database",
+            "PostgreSQL Flexible Server",
+            "Cosmos DB",
+            "Azure Cache for Redis"
+          ],
+          "rows": [
+            {
+              "label": "Model",
+              "cells": [
+                "Relational (SQL Server engine)",
+                "Relational (PostgreSQL)",
+                "Multi-model NoSQL; NoSQL (JSON) API is native",
+                "In-memory key-value cache"
+              ]
+            },
+            {
+              "label": "AWS analogue",
+              "cells": [
+                "RDS SQL Server",
+                "RDS / Aurora PostgreSQL",
+                "DynamoDB",
+                "ElastiCache"
+              ]
+            },
+            {
+              "label": "Scaling idea",
+              "cells": [
+                "vCore tiers, serverless auto-pause, elastic pools",
+                "Server SKU and storage size; read replicas",
+                "RU/s throughput plus partitioning; autoscale",
+                "Pick SKU: Basic, Standard, Premium"
+              ]
+            },
+            {
+              "label": "Good for",
+              "cells": [
+                "SQL Server apps, transactional data",
+                "New relational workloads",
+                "Global, high-scale, flexible-schema data",
+                "Caching, sessions, rate limiting"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "md",
+          "text": "**Cosmos DB** lets you trade consistency for latency with five levels. The notes list them from strongest to weakest:"
+        },
+        {
+          "t": "md",
+          "text": "| Level | Guarantee | Latency | Example |\n|---|---|---|---|\n| **Strong** | Always the latest write | Highest | Financial transactions |\n| **Bounded Staleness** | Lag bounded by K operations or time T | High | Leader-follower with bounded lag |\n| **Session** | Read-your-writes within a client session | Medium (the default) | Cart, profile |\n| **Consistent Prefix** | Reads never see out-of-order writes | Low | Social feeds |\n| **Eventual** | No ordering guarantee | Lowest | Counters, likes |"
+        },
+        {
+          "t": "md",
+          "text": "A Cosmos **container** needs a **partition key** such as `/customerId`. Each distinct value forms a logical partition, and queries that pass the partition key avoid fanning out across partitions. A good key has many distinct values and appears in your most common filters."
+        },
+        {
+          "t": "reveal",
+          "prompt": "An `orders` container is almost always read as \"all orders for one customer\". Is `/customerId` or `/orderStatus` the better partition key?",
+          "hint": "Count distinct values, and look at the query filter.",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "`/customerId`. It has many values (even spread), and the common query filters on it, so one partition answers it. `/orderStatus` has only a few values: data piles into a handful of partitions (hot partitions) and the customer query would need to scan across all of them."
+            }
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "title": "Autoscale range disagrees between two notes",
+          "text": "`06-databases/README.md` says an autoscale container with max 10,000 RU/s scales 100 to 10,000 RU/s. `06-databases/cosmos-db.md` says the same setting scales 1000 to 10000 RU/s. As I understand the Cosmos autoscale model the floor is 10 percent of the maximum, which matches cosmos-db.md (verify in current docs)."
+        }
+      ]
+    },
+    {
+      "id": "code",
+      "kind": "code",
+      "title": "Hands-on: names you can check in code",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Naming mistakes only show up when you deploy. A tiny helper can enforce the notes' pattern and the storage-account rules before anything is created. The storage rules used here (3 to 24 characters, lowercase letters and digits only) match the notes' \"no hyphens, max 24 chars\"; the 3-character minimum and lowercase rule are general Azure knowledge, so check current docs."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "caption": "Build CAF-style names and validate a storage account name",
+          "code": "import logging\nimport re\n\nlogging.basicConfig(level=logging.INFO, format='%(levelname)s %(message)s')\nlog = logging.getLogger('naming')\n\ndef build_name(rtype, workload, env, region, instance=None):\n    parts = [rtype, workload, env, region] + ([instance] if instance else [])\n    name = '-'.join(parts)\n    log.info('built name=%s', name)\n    return name\n\ndef valid_storage_name(name):\n    ok = re.fullmatch(r'[a-z0-9]{3,24}', name) is not None\n    log.info('storage name=%s valid=%s', name, ok)\n    return ok\n\nassert build_name('rg', 'my-app', 'prod', 'eastus') == 'rg-my-app-prod-eastus'\nassert build_name('vm', 'my-app', 'prod', 'eastus', '001') == 'vm-my-app-prod-eastus-001'\nassert valid_storage_name('stmyappprodeastus')\nassert not valid_storage_name('st-my-app-prod')    # hyphens not allowed\nassert not valid_storage_name('StMyApp')            # uppercase not allowed\nassert not valid_storage_name('s' * 25)             # too long\nprint('ok')"
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "caption": "How Cosmos autoscale bounds relate to the maximum",
+          "code": "def autoscale_range(max_rus):\n    # Autoscale scales between 10 percent of the maximum and the maximum.\n    return max_rus // 10, max_rus\n\nlow, high = autoscale_range(10000)\nprint(low, high)  # 1000 10000\nassert (low, high) == (1000, 10000)"
+        },
+        {
+          "t": "reveal",
+          "prompt": "Why does the lifecycle JSON in the notes filter on `blobTypes: [\"blockBlob\"]` and a `prefixMatch`?",
+          "hint": "What would happen without a filter on a container that holds live data?",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "Without a prefix filter the rule would apply to every block blob in the account, including data you still read daily, and could archive or delete it. The filter scopes the rule to paths such as `logs/` and `backups/` that are really cold."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mistakes",
+      "kind": "mistakes",
+      "title": "Common mistakes",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Most Azure incidents at this level come from deletion, billing and credential mistakes: assuming a tag or a stop does more than it does, and sharing keys that never expire. The interactive list covers each one."
+        }
+      ]
+    },
+    {
+      "id": "best-practices",
+      "kind": "best-practices",
+      "title": "Best practices",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "- One subscription per environment or team; management groups to apply Policy and RBAC above them.\n- Follow one naming pattern and require tags (Environment, CostCenter, Team) with Azure Policy.\n- Put a `CanNotDelete` lock on production resource groups.\n- Deploy VMs across zones; prefer VMSS for stateless fleets; use cloud-init (`--custom-data`) to bootstrap.\n- Default storage to ZRS, disable anonymous blob access, use private endpoints and Entra ID auth where you can.\n- Disable public network access on databases and use private endpoints (the notes do this for SQL and Cosmos).\n- Never paste real passwords into commands. The databases README shows a literal sample password for brevity; use a generated secret and a vault instead."
+        }
+      ]
+    },
+    {
+      "id": "advanced",
+      "kind": "advanced",
+      "title": "Going deeper",
+      "level": "advanced",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "expand",
+          "title": "Broken shell continuations in the compute notes",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "In `04-compute/virtual-machines.md` (Creating a VM and Spot VMs) and `04-compute/vmss.md`, some lines end with a backslash followed by spaces and a `# comment`, for example `--eviction-policy Deallocate \\   # Deallocate | Delete`. In bash a line continuation needs the backslash to be the **last** character. I ran a small script reproducing the pattern: the shell passed an empty argument and then tried to run the next line (`--b`) as a command, giving `command not found`. Move comments to their own line before copying these commands."
+            },
+            {
+              "t": "code",
+              "lang": "bash",
+              "caption": "Broken and fixed",
+              "code": "# Broken: backslash is not the last character, so the command ends here\naz vm create --name demo \\   # comment\n    --zone 1\n\n# Fixed: no trailing comment after the backslash\n# comment above the command\naz vm create --name demo \\\n    --zone 1"
+            }
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "CLI flags that did not match Azure CLI 2.87.0",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "Checked with `--help` on Azure CLI 2.87.0 (your version may differ): `az account management-group create` accepts `--parent` (`-p`), not the `--parent-id` shown in `01-account-setup/README.md`. `az vmss create` has no `--no-public-ip` option, which `04-compute/vmss.md` uses. The disk SKU is `StandardSSD_LRS`; `05-storage/README.md` writes `Standard_SSD_LRS` in a comment (`04-compute/virtual-machines.md` has it right)."
+            }
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "Shared keys, SAS and what disabling shared-key access breaks",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "`--allow-shared-key-access false` forces Entra ID authorisation. Code that signs a SAS with the account key (like `generate_blob_sas(..., account_key=...)` in the notes' Python examples) then stops working. The usual replacement is a user-delegation SAS signed with an Entra ID credential. This is background beyond the notes: confirm details in the Azure Storage docs."
+            }
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "VMSS orchestration modes",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "The notes recommend **Flexible** orchestration (mixed VM types, zone flexibility) and describe **Uniform** as identical VMs at the highest scale (their stated limit is 1000 instances; check current docs). Upgrade policies: **Automatic**, **Rolling** (you set batch size and unhealthy percentages) or **Manual**."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "related",
+      "kind": "related",
+      "title": "Related topics",
+      "level": "beginner",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Next, *Azure Identity and Networking* covers who may touch these resources (Entra ID, RBAC, managed identities) and how traffic reaches them (VNets, NSGs, private endpoints). The AWS lesson *AWS Core Services* is the direct point of comparison."
+        }
+      ]
+    }
+  ],
+  "mistakes": [
+    {
+      "id": "m1",
+      "title": "Assuming tags on a resource group reach its resources",
+      "wrong": "I tagged the resource group CostCenter=CC-1234, so every resource inside is tagged.",
+      "why": "The notes state tags on a resource group do not automatically propagate to resources.",
+      "fix": "Assign an Azure Policy that inherits the tag from the resource group, and use Resource Graph to find untagged resources."
+    },
+    {
+      "id": "m2",
+      "title": "Using az vm stop to save money",
+      "wrong": "I stopped the dev VMs overnight, so I am not paying for them.",
+      "why": "A stopped (not deallocated) VM still holds its compute allocation and continues to be billed.",
+      "fix": "Use az vm deallocate or az vm auto-shutdown, and remember disks are billed even when deallocated."
+    },
+    {
+      "id": "m3",
+      "title": "Deleting a resource group to remove one resource",
+      "wrong": "Deleting the resource group is a quick way to clean up.",
+      "why": "Deleting a group deletes every resource inside it, irreversibly.",
+      "fix": "Group by lifecycle, put a CanNotDelete lock on production groups, and delete single resources by ID."
+    },
+    {
+      "id": "m4",
+      "title": "Sharing storage account keys",
+      "wrong": "The account key is the simplest way to let the app write blobs.",
+      "why": "A key grants full access to the whole account and does not expire unless you rotate it.",
+      "fix": "Use managed identity with an RBAC role; for sharing a single blob use a short-lived SAS."
+    },
+    {
+      "id": "m5",
+      "title": "Choosing a Cosmos partition key with few values",
+      "wrong": "Partition by status or country; they are easy to reason about.",
+      "why": "Few distinct values concentrate data and traffic in a few partitions and make common queries cross-partition.",
+      "fix": "Pick a high-cardinality property that appears in your main query filter, such as customerId."
+    }
+  ],
+  "quiz": [
+    {
+      "id": "q1",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "Deleting an Azure resource group deletes all resources inside it.",
+      "answer": true,
+      "explain": "A resource group is the lifecycle unit. The notes warn that deletion removes every resource in it and is irreversible.",
+      "hint": "Why do people lock production resource groups?"
+    },
+    {
+      "id": "q2",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "Which Azure construct is the primary billing, quota and access boundary?",
+      "options": [
+        "Resource group",
+        "Subscription",
+        "Management group",
+        "Region"
+      ],
+      "answer": 1,
+      "explain": "A subscription holds the invoice, vCPU and other quotas, RBAC assignments and policy scope.",
+      "wrong": {
+        "0": "A resource group is a lifecycle container inside a subscription; it does not own billing or quotas.",
+        "2": "A management group organises subscriptions for governance; it is not itself billed.",
+        "3": "A region is where resources run, not an account boundary."
+      },
+      "hint": "Which one shows up on the invoice?"
+    },
+    {
+      "id": "q3",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "A tag applied to a resource group is automatically applied to every resource created in it.",
+      "answer": false,
+      "explain": "The notes say group tags do not propagate by themselves; you need Azure Policy (inherit tag) to copy them down.",
+      "hint": "What does the note recommend if you want inheritance?"
+    },
+    {
+      "id": "q4",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 2,
+      "prompt": "A dev VM must stop incurring compute charges overnight. Which command achieves that?",
+      "options": [
+        "az vm stop",
+        "az vm restart",
+        "az vm deallocate",
+        "az vm resize"
+      ],
+      "answer": 2,
+      "explain": "Deallocate releases compute. The Azure CLI help for az vm stop says the VM continues to be billed.",
+      "wrong": {
+        "0": "Stop powers off the OS but the VM keeps its allocation and keeps billing.",
+        "1": "Restart reboots the VM; it is still running and billed.",
+        "3": "Resize changes the size; it does not stop billing."
+      },
+      "hint": "Look at what the notes say each lifecycle command does to billing."
+    },
+    {
+      "id": "q5",
+      "type": "mcq",
+      "kind": "debug",
+      "difficulty": 2,
+      "prompt": "This command is meant to create a Spot VM but the shell reports a command-not-found error on a line starting with --max-price. What is the bug?",
+      "code": {
+        "lang": "bash",
+        "code": "az vm create \\\n    --resource-group rg-my-app-dev-eastus \\\n    --name vm-batch-spot-001 \\\n    --image Ubuntu2204 \\\n    --priority Spot \\\n    --eviction-policy Deallocate \\   # Deallocate | Delete\n    --max-price -1 \\\n    --admin-username azureuser"
+      },
+      "options": [
+        "A backslash followed by spaces and a comment does not continue the line",
+        "Spot VMs cannot use Ubuntu2204",
+        "--max-price cannot be negative",
+        "The resource group name is too long"
+      ],
+      "answer": 0,
+      "explain": "A line continuation needs the backslash as the last character. After the trailing spaces and comment the command ends, and the next line runs as its own command.",
+      "wrong": {
+        "1": "Image choice is unrelated to the shell error.",
+        "2": "The notes use -1 to mean pay up to the pay-as-you-go price.",
+        "3": "A long name would produce an Azure error, not a shell command-not-found."
+      },
+      "hint": "What must the very last character of a continued line be?"
+    },
+    {
+      "id": "q6",
+      "type": "multi",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "Which statements about Cosmos DB consistency levels are correct? Select all that apply.",
+      "options": [
+        "Session is the default level in the notes",
+        "Strong consistency has the lowest latency",
+        "Eventual consistency gives no ordering guarantee",
+        "Consistent Prefix lets readers see writes out of order"
+      ],
+      "answer": [
+        0,
+        2
+      ],
+      "explain": "Session is the recommended default, and Eventual is the weakest level with the lowest latency.",
+      "wrong": {
+        "1": "Strong is the highest-latency level because reads must reflect the latest write.",
+        "3": "Consistent Prefix guarantees reads never see out-of-order writes; it can be stale, not reordered."
+      },
+      "hint": "Order the levels from strongest to weakest."
+    },
+    {
+      "id": "q7",
+      "type": "short",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "Which resource lock type blocks deletion but still allows updates? (Give the lock type name.)",
+      "accept": [
+        "cannotdelete",
+        "can not delete",
+        "can-not-delete",
+        "cannot delete"
+      ],
+      "modelAnswer": "CanNotDelete",
+      "explain": "CanNotDelete blocks deletes only; ReadOnly additionally blocks creates and updates.",
+      "hint": "The other type is ReadOnly."
+    },
+    {
+      "id": "q8",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 3,
+      "prompt": "You are creating an orders container in Cosmos DB. Nearly every query is \"all orders for customer X\". Which partition key is best?",
+      "options": [
+        "/orderStatus (about five values)",
+        "/customerId (many distinct values, used in the query filter)",
+        "/country (a few dozen values)",
+        "A constant value so everything is in one partition"
+      ],
+      "answer": 1,
+      "explain": "A good key spreads data across many logical partitions and matches the main query filter so each query hits one partition.",
+      "wrong": {
+        "0": "Few values create hot partitions and force cross-partition queries.",
+        "2": "Better than status but still skewed, and the query does not filter on country.",
+        "3": "A single logical partition caps scale and defeats partitioning."
+      },
+      "hint": "Which property does the query filter on, and does it have many values?"
+    },
+    {
+      "id": "q9",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 3,
+      "prompt": "You set --allow-shared-key-access false on a storage account. Which existing code breaks?",
+      "options": [
+        "Uploads using DefaultAzureCredential and an RBAC role",
+        "Access through a private endpoint",
+        "Blob lifecycle management rules",
+        "Code that signs SAS URLs with the account key via generate_blob_sas(account_key=...)"
+      ],
+      "answer": 3,
+      "explain": "With shared-key access off, only Entra ID authorisation works, so key-signed SAS tokens and key-based requests are rejected.",
+      "wrong": {
+        "0": "This is the intended pattern: Entra ID plus RBAC keeps working.",
+        "1": "Network path is separate from the authentication method.",
+        "2": "Lifecycle rules run inside the service and do not use your key."
+      },
+      "hint": "What credential does generate_blob_sas sign with?"
+    },
+    {
+      "id": "q10",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "Which VMSS orchestration mode do the notes recommend?",
+      "options": [
+        "Uniform, because it has the highest scale",
+        "Manual",
+        "Flexible",
+        "Availability set mode"
+      ],
+      "answer": 2,
+      "explain": "The notes recommend Flexible for heterogeneous VMs and zone flexibility; Uniform is for identical VMs at the highest scale.",
+      "wrong": {
+        "0": "Uniform is described as the highest-scale option, not the recommended default.",
+        "1": "Manual is an upgrade policy, not an orchestration mode.",
+        "3": "Availability sets are a legacy option for single VMs, not a VMSS orchestration mode."
+      },
+      "hint": "Which one allows mixed VM types?"
+    }
+  ],
+  "exercises": [
+    {
+      "id": "e1",
+      "title": "Lay out subscriptions and resource groups",
+      "difficulty": 1,
+      "kind": "design",
+      "objective": "Choose a hierarchy and names that match the notes' patterns.",
+      "concepts": [
+        "management groups",
+        "resource groups",
+        "naming"
+      ],
+      "statement": "A team runs two apps, `orders` and `search`, each with dev and prod environments, plus a shared monitoring workspace. Sketch the management groups, subscriptions and resource groups, and give the prod resource group and prod storage account names using the notes' naming pattern (region eastus).",
+      "hints": [
+        "The notes' cleanest pattern is environment-per-subscription.",
+        "Long-lived shared items get their own lifecycle group.",
+        "Storage account names cannot contain hyphens."
+      ],
+      "expected": "A tree with a platform group for shared services, prod and non-prod management groups, one subscription per app/environment, and valid names.",
+      "checklist": [
+        "Prod and non-prod are in separate subscriptions",
+        "Shared monitoring has its own resource group",
+        "Names follow type-workload-env-region",
+        "Storage account name has no hyphens and is at most 24 characters"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "text",
+          "code": "mg-root\n+-- mg-platform\n|   +-- sub-platform-shared      rg-platform-monitoring-eastus\n+-- mg-production\n|   +-- sub-orders-prod          rg-orders-prod-eastus, rg-orders-data-prod-eastus\n|   +-- sub-search-prod          rg-search-prod-eastus\n+-- mg-nonprod\n    +-- sub-orders-dev\n    +-- sub-search-dev\n\nResource group : rg-orders-prod-eastus\nStorage account: stordersprodeastus"
+        }
+      ],
+      "explanation": "Separate subscriptions give separate bills, quotas and permissions. Shared items such as monitoring live longer than any app, so they sit in their own group. Splitting data into its own group separates its lifecycle from the app's.",
+      "extra": "Which Azure Policy would you assign at mg-production to require an Environment tag?"
+    },
+    {
+      "id": "e2",
+      "title": "Fix the broken VM script",
+      "difficulty": 2,
+      "kind": "debug",
+      "objective": "Spot shell syntax problems that look like Azure problems.",
+      "concepts": [
+        "shell continuation",
+        "az vm create",
+        "private VMs"
+      ],
+      "statement": "You copy this snippet from the notes. It is meant to create a VM with no public IP. It fails. Find the problem and rewrite it so it works in bash.",
+      "starter": {
+        "lang": "bash",
+        "code": "az vm create \\\n    --resource-group rg-my-app-prod-eastus \\\n    --name vm-my-app-prod-001 \\\n    --image Ubuntu2204 \\\n    --size Standard_D2s_v5 \\\n    --admin-username azureuser \\\n    --ssh-key-values ~/.ssh/id_rsa.pub \\\n    --public-ip-address \"\"          \\     # No public IP\n    --zone 1 \\                            # Availability Zone 1\n    --os-disk-size-gb 64"
+      },
+      "hints": [
+        "What is the last character of each continued line?",
+        "Where can a comment go?",
+        "Run the fixed command with echo in front to see the arguments."
+      ],
+      "expected": "Each continued line ends with a lone backslash and comments are on their own lines.",
+      "checklist": [
+        "No text after any trailing backslash",
+        "Comments moved above the command or deleted",
+        "All flags still present"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "bash",
+          "code": "# No public IP; the VM sits in availability zone 1\naz vm create \\\n    --resource-group rg-my-app-prod-eastus \\\n    --name vm-my-app-prod-001 \\\n    --image Ubuntu2204 \\\n    --size Standard_D2s_v5 \\\n    --admin-username azureuser \\\n    --ssh-key-values ~/.ssh/id_rsa.pub \\\n    --public-ip-address \"\" \\\n    --zone 1 \\\n    --os-disk-size-gb 64"
+        }
+      ],
+      "explanation": "Bash only continues a line when the backslash is the final character. Anything after it, even spaces, ends the command, so the next line becomes a separate (invalid) command.",
+      "extra": "Why should you also check that your subnet has an NSG when you drop the public IP?"
+    },
+    {
+      "id": "e3",
+      "title": "Validate storage account names",
+      "difficulty": 2,
+      "kind": "implementation",
+      "objective": "Encode naming rules as a testable function.",
+      "concepts": [
+        "naming",
+        "storage accounts",
+        "validation"
+      ],
+      "statement": "Write `valid_storage_name(name)` returning True only for names of 3 to 24 characters containing lowercase letters and digits only.",
+      "starter": {
+        "lang": "python",
+        "code": "def valid_storage_name(name):\n    # your code here\n    pass\n\nassert valid_storage_name('stmyappprodeastus')\nassert not valid_storage_name('st-my-app')\nassert not valid_storage_name('ab')\nassert not valid_storage_name('A' * 5)"
+      },
+      "hints": [
+        "A regular expression with fullmatch is short.",
+        "Use a character class and a length range.",
+        "Test the boundaries 2, 3, 24 and 25 characters."
+      ],
+      "expected": "All asserts pass; names of 3 to 24 lowercase alphanumerics are accepted.",
+      "checklist": [
+        "Rejects hyphens",
+        "Rejects uppercase",
+        "Rejects 2 and 25 characters",
+        "Accepts 3 and 24 characters"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import re\n\ndef valid_storage_name(name):\n    return re.fullmatch(r'[a-z0-9]{3,24}', name) is not None\n\nassert valid_storage_name('stmyappprodeastus')\nassert not valid_storage_name('st-my-app')\nassert not valid_storage_name('ab')\nassert not valid_storage_name('A' * 5)\nassert valid_storage_name('abc')\nassert valid_storage_name('a' * 24)\nassert not valid_storage_name('a' * 25)\nprint('ok')"
+        }
+      ],
+      "explanation": "fullmatch anchors both ends, so any stray character or wrong length fails.",
+      "extra": "Add a function that derives a name from workload, env and region and truncates safely to 24 characters."
+    },
+    {
+      "id": "e4",
+      "title": "Choose data services and redundancy",
+      "difficulty": 3,
+      "kind": "scenario",
+      "objective": "Map workload requirements to services and redundancy with reasons.",
+      "concepts": [
+        "Azure SQL",
+        "Cosmos DB",
+        "Redis",
+        "storage redundancy"
+      ],
+      "statement": "An e-commerce site needs: (1) transactional orders with joins and reporting, (2) a global product-view counter that can be slightly stale, (3) a hot cache for product pages, (4) 7 years of invoice PDFs read once a year that must survive a regional disaster. Choose a service for each, a redundancy or consistency setting where relevant, and justify.",
+      "hints": [
+        "Which needs relational joins?",
+        "Which tolerates stale reads?",
+        "Which blob tier and redundancy fit rarely read data that must survive a region loss?"
+      ],
+      "expected": "Four choices with a reason each, using the lesson's trade-offs.",
+      "checklist": [
+        "Orders use a relational service",
+        "Counter uses a weaker consistency level",
+        "Cache uses Redis with cache-aside",
+        "Invoices use a cold tier and geo redundancy"
+      ],
+      "solution": [
+        {
+          "t": "md",
+          "text": "1. **Orders:** Azure SQL Database (or PostgreSQL Flexible Server). Joins and transactions suit relational; private endpoint, zone-redundant.\n2. **Counter:** Cosmos DB with Eventual consistency for those reads (lowest latency, no ordering guarantee needed), multi-region reads.\n3. **Product cache:** Azure Cache for Redis, Standard or higher for replication and SLA, with cache-aside and a TTL.\n4. **Invoices:** Blob Storage on GZRS or GRS with a lifecycle policy to Cool/Cold/Archive. Archive needs hours to rehydrate, acceptable for a yearly read."
+        }
+      ],
+      "explanation": "Each requirement points at a different axis: relational integrity, tolerated staleness, latency, and durability with cost. No single service fits all four.",
+      "extra": "What changes if invoices must be retrievable within minutes?"
+    }
+  ],
+  "interview": [
+    {
+      "id": "i1",
+      "level": 1,
+      "type": "conceptual",
+      "question": "Explain tenant, management group, subscription and resource group in Azure.",
+      "hint": "Think top to bottom: identity, governance, billing, lifecycle.",
+      "answer": "A **tenant** is the Entra ID directory for an organisation. **Management groups** organise subscriptions so RBAC and Policy can be applied across many at once. A **subscription** is the billing, quota and access boundary and belongs to exactly one tenant. A **resource group** is a lifecycle container for related resources inside a subscription. Governance flows downward through inheritance.",
+      "keyPoints": [
+        "Tenant = Entra ID directory",
+        "Management groups apply policy across subscriptions",
+        "Subscription = billing, quotas, RBAC",
+        "Resource group = lifecycle unit"
+      ],
+      "commonWrong": [
+        {
+          "answer": "A resource group is the billing boundary.",
+          "why": "Billing and quotas are subscription properties; resource groups only help with lifecycle, RBAC scope and tagging."
+        }
+      ],
+      "followups": [
+        {
+          "q": "Where would you separate prod from dev?",
+          "a": "In separate subscriptions, grouped under production and non-production management groups, for separate bills, quotas and permissions."
+        }
+      ]
+    },
+    {
+      "id": "i2",
+      "level": 1,
+      "type": "conceptual",
+      "question": "A VM shows Stopped but the bill is still high. What is going on?",
+      "hint": "There are two different stopped states.",
+      "answer": "A VM that is stopped from the OS or with `az vm stop` keeps its compute allocation and continues to be billed. `az vm deallocate` releases compute and ends compute charges; disks and public IPs may still cost money. Use deallocate or `az vm auto-shutdown` for dev machines.",
+      "keyPoints": [
+        "Stopped and deallocated are different",
+        "Only deallocate releases compute",
+        "Disks are billed regardless",
+        "Use auto-shutdown for dev"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Resize the VM to a smaller size.",
+          "why": "That lowers the rate but does not address a VM that is simply not deallocated."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What does resizing require?",
+          "a": "The notes deallocate, resize, then start the VM."
+        }
+      ]
+    },
+    {
+      "id": "i3",
+      "level": 2,
+      "type": "scenario",
+      "question": "Choose redundancy for a storage account holding customer uploads for a regional web app that must survive a datacenter failure but is cost sensitive.",
+      "hint": "Compare LRS, ZRS, GRS and GZRS by what failure each survives.",
+      "answer": "**ZRS**: three copies across three zones in one region survive a datacenter or zone failure at moderate cost, and the notes recommend it as the default. LRS keeps all copies in one datacenter. GRS or GZRS add an asynchronous copy to the paired region for regional disaster recovery at higher cost and with some data-loss window on failover. Choose GZRS only if a regional outage must be survivable.",
+      "keyPoints": [
+        "ZRS covers zone failure",
+        "GRS/GZRS add cross-region copy",
+        "Geo copy is asynchronous",
+        "Cost rises with redundancy"
+      ],
+      "commonWrong": [
+        {
+          "answer": "GRS is always best because it has the most copies.",
+          "why": "It costs more, is asynchronous, and does not add zone-level resilience in the primary region; ZRS or GZRS might fit better."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What does RA-GRS add?",
+          "a": "Read access to the secondary region, per the notes: GRS plus readable failover."
+        },
+        {
+          "q": "What is async replication's risk?",
+          "a": "Recently written data may not yet be in the secondary at failover time (a recovery-point gap)."
+        }
+      ]
+    },
+    {
+      "id": "i4",
+      "level": 2,
+      "type": "conceptual",
+      "question": "How do you choose a partition key and a consistency level in Cosmos DB?",
+      "hint": "Cardinality and query filter for the key; stale-read tolerance for consistency.",
+      "answer": "Choose a partition key with many distinct values that appears in your most frequent filters, such as `/customerId` for an orders container, so data spreads evenly and queries hit one partition. For consistency, start with **Session** (the notes' default: read-your-writes in a session). Use **Strong** only where the latest value is mandatory (financial), accepting higher latency; use **Eventual** for counters.",
+      "keyPoints": [
+        "High cardinality key",
+        "Key matches query filter",
+        "Session as default",
+        "Strong costs latency; Eventual is weakest"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Use the document id as the key for even spread.",
+          "why": "It spreads data but makes customer-based queries cross-partition."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What is a hot partition?",
+          "a": "One logical partition receiving disproportionate traffic or data, limiting throughput."
+        },
+        {
+          "q": "What is RU/s?",
+          "a": "Request Units per second, the throughput unit; autoscale scales between a floor and the configured maximum."
+        }
+      ]
+    },
+    {
+      "id": "i5",
+      "level": 3,
+      "type": "scenario",
+      "question": "Design the subscription and governance layout for a company with five product teams, shared networking, and a requirement that no resource is created outside two approved regions.",
+      "hint": "Management groups, landing-zone pattern, and Azure Policy at the right scope.",
+      "answer": "Use the notes' landing-zone pattern: a platform management group (connectivity, identity, management subscriptions) and a landing-zones group with one subscription per team and environment. Assign the built-in Allowed locations policy at the root or landing-zones management group so it is inherited. Add tag-inheritance policies, budgets per subscription, and RBAC at management-group scope for platform teams and at subscription or resource-group scope for product teams.",
+      "keyPoints": [
+        "Platform vs landing-zone management groups",
+        "One subscription per team/env",
+        "Allowed locations policy inherited from a management group",
+        "Budgets and tags per subscription",
+        "RBAC at the narrowest scope that works"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Assign the policy to every resource group.",
+          "why": "That is repetitive and easy to miss; assign once at the management group and let inheritance apply."
+        }
+      ],
+      "followups": [
+        {
+          "q": "Where do quotas apply?",
+          "a": "Per subscription and region, so separate subscriptions also isolate quota exhaustion."
+        }
+      ]
+    },
+    {
+      "id": "i6",
+      "level": 3,
+      "type": "debugging",
+      "question": "After the security team disabled shared-key access on a storage account, the app still fails to create SAS links though it can upload blobs. Why, and how do you fix it?",
+      "hint": "What signs the SAS?",
+      "answer": "Uploads work because the app authenticates with `DefaultAzureCredential` (Entra ID and RBAC). The SAS code uses `generate_blob_sas(account_key=...)`, which signs with the account key, now rejected. Replace it with a user-delegation SAS obtained with the Entra ID credential, and grant the identity the needed role. Verify the exact SDK calls in the Azure Storage docs.",
+      "keyPoints": [
+        "Entra ID auth still works",
+        "Key-signed SAS stops working",
+        "Use a user-delegation SAS",
+        "Check RBAC roles",
+        "Look for key usage in code and config"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Re-enable shared-key access.",
+          "why": "That undoes the security requirement; it is a workaround, not a fix."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How do you find other key users?",
+          "a": "Search code and settings for account keys and connection strings, and review storage logs for shared-key requests."
+        }
+      ]
+    }
+  ],
+  "flashcards": [
+    {
+      "id": "f1",
+      "kind": "definition",
+      "front": "Tenant",
+      "back": "An Entra ID directory, one per organisation; every subscription belongs to exactly one tenant."
+    },
+    {
+      "id": "f2",
+      "kind": "concept",
+      "front": "Subscription vs resource group",
+      "back": "Subscription = billing, quota, RBAC and policy boundary. Resource group = lifecycle container for related resources."
+    },
+    {
+      "id": "f3",
+      "kind": "concept",
+      "front": "az vm stop vs az vm deallocate",
+      "back": "Stop keeps compute allocated and billed. Deallocate releases compute (disks still billed)."
+    },
+    {
+      "id": "f4",
+      "kind": "concept",
+      "front": "ZRS vs LRS vs GRS",
+      "back": "LRS: 3 copies in one datacenter. ZRS: 3 copies across 3 zones. GRS: LRS plus async copy to the paired region."
+    },
+    {
+      "id": "f5",
+      "kind": "definition",
+      "front": "VM Scale Set (VMSS)",
+      "back": "A managed group of identical VMs with autoscale, rolling upgrades and load balancer integration."
+    },
+    {
+      "id": "f6",
+      "kind": "concept",
+      "front": "CanNotDelete vs ReadOnly lock",
+      "back": "CanNotDelete blocks deletes only. ReadOnly blocks creates, updates and deletes."
+    },
+    {
+      "id": "f7",
+      "kind": "concept",
+      "front": "Cosmos DB default consistency in the notes",
+      "back": "Session: read-your-writes within a client session; medium latency."
+    },
+    {
+      "id": "f8",
+      "kind": "definition",
+      "front": "Partition key (Cosmos DB)",
+      "back": "Property deciding which logical partition holds an item; choose high cardinality that matches query filters."
+    },
+    {
+      "id": "f9",
+      "kind": "concept",
+      "front": "Why prefer managed identity over account keys?",
+      "back": "No long-lived secret to leak, access scoped by RBAC role, and shared-key access can then be disabled."
+    },
+    {
+      "id": "f10",
+      "kind": "concept",
+      "front": "Storage account name rules (notes)",
+      "back": "No hyphens and at most 24 characters; lowercase letters and digits only (check current docs for the minimum)."
+    }
+  ]
+}

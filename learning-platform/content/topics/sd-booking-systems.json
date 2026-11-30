@@ -1,0 +1,1373 @@
+{
+  "id": "sd-booking-systems",
+  "summary": "Design ticket, hotel and auction booking: exact-seat holds, room-night counters, proxy bidding, hold expiry vs payment races, overbooking policy and ordered close, with exact capacity arithmetic.",
+  "minutes": 85,
+  "tags": [
+    "system design",
+    "booking",
+    "inventory holds",
+    "double booking",
+    "overbooking",
+    "auction",
+    "expiry",
+    "waiting room"
+  ],
+  "sources": [
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/38-ticket-booking/README.md",
+      "note": "Scope, seat and hold model, key trade-off on hold TTLs"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/38-ticket-booking/SOLUTION.md",
+      "note": "Seat holds, GA counters, expiry, payment ambiguity, waiting room, tickets and scans"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/39-hotel-reservation/README.md",
+      "note": "Scope, room-night inventory, partner trade-off"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/39-hotel-reservation/SOLUTION.md",
+      "note": "Room-night semantics, quotes, multi-night holds, partner inventory models, sagas, overbooking"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/40-online-auction/README.md",
+      "note": "Scope, leader ordering and the single-leader trade-off"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/40-online-auction/SOLUTION.md",
+      "note": "Ordered bid log, proxy bidding, anti-sniping, close algorithm, hot-auction scaling, settlement"
+    }
+  ],
+  "recap": {
+    "summary": "Ticket, hotel and auction systems all sell scarce things to many concurrent users. One strongly consistent owner decides each unit atomically, stale views only narrow choices, and holds carry deadlines resolved by conditional state transitions. Hotels use per-night counters over a half-open range; auctions use one ordered log per auction.",
+    "keyPoints": [
+      "Cached availability is a hint; the hold transaction in the owning event or property cell is authoritative.",
+      "A multi-seat or multi-night hold is all-or-none, with rows locked in sorted order and a durable expires_at.",
+      "Checkout moves a hold from ACTIVE to PAYMENT_PENDING before payment, so expiry cannot release it; a payment timeout stays PAYMENT_UNKNOWN and bounded.",
+      "Late payment success after a forced release becomes a void or refund, never a resold seat or a negative counter.",
+      "Hotel stays use [check_in, check_out) over property-local dates; sellable = base - safety - held - confirmed + explicit overbook.",
+      "Under the repo's numbers: 5,000,000 / 600 s = 8,333 users/s; 10,000/s x 600 s = 6,000,000 hold attempts for 100,000 seats; 1M x 10 x 365 = 3.65B room-night rows = 365 GB.",
+      "Auctions order every command through one fenced leader; proxy bidding ties go to the earlier-attained maximum; close and extensions share one log with a generation.",
+      "Multi-leader bidding changes fairness; scale a hot auction with batching, admission control and regional fan-out."
+    ],
+    "definitions": [
+      {
+        "term": "Hold",
+        "meaning": "A time-limited reservation of specific inventory that is later confirmed (sold) or released."
+      },
+      {
+        "term": "Event cell",
+        "meaning": "The strongly consistent database or state machine that is the single owner of one event's seat and booking state."
+      },
+      {
+        "term": "Room-night",
+        "meaning": "One unit of a room type on one local calendar night; a stay consumes one per night in a half-open range."
+      },
+      {
+        "term": "Proxy bidding",
+        "meaning": "Bidders submit hidden maximums and the system raises the public price only as far as needed to beat the runner-up."
+      },
+      {
+        "term": "Anti-sniping",
+        "meaning": "A pre-published rule that extends an auction's end if a bid arrives inside a closing window."
+      },
+      {
+        "term": "Fencing",
+        "meaning": "Rejecting writes from a leader whose epoch is no longer current so two leaders cannot both write."
+      }
+    ]
+  },
+  "sections": [
+    {
+      "id": "intro",
+      "kind": "intro",
+      "title": "Three bookings, one scarce thing",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The repo's `38-ticket-booking`, `39-hotel-reservation` and `40-online-auction` (under `SYSTEM_DESIGN/system-design-examples/`) all sell something there is a limited amount of, to many people at once, with a payment step that can be slow or ambiguous.\n\n- **Ticket booking:** exact seats (and general-admission counts) that are *held* for a few minutes, then paid for.\n- **Hotel reservation:** room-night counters, where one booking uses one unit on *every* night of the stay.\n- **Online auction:** not a hold at all. One item, one winner, decided by a strictly ordered stream of bids that ends at a deadline.\n\nThe lesson teaches the common core (one strongly consistent owner per unit of inventory, explicit holds with deadlines, stale reads that never authorise a sale) and then how each design bends it."
+        },
+        {
+          "t": "diagram",
+          "title": "Ticket booking architecture from the repo",
+          "direction": "LR",
+          "nodes": [
+            {
+              "id": "client",
+              "label": "Client",
+              "detail": "Browses events, selects seats optimistically, then submits a hold.",
+              "group": "edge"
+            },
+            {
+              "id": "room",
+              "label": "Waiting room",
+              "detail": "Admits users at the rate the event cell can safely handle and issues a short-lived admission token.",
+              "group": "edge"
+            },
+            {
+              "id": "avail",
+              "label": "Availability view",
+              "detail": "Cached immutable layout plus versioned availability deltas. Stale by design, never authoritative.",
+              "group": "async"
+            },
+            {
+              "id": "router",
+              "label": "Command router",
+              "detail": "Sends each hold to the one event cell that owns that event's inventory.",
+              "group": "app"
+            },
+            {
+              "id": "cell",
+              "label": "Event inventory cell",
+              "detail": "Strongly consistent owner of seats, holds, bookings. Holds all requested seats or none.",
+              "group": "store"
+            },
+            {
+              "id": "expiry",
+              "label": "Expiry workers",
+              "detail": "Release overdue holds with a conditional transition; a sweeper catches missed ones.",
+              "group": "async"
+            },
+            {
+              "id": "pay",
+              "label": "Payment gateway",
+              "detail": "Charged with a stable payment intent id derived from the hold.",
+              "group": "ext"
+            },
+            {
+              "id": "ticket",
+              "label": "Ticket issuer",
+              "detail": "Issues a signed credential only from a confirmed booking.",
+              "group": "app"
+            }
+          ],
+          "edges": [
+            [
+              "client",
+              "room"
+            ],
+            [
+              "room",
+              "router",
+              "token"
+            ],
+            [
+              "client",
+              "avail",
+              "reads"
+            ],
+            [
+              "router",
+              "cell",
+              "hold"
+            ],
+            [
+              "cell",
+              "expiry",
+              "deadline"
+            ],
+            [
+              "cell",
+              "pay",
+              "checkout"
+            ],
+            [
+              "pay",
+              "cell",
+              "verified result"
+            ],
+            [
+              "cell",
+              "ticket",
+              "confirmed"
+            ]
+          ],
+          "caption": "Reads scale through the cached view; the no-double-sale invariant lives only in the event cell."
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "title": "How to read this lesson",
+          "text": "Sections marked *repo* follow the six files in the sources. Sections marked *supplement* are background or code written for this lesson. The runnable code is simplified: an in-process lock stands in for a database transaction, and the increment schedule in the auction code is invented for illustration."
+        }
+      ]
+    },
+    {
+      "id": "why",
+      "kind": "why",
+      "title": "Why scarcity is hard",
+      "level": "beginner",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "If a thousand people try to buy the last seat at the same instant, a single winner must be chosen and the other 999 must be told no, quickly and without selling the seat twice. Three things make it harder than it sounds:\n\n1. **Check-then-act races.** Two requests both read `AVAILABLE` and both write `SOLD`.\n2. **Abandonment.** A person who holds a seat and walks away blocks others until the hold expires.\n3. **Ambiguous payment.** The payment may succeed after you released the seat."
+        },
+        {
+          "t": "reveal",
+          "prompt": "100,000 seats go on sale and 5 million people arrive within ten minutes. What stops the system from falling over, and what stops it from double-selling? Are those the same mechanism?",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "They are **different** mechanisms. Surviving the crowd is a **waiting room** plus cached reads: admit users only as fast as the inventory cell can decide, and keep browsing and seat-map traffic off it. Not double-selling is the **atomic all-or-none hold** inside one strongly consistent event cell. The repo keeps these separate on purpose: queues and caches \"absorb reads and flash demand without participating in the no-double-sale invariant\"."
+            }
+          ],
+          "hint": "One is about throughput, the other about correctness."
+        }
+      ]
+    },
+    {
+      "id": "shapes",
+      "kind": "concepts",
+      "title": "Three shapes of scarce inventory",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Every design needs a single owner that decides, but the *unit* it owns differs, and that decides the algorithm."
+        },
+        {
+          "t": "compare",
+          "title": "How the three designs differ",
+          "columns": [
+            "Ticket booking",
+            "Hotel reservation",
+            "Online auction"
+          ],
+          "rows": [
+            {
+              "label": "Unit of truth",
+              "cells": [
+                "Exact seat row, or GA counter per tier",
+                "Room-type per night counter row",
+                "One auction's ordered command log and folded state"
+              ]
+            },
+            {
+              "label": "Atomic boundary",
+              "cells": [
+                "All requested seats in one event cell",
+                "All nights of a stay in one property cell",
+                "One fenced leader per auction"
+              ]
+            },
+            {
+              "label": "Conflict rule",
+              "cells": [
+                "Row lock or CAS: first valid hold wins, the loser is told 'no longer available'",
+                "Every night must have `sellable >= rooms`, else none",
+                "Server commit order: sequence number decides"
+              ]
+            },
+            {
+              "label": "Deadline",
+              "cells": [
+                "Hold TTL (e.g. 10 minutes) then payment grace",
+                "Hold TTL, then confirm with payment and partner",
+                "Authoritative end time, extendable by anti-sniping"
+              ]
+            },
+            {
+              "label": "Cached and stale",
+              "cells": [
+                "Seat bitmap and deltas",
+                "Search index and rate summaries",
+                "Viewer snapshots and WebSocket updates"
+              ]
+            },
+            {
+              "label": "Key invariant",
+              "cells": [
+                "A seat has at most one current hold or booking; GA `held + sold + safety <= capacity`",
+                "Held plus confirmed never exceeds capacity except an explicit, audited overbook allowance",
+                "One total order; winner and price are a deterministic fold of accepted bids"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "tip",
+          "title": "The common move",
+          "text": "Make the stale view cheap and the authoritative write small. Search, seat maps, rate caches and live prices can all be wrong for a moment. The transaction that actually sells (or sequences a bid) re-checks everything."
+        }
+      ]
+    },
+    {
+      "id": "estimation",
+      "kind": "concepts",
+      "title": "Capacity estimation with exact arithmetic",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "**Ticket booking** (repo assumptions: 100,000 seats, 5 million users in 10 minutes, 4 seats per hold, 10-minute holds, 10,000 hold commands/s per event cell, 10x availability reads per command):\n\n| Quantity | Calculation | Result |\n|---|---|---|\n| Arrival rate | 5,000,000 / 600 s | 8,333 users/s |\n| Hold attempts in one TTL | 10,000/s x 600 s | 6,000,000 |\n| Versus seats | 6,000,000 / 100,000 | 60 attempts per seat |\n| Fewest holds to sell out | 100,000 / 4 | 25,000 holds (2.5 s of cell capacity) |\n| Availability reads per cell | 10,000 x 10 | 100,000 reads/s |\n\nThe last rows are my derivations from the repo's numbers. They show why the repo says the bottleneck is **contention, not storage**: a sell-out needs only a few seconds of command capacity, yet millions of attempts and retries compete for it. Seat state for one event is \"tens of MB\" in the repo (for example 100,000 seats at an assumed 200 B each is 20 MB)."
+        },
+        {
+          "t": "md",
+          "text": "**Hotel** (1 million properties, 10 room types, 365-day horizon, 100 bytes per room-night row, 100,000 peak search QPS, 20 candidates rechecked per search, 1,000 booking QPS, 3 nights average):\n\n| Quantity | Calculation | Result |\n|---|---|---|\n| Room-night rows | 1,000,000 x 10 x 365 | 3,650,000,000 |\n| Storage | 3,650,000,000 x 100 B | 365 GB before indexes and replicas |\n| Candidate rechecks | 100,000 x 20 | 2,000,000 per second |\n| Counter updates | 1,000 x 3 | 3,000 per second (30,000 if a 10x campaign applies on top) |\n\nTwo million live rechecks per second is why the repo says search cannot check every property live and must recheck only a small candidate set.\n\n**Auction** (1 million concurrent auctions, 100,000 bids/s aggregate, one celebrity auction at up to 100,000 attempted bids/s, 500 B per bid):\n\n| Quantity | Calculation | Result |\n|---|---|---|\n| Average per auction | 100,000 / 1,000,000 | 0.1 bids/s |\n| Hot auction vs average | 100,000 / 0.1 | 1,000,000 times |\n| Write bandwidth | 100,000 x 500 B | 50 MB/s |\n\nOne key can receive as much traffic as the whole platform's average, so the difficulty is one serialized, ordered key, not total volume."
+        }
+      ]
+    },
+    {
+      "id": "ticket-flow",
+      "kind": "how",
+      "title": "Ticket flow: admit, hold, pay, confirm",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "stepper",
+          "title": "A seat purchase end to end",
+          "steps": [
+            {
+              "title": "1. Wait and get admitted",
+              "text": "The waiting room rate-limits identity, device and network, assigns a fair position and, when the event cell has capacity, issues a short-lived one-use admission token bound to event, user and device.",
+              "highlight": [
+                "room",
+                "router"
+              ]
+            },
+            {
+              "title": "2. Choose seats optimistically",
+              "text": "The client downloads the immutable venue layout and the current versioned availability. The pick is optimistic: someone else may take the seat before you submit.",
+              "highlight": [
+                "avail"
+              ]
+            },
+            {
+              "title": "3. Hold all or nothing",
+              "text": "The hold command checks the token and idempotency key, locks the chosen seats in sorted order, proves all are `AVAILABLE`, marks them `HELD`, inserts the hold, expiry entry and outbox, and commits atomically.",
+              "highlight": [
+                "router",
+                "cell",
+                "expiry"
+              ]
+            },
+            {
+              "title": "4. Begin checkout",
+              "text": "A single transaction moves the hold from `ACTIVE` to `PAYMENT_PENDING` with a bounded grace period and creates a stable payment intent id before calling the gateway. Expiry can no longer release it.",
+              "highlight": [
+                "cell",
+                "pay"
+              ]
+            },
+            {
+              "title": "5. Confirm from verified evidence",
+              "text": "A signed gateway result with matching amount, currency and reference converts exactly those held seats to `SOLD` and the booking to `CONFIRMED`. A browser returning from the payment page proves nothing.",
+              "highlight": [
+                "pay",
+                "cell",
+                "ticket"
+              ]
+            },
+            {
+              "title": "6. Unknown means protected",
+              "text": "A payment timeout leaves `PAYMENT_UNKNOWN` and keeps the seats protected until a status query or reconciliation. Definitive failure or the end of grace releases them once.",
+              "highlight": [
+                "cell",
+                "expiry"
+              ]
+            },
+            {
+              "title": "7. Issue and scan",
+              "text": "The ticket credential is signed and versioned. A venue scan accepts the first valid use and rejects repeats; a transfer bumps the credential generation so old QR codes die.",
+              "highlight": [
+                "ticket"
+              ]
+            }
+          ],
+          "diagram": {
+            "direction": "LR",
+            "nodes": [
+              {
+                "id": "room",
+                "label": "Waiting room",
+                "detail": "Fair admission and tokens.",
+                "group": "edge"
+              },
+              {
+                "id": "avail",
+                "label": "Availability view",
+                "detail": "Stale by design.",
+                "group": "async"
+              },
+              {
+                "id": "router",
+                "label": "Router",
+                "detail": "Routes to the owning cell.",
+                "group": "app"
+              },
+              {
+                "id": "cell",
+                "label": "Event cell",
+                "detail": "Single strongly consistent owner.",
+                "group": "store"
+              },
+              {
+                "id": "expiry",
+                "label": "Expiry",
+                "detail": "Releases overdue holds.",
+                "group": "async"
+              },
+              {
+                "id": "pay",
+                "label": "Payment gateway",
+                "detail": "Charges with a stable reference.",
+                "group": "ext"
+              },
+              {
+                "id": "ticket",
+                "label": "Ticket issuer",
+                "detail": "Signs credentials from confirmed bookings.",
+                "group": "app"
+              }
+            ],
+            "edges": [
+              [
+                "room",
+                "router"
+              ],
+              [
+                "avail",
+                "router"
+              ],
+              [
+                "router",
+                "cell"
+              ],
+              [
+                "cell",
+                "expiry"
+              ],
+              [
+                "cell",
+                "pay"
+              ],
+              [
+                "pay",
+                "cell"
+              ],
+              [
+                "cell",
+                "ticket"
+              ]
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "code-seats",
+      "kind": "code",
+      "title": "Runnable: all-or-none holds, expiry and the payment race",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "This model (written for this lesson) shows the three things the repo insists on: a multi-seat hold either changes every seat or none; checkout moves the hold out of `ACTIVE` so expiry cannot race it; and a late payment success after expiry becomes a refund, not a resold seat."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import itertools, logging, threading\n\nlog = logging.getLogger(\"seats\")\n\n\nclass SeatMap:\n    # One event cell = one serialized writer. In a real system this is a SERIALIZABLE\n    # transaction that locks the seat rows in sorted order; the single lock stands in for it.\n    def __init__(self, seat_ids, ttl):\n        self.state = {s: \"AVAILABLE\" for s in seat_ids}\n        self.owner = {}                       # seat -> hold id\n        self.holds = {}                       # hold id -> dict\n        self.idem = {}                        # (user, key) -> (seats, hold id)\n        self.ttl, self.cell, self.ids = ttl, threading.Lock(), itertools.count(1)\n\n    def hold(self, user, seat_ids, now, key):\n        seats = tuple(sorted(set(seat_ids)))\n        if not 1 <= len(seats) <= 4:\n            raise ValueError(\"1 to 4 distinct seats per hold\")\n        with self.cell:\n            if (user, key) in self.idem:\n                prior_seats, hid = self.idem[(user, key)]\n                if prior_seats != seats:\n                    raise ValueError(\"idempotency key reused with different seats\")\n                return hid\n            if any(self.state[s] != \"AVAILABLE\" for s in seats):\n                log.info(\"hold rejected user=%s seats=%s\", user, seats)\n                return None                   # all-or-none: nothing was changed\n            hid = next(self.ids)\n            for s in seats:\n                self.state[s], self.owner[s] = \"HELD\", hid\n            self.holds[hid] = dict(user=user, seats=seats, state=\"ACTIVE\",\n                                   expires_at=now + self.ttl)\n            self.idem[(user, key)] = (seats, hid)\n            return hid\n\n    def begin_checkout(self, hid, now):       # ACTIVE -> PAYMENT_PENDING so expiry cannot release it\n        with self.cell:\n            h = self.holds[hid]\n            if h[\"state\"] != \"ACTIVE\" or h[\"expires_at\"] <= now:\n                return False\n            h[\"state\"] = \"PAYMENT_PENDING\"\n            return True\n\n    def expire(self, hid, now):               # conditional transition: duplicates are harmless\n        with self.cell:\n            h = self.holds[hid]\n            if h[\"state\"] != \"ACTIVE\" or h[\"expires_at\"] > now:\n                return \"NOOP\"\n            for s in h[\"seats\"]:\n                if self.owner.get(s) == hid:\n                    self.state[s] = \"AVAILABLE\"; del self.owner[s]\n            h[\"state\"] = \"EXPIRED\"\n            return \"EXPIRED\"\n\n    def payment_result(self, hid, proven_success):\n        with self.cell:\n            h = self.holds[hid]\n            if h[\"state\"] in (\"PAYMENT_PENDING\", \"PAYMENT_UNKNOWN\") and proven_success:\n                for s in h[\"seats\"]:\n                    self.state[s] = \"SOLD\"\n                h[\"state\"] = \"CONFIRMED\"\n                return \"CONFIRMED\"\n            if h[\"state\"] == \"EXPIRED\" and proven_success:\n                return \"REFUND_NO_INVENTORY\"  # never resell a seat that is now someone else's\n            return \"NO_CHANGE\"\n\n\nm = SeatMap([f\"A{i}\" for i in range(1, 6)], ttl=600)\n\nwinners = []\ndef racer(n):\n    hid = m.hold(f\"user{n}\", [\"A1\"], now=0, key=\"k\")\n    if hid:\n        winners.append(n)\nthreads = [threading.Thread(target=racer, args=(n,)) for n in range(8)]\n[t.start() for t in threads]; [t.join() for t in threads]\nassert len(winners) == 1                           # exactly one of eight wins seat A1\nprint(\"winner of A1:\", winners)\n\nassert m.hold(\"bob\", [\"A2\", \"A1\"], now=0, key=\"b1\") is None      # A1 taken: A2 must stay free\nassert m.state[\"A2\"] == \"AVAILABLE\"                              # all-or-none\nh2 = m.hold(\"bob\", [\"A2\", \"A3\"], now=0, key=\"b2\")\nassert m.hold(\"bob\", [\"A3\", \"A2\"], now=0, key=\"b2\") == h2        # retry returns the same hold\n\nassert m.begin_checkout(h2, now=100)               # checkout wins the race\nassert m.expire(h2, now=700) == \"NOOP\"             # expiry can no longer release it\nassert m.payment_result(h2, True) == \"CONFIRMED\" and m.state[\"A2\"] == \"SOLD\"\n\nh3 = m.hold(\"cy\", [\"A4\"], now=0, key=\"c1\")\nassert m.expire(h3, now=601) == \"EXPIRED\" and m.state[\"A4\"] == \"AVAILABLE\"\nassert m.expire(h3, now=602) == \"NOOP\"             # duplicate expiry delivery\nassert m.payment_result(h3, True) == \"REFUND_NO_INVENTORY\"\nprint({s: m.state[s] for s in sorted(m.state)})",
+          "caption": "SeatMap: atomic holds, idempotent retries, expiry vs checkout, late payment"
+        },
+        {
+          "t": "reveal",
+          "prompt": "Where is the check-then-act race in a version that reads `state[s] == 'AVAILABLE'` for each seat and then writes `HELD`, without the cell lock?",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "Between the read and the write another request can read the same `AVAILABLE` value and also hold the seat; both succeed and the seat is double-sold. The repo prevents it with a **SERIALIZABLE** transaction that locks seat rows in sorted order and proves every seat is available inside the same transaction, plus unique and check constraints as defence in depth. Sorted order also prevents deadlock between two holds that overlap on different seats."
+            }
+          ],
+          "hint": "What can happen between the check and the write?"
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "title": "Real systems",
+          "text": "The lock here is an in-process stand-in. The repo does it with row locks or compare-and-set in a strongly consistent database owned by one event cell; the expiry workers also lease due bucket entries and a database sweeper catches overdue `ACTIVE` holds that a lost queue message would miss."
+        }
+      ]
+    },
+    {
+      "id": "holds-payments",
+      "kind": "concepts",
+      "title": "Holds, deadlines and ambiguous payments",
+      "level": "advanced",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The repo's state model, in brief: a **seat** goes `AVAILABLE -> HELD -> SOLD` (or back to `AVAILABLE` on release or expiry); a **hold** goes `ACTIVE -> PAYMENT_PENDING -> CONFIRMED`, or `EXPIRED`/`RELEASED`, or `PAYMENT_PENDING -> PAYMENT_UNKNOWN/FAILED`. Tickets issue only from a confirmed booking.\n\nTwo transitions race: **expiry vs checkout** and **late payment vs forced release**. The repo resolves both with conditional, locked state transitions rather than timing."
+        },
+        {
+          "t": "compare",
+          "title": "Hold TTL trade-off (the README's key trade-off)",
+          "columns": [
+            "Short TTL",
+            "Long TTL"
+          ],
+          "rows": [
+            {
+              "label": "Seat turnover",
+              "cells": [
+                "Higher: abandoned seats return quickly",
+                "Lower: abandoned seats stay blocked"
+              ]
+            },
+            {
+              "label": "Checkout completion",
+              "cells": [
+                "Lower: slow payers lose the seat",
+                "Higher: more time to pay"
+              ]
+            },
+            {
+              "label": "Utilisation",
+              "cells": [
+                "Better when many users abandon",
+                "Worse when many users abandon"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "Payment succeeds after the seat was forcibly released",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "After the maximum grace the policy may release inventory, but the system must keep reconciling. If proven success then arrives and the seats are already someone else's, the booking becomes `PAYMENT_SUCCEEDED_NO_INVENTORY`, the gateway is asked to void or refund idempotently, and the customer gets prominent handling. The repo is explicit: never issue a ticket \"for a seat sold to somebody else\". The runnable model returns `REFUND_NO_INVENTORY` for exactly this case."
+            }
+          ]
+        },
+        {
+          "t": "reveal",
+          "prompt": "A user holds seats A1 and A2 at 12:00:00 with a 10-minute TTL. Checkout starts at 12:09:59, the expiry worker runs at 12:10:00. Who wins, and why does it not depend on luck?",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "Both run as conditional transitions under the same lock. If checkout commits first, the hold is `PAYMENT_PENDING` and the expiry transition sees a non-`ACTIVE` state and does nothing. If expiry commits first, checkout sees `EXPIRED` and fails (the user must re-select). One outcome, decided by the locked state, never both."
+            }
+          ],
+          "hint": "Think about what each transition requires the hold's current state to be."
+        }
+      ]
+    },
+    {
+      "id": "hotel",
+      "kind": "concepts",
+      "title": "Hotel: room-nights, quotes and partner inventory",
+      "level": "advanced",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Hotel inventory is a counter per `property + room type + local stay date`. A stay consumes one unit for each night in `[check_in, check_out)`: the checkout date is exclusive, so back-to-back stays on the same room do not collide. Dates are the **property-local civil date** in its IANA time zone; the repo warns not to compute nights as UTC hours divided by 24.\n\nThe repo's sellable formula is `sellable = physical_or_allocated - safety_stock - held - confirmed + allowed_overbook`, where `allowed_overbook` is an explicit, limited, audited policy and not an accident of a race."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "from datetime import date, timedelta\n\n\nclass RoomNights:\n    def __init__(self, base_capacity, safety_stock=0, overbook=None):\n        self.base, self.safety = base_capacity, safety_stock\n        self.overbook = overbook or {}        # night -> explicit, audited allowance\n        self.held, self.confirmed, self.holds = {}, {}, {}\n\n    @staticmethod\n    def nights(check_in, check_out):          # [check_in, check_out): checkout day is NOT a night\n        if not check_in < check_out:\n            raise ValueError(\"check_out must be after check_in\")\n        return [check_in + timedelta(days=i) for i in range((check_out - check_in).days)]\n\n    def sellable(self, night):\n        return (self.base - self.safety - self.held.get(night, 0)\n                - self.confirmed.get(night, 0) + self.overbook.get(night, 0))\n\n    def hold(self, hold_id, check_in, check_out, rooms):\n        nights = self.nights(check_in, check_out)\n        if any(self.sellable(n) < rooms for n in nights):\n            return False                      # all nights or none; counters untouched\n        for n in nights:\n            self.held[n] = self.held.get(n, 0) + rooms\n        self.holds[hold_id] = dict(nights=nights, rooms=rooms, state=\"ACTIVE\")\n        return True\n\n    def confirm(self, hold_id):\n        h = self.holds[hold_id]\n        if h[\"state\"] != \"ACTIVE\":\n            return False\n        for n in h[\"nights\"]:\n            self.held[n] -= h[\"rooms\"]\n            self.confirmed[n] = self.confirmed.get(n, 0) + h[\"rooms\"]\n        h[\"state\"] = \"CONFIRMED\"\n        return True\n\n    def release(self, hold_id):               # idempotent: only an ACTIVE hold releases, once\n        h = self.holds[hold_id]\n        if h[\"state\"] == \"ACTIVE\":\n            for n in h[\"nights\"]:\n                self.held[n] -= h[\"rooms\"]\n            h[\"state\"] = \"RELEASED\"\n\n\ninv = RoomNights(base_capacity=1)\nd = date(2027, 3, 5)\nassert [str(x) for x in inv.nights(d, date(2027, 3, 8))] == [\"2027-03-05\", \"2027-03-06\", \"2027-03-07\"]\nassert inv.hold(\"h1\", date(2027, 3, 5), date(2027, 3, 7), 1)      # nights 5 and 6\nassert inv.hold(\"h2\", date(2027, 3, 7), date(2027, 3, 9), 1)      # nights 7 and 8: back-to-back is fine\nassert not inv.hold(\"h3\", date(2027, 3, 6), date(2027, 3, 8), 1)  # needs nights 6 and 7: both taken\nassert inv.held.get(date(2027, 3, 7)) == 1                        # only h2's night 7: h3 changed nothing\ninv.release(\"h1\"); inv.release(\"h1\")                              # double release frees the nights once\nassert inv.hold(\"h4\", date(2027, 3, 5), date(2027, 3, 7), 1) and inv.confirm(\"h4\")\n\ninv2 = RoomNights(base_capacity=10, safety_stock=1, overbook={date(2027, 3, 5): 1})\nprint(\"sellable on 3/5:\", inv2.sellable(date(2027, 3, 5)), \"on 3/6:\", inv2.sellable(date(2027, 3, 6)))\nassert inv2.sellable(date(2027, 3, 5)) == 10 and inv2.sellable(date(2027, 3, 6)) == 9\nprint(\"ok\")",
+          "caption": "Room-night holds: half-open stay range, all nights or none, idempotent release"
+        },
+        {
+          "t": "md",
+          "text": "A booking first becomes a **quote**: an immutable, short-lived snapshot of nightly prices, taxes, cancellation policy, occupancy and the source versions observed. The hold then locks every night in date order. Which inventory model applies decides how strong the answer is:"
+        },
+        {
+          "t": "tabs",
+          "tabs": [
+            {
+              "label": "Allocated",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "The partner grants a **quantity per room and date**. Import it as a versioned allocation and decide locally and strongly. Fast, but you must honour stop-sell and allocation changes and send confirmed reservations back idempotently."
+                }
+              ]
+            },
+            {
+              "label": "Live / free-sale",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "No local quantity. The quote is **indicative**; confirmation calls the partner with a stable request id, persisting `PARTNER_CONFIRMING` first. Only the partner's confirmation code makes a reservation real. A timeout stays unknown and is queried. Latency and availability now depend on the partner."
+                }
+              ]
+            },
+            {
+              "label": "Hybrid",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "Use local allocation until exhausted, then ask live. Every offer declares its model and source version so the right rules run. A cached partner 'available' is never a reservation."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "title": "Payment and partner order",
+          "text": "The repo says no ordering is perfect: authorising payment first protects revenue but may need a void; holding with the partner first protects the room but may expire; parallel calls cut latency but multiply compensation cases. Whatever the order, each step has a stable reference, a durable state, a deadline, a query and a compensation."
+        }
+      ]
+    },
+    {
+      "id": "auction",
+      "kind": "concepts",
+      "title": "Auction: one ordered stream",
+      "level": "advanced",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "An auction has no holds. Fairness comes from **one total order**. Each auction is owned by a single fenced, quorum-backed leader that assigns every command a sequence `(leader_epoch, sequence)`, rechecks state, time and eligibility, folds the bid into state, and commits before acknowledging. A client bid id makes a retry return the same result. The server's commit time decides timeliness, not the device clock.\n\nWith **proxy bidding** each bidder submits a hidden maximum. The leader is the highest maximum; ties go to whoever attained that maximum first; the public price is the smallest increment needed to beat the runner-up, capped at the leader's maximum and never below the opening price."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "def increment(price):\n    # Illustrative schedule for this lesson (not from the repo): minor units.\n    return 100 if price < 10_000 else 500\n\n\nclass Auction:\n    def __init__(self, opening, end_at, reserve=0, window=30, duration=30, max_end=None):\n        self.opening, self.end_at, self.reserve = opening, end_at, reserve\n        self.window, self.duration = window, duration\n        self.max_end = max_end if max_end is not None else end_at + 600\n        self.maxima = {}                       # bidder -> (max_amount, first_attained_sequence)\n        self.seq, self.generation, self.state = 0, 0, \"LIVE\"\n        self.commands = {}                     # (bidder, client_bid_id) -> (max_amount, result)\n        self.price, self.winner = None, None\n\n    def _recompute(self):\n        ranked = sorted(self.maxima.items(), key=lambda kv: (-kv[1][0], kv[1][1], kv[0]))\n        (leader, (lmax, _)), runner = ranked[0], (ranked[1] if len(ranked) > 1 else None)\n        if runner is None:\n            price = self.opening\n        elif runner[1][0] == lmax:\n            price = lmax                       # equal maxima: earlier sequence leads, price = max\n        else:\n            price = min(lmax, runner[1][0] + increment(runner[1][0]))\n        self.winner, self.price = leader, max(self.opening, price)\n\n    def bid(self, bidder, max_amount, client_bid_id, now):\n        key = (bidder, client_bid_id)\n        if key in self.commands:               # retry: same bid id returns the same result\n            prior_amount, result = self.commands[key]\n            assert prior_amount == max_amount, \"client bid id reused with another amount\"\n            return result\n        self.seq += 1                          # every command gets one place in the order\n        if self.state != \"LIVE\" or now >= self.end_at:\n            result = \"REJECTED_CLOSED\"\n        elif bidder in self.maxima and max_amount <= self.maxima[bidder][0]:\n            result = \"REJECTED_NOT_HIGHER\"\n        elif bidder not in self.maxima and max_amount < (\n                self.opening if self.price is None else self.price + increment(self.price)):\n            result = \"REJECTED_BELOW_MINIMUM\"\n        else:\n            self.maxima[bidder] = (max_amount, self.seq)\n            self._recompute()\n            result = \"ACCEPTED\"\n            if self.end_at - now <= self.window:      # anti-sniping, committed with the bid\n                new_end = min(max(self.end_at, now + self.duration), self.max_end)\n                if new_end > self.end_at:\n                    self.end_at, self.generation = new_end, self.generation + 1\n        self.commands[key] = (max_amount, result)\n        return result\n\n    def close(self, now, expected_generation, scheduled_end):\n        if self.state != \"LIVE\":\n            return self.state\n        if self.generation != expected_generation or self.end_at != scheduled_end:\n            return \"STALE_TIMER\"               # an extension moved the end; this timer is a no-op\n        if now < self.end_at:\n            return \"RESCHEDULE\"\n        self.state = \"SOLD\" if self.winner and self.maxima[self.winner][0] >= self.reserve else \"RESERVE_NOT_MET\"\n        return self.state\n\n\na = Auction(opening=1000, end_at=1000, reserve=4000)\nassert a.bid(\"A\", 5000, \"a1\", now=10) == \"ACCEPTED\" and (a.winner, a.price) == (\"A\", 1000)\nassert a.bid(\"B\", 3000, \"b1\", now=20) == \"ACCEPTED\" and (a.winner, a.price) == (\"A\", 3100)\nassert a.bid(\"C\", 5000, \"c1\", now=30) == \"ACCEPTED\" and (a.winner, a.price) == (\"A\", 5000)  # tie: A first\nassert a.bid(\"A\", 6000, \"a2\", now=40) == \"ACCEPTED\" and (a.winner, a.price) == (\"A\", 5100)\nassert a.bid(\"A\", 6000, \"a2\", now=41) == \"ACCEPTED\" and a.seq == 4                          # retry, no new command\nassert a.bid(\"A\", 5500, \"a3\", now=42) == \"REJECTED_NOT_HIGHER\"\nprint(\"before the end: winner\", a.winner, \"price\", a.price, \"end\", a.end_at)\n\ngen, end = a.generation, a.end_at\nassert a.bid(\"D\", 7000, \"d1\", now=990) == \"ACCEPTED\"             # inside the 30s window -> extended\nassert (a.winner, a.price, a.end_at, a.generation) == (\"D\", 6100, 1020, gen + 1)\nassert a.close(now=1000, expected_generation=gen, scheduled_end=end) == \"STALE_TIMER\"\nassert a.bid(\"E\", 9000, \"e1\", now=1020) == \"REJECTED_CLOSED\"      # server time decides, not the client\nassert a.close(now=1020, expected_generation=a.generation, scheduled_end=a.end_at) == \"SOLD\"\nprint(\"result:\", a.state, \"winner\", a.winner, \"price\", a.price)",
+          "caption": "Proxy bidding, anti-sniping extension and stale-timer-safe close (illustrative increments)"
+        },
+        {
+          "t": "reveal",
+          "prompt": "An extension moved the end from 1000 to 1020, but the old close timer for 1000 still fires. What should it do, and what stops it from closing early?",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "It must be a **no-op**. Every extension increments a `closeGeneration`; the close command carries the generation and scheduled end it was created for, and the leader answers `STALE_TIMER` if either differs. The code above asserts exactly this. Close also runs through the same ordered log, so all earlier bids are applied before it."
+            }
+          ],
+          "hint": "How could a timer tell that it is out of date?"
+        },
+        {
+          "t": "expand",
+          "title": "Why a hot auction does not scale by adding leaders",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "Ordering one auction has a physical throughput limit. Batching log replication and updating proxy state in O(log bidders) help; admission tokens and a fair queue reject early rather than accepting uncommitted requests; regional gateways keep one subscription per auction and fan out locally. A multi-leader \"accept now, resolve later\" design changes fairness, and the repo says it must not be presented as the same auction contract."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "tradeoffs",
+      "kind": "advanced",
+      "title": "Failures, fairness and trade-offs",
+      "level": "advanced",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "compare",
+          "title": "Trade-offs from the three briefs",
+          "columns": [
+            "Gain",
+            "Cost"
+          ],
+          "rows": [
+            {
+              "label": "Pessimistic holds (ticket)",
+              "cells": [
+                "Prevents double sale",
+                "Lower utilisation when users abandon"
+              ]
+            },
+            {
+              "label": "Preallocated partner inventory (hotel)",
+              "cells": [
+                "Fast, local, strong decisions",
+                "Must honour stop-sell and reconcile consumption"
+              ]
+            },
+            {
+              "label": "Live partner calls (hotel)",
+              "cells": [
+                "Fresher availability",
+                "More latency and dependency risk"
+              ]
+            },
+            {
+              "label": "Single leader per auction",
+              "cells": [
+                "Deterministic fairness",
+                "A hard per-auction throughput ceiling"
+              ]
+            },
+            {
+              "label": "Multi-leader bidding",
+              "cells": [
+                "Lower regional latency",
+                "A conflict rule users may see as unfair"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "md",
+          "text": "| Failure | Correct behaviour |\n|---|---|\n| Client retries hold or checkout | Same key and request hash return the same resource |\n| Two users pick the same seat | One all-or-none hold commits; the other gets a normal 'unavailable' |\n| Expiry worker dies | Bucket replay plus overdue sweep releases once |\n| Payment times out | Keep a bounded hold in `PAYMENT_UNKNOWN`; query the stable intent |\n| Partner sends an old or duplicate update | Inbox id and source version prevent regression |\n| Auction leader dies before quorum commit | Not acknowledged; the retry goes to the new leader |\n| Old auction leader still reachable | Epoch fencing rejects its appends |\n| Availability cache is stale | The hold path remains authoritative |"
+        },
+        {
+          "t": "md",
+          "text": "Under flash demand the repo admits users at a rate driven by event-cell hold latency, lock contention and payment backlog, not raw arrivals. Queue order is assigned in a server-side fair window rather than by millisecond network advantage. Tokens are signed, short-lived and nonce-protected, ticket limits per account and payment method are enforced, and hot events are isolated into their own cells."
+        }
+      ]
+    },
+    {
+      "id": "mistakes",
+      "kind": "mistakes",
+      "title": "Common mistakes, in one paragraph",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The recurring errors are trusting a stale read to sell, doing check-then-write without a lock or constraint, and mishandling time: a hold that races its own expiry, a nights count that ignores half-open ranges, and a client clock deciding who bid first. The interactive list gives the fix for each."
+        }
+      ]
+    },
+    {
+      "id": "best-practices",
+      "kind": "best-practices",
+      "title": "Design checklist",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "- One strongly consistent owner per event, property or auction; reads replicate globally.\n- Lock multiple rows in sorted order and make every change all-or-none.\n- Every hold carries a durable `expires_at`; expiry, checkout and confirm are conditional transitions on state and version.\n- Use stable references for payment and partner calls; unknown stays unknown and bounded.\n- Label cached availability as stale; revalidate at quote and hold time.\n- Make overbooking an explicit policy with limits, never a race outcome.\n- Use server time and a total order for auctions; make timers carry a generation.\n- Admit flash crowds through a waiting room; isolate hot events and auctions."
+        }
+      ]
+    },
+    {
+      "id": "related",
+      "kind": "related",
+      "title": "Where to go next",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Payment confirmation here is a call into the gateway design in `sd-payments-ledger`, and the order flow in `sd-ecommerce-order-flow` uses the same reservation and expiry pattern for stock. `sd-scalability-caching` covers the cache-and-stale-read ideas used for seat maps and search."
+        }
+      ]
+    }
+  ],
+  "mistakes": [
+    {
+      "id": "m1",
+      "title": "Selling from the availability cache",
+      "wrong": "Show a seat as available and mark it sold if the cache says so.",
+      "why": "Caches and bitmaps lag; two buyers can both see the seat as free.",
+      "fix": "Treat the cache as a hint. The hold or booking transaction in the event cell re-checks and is the only authority."
+    },
+    {
+      "id": "m2",
+      "title": "Check-then-write without locking",
+      "wrong": "Read each seat's state, then write HELD in a second step.",
+      "why": "Between the two steps another request passes the same check and both succeed.",
+      "fix": "Do the check and the write in one serializable transaction, locking rows in sorted order, with unique or check constraints as defence in depth."
+    },
+    {
+      "id": "m3",
+      "title": "Letting expiry race checkout",
+      "wrong": "A timer releases the seats at TTL even though payment has just started.",
+      "why": "The buyer pays for seats that are released and possibly resold.",
+      "fix": "Move the hold from ACTIVE to PAYMENT_PENDING in a locked transition before calling payment; expiry only touches ACTIVE holds."
+    },
+    {
+      "id": "m4",
+      "title": "Counting nights with UTC hours or inclusive checkout",
+      "wrong": "nights = (checkout - checkin) / 24 hours, or include the checkout date.",
+      "why": "Daylight-saving shifts change the hour count, and an inclusive checkout blocks the next guest.",
+      "fix": "Use property-local civil dates and the half-open range [check_in, check_out)."
+    },
+    {
+      "id": "m5",
+      "title": "Trusting the bidder's clock",
+      "wrong": "Accept a bid because the client timestamp is before the end.",
+      "why": "Device clocks and network delay are not authoritative and can be spoofed.",
+      "fix": "Use the leader's trusted server time and committed order, and document whether receipt or durable commit counts."
+    }
+  ],
+  "quiz": [
+    {
+      "id": "q1",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "A seat map shown to a user is authoritative: if it shows a seat as available, the booking is guaranteed to succeed.",
+      "answer": false,
+      "explain": "The availability view is cached and may lag. Only the hold transaction in the event cell decides, and the loser gets a normal 'no longer available'.",
+      "hint": "Which component is the single owner of seat state?"
+    },
+    {
+      "id": "q2",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "In the hotel design, a stay from March 5 to March 7 consumes inventory for which dates?",
+      "options": [
+        "March 5, 6 and 7",
+        "March 5 and 6",
+        "March 6 and 7",
+        "Only March 5"
+      ],
+      "answer": 1,
+      "wrong": {
+        "0": "That would block the next guest arriving on March 7.",
+        "2": "The stay starts on the check-in night.",
+        "3": "Every night of the stay is consumed."
+      },
+      "explain": "The range is [check_in, check_out): the checkout date is exclusive, so the nights are March 5 and 6.",
+      "hint": "Which end of the range is excluded?"
+    },
+    {
+      "id": "q3",
+      "type": "mcq",
+      "kind": "debug",
+      "difficulty": 2,
+      "prompt": "Why is this seat hold not safe under concurrency?",
+      "code": {
+        "lang": "python",
+        "code": "def hold(state, seat_ids, user):\n    if all(state[s] == \"AVAILABLE\" for s in seat_ids):    # check\n        for s in seat_ids:                                 # act\n            state[s] = (\"HELD\", user)\n        return True\n    return False"
+      },
+      "options": [
+        "It should hold seats one by one",
+        "The availability check and the write are separate steps with no lock or transaction",
+        "It should sort the seat ids",
+        "It should use floats for seat numbers"
+      ],
+      "answer": 1,
+      "wrong": {
+        "0": "Partial holds violate all-or-none.",
+        "2": "Sorting prevents deadlocks, but does not fix the race.",
+        "3": "Irrelevant."
+      },
+      "explain": "Two requests can both pass the check before either writes. The check and writes must be one serializable, locked transaction.",
+      "hint": "What can another request do between the two steps?"
+    },
+    {
+      "id": "q4",
+      "type": "multi",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "Which are part of the repo's way to prevent both expiry and payment from releasing or selling the same seats?",
+      "options": [
+        "A hold moves to PAYMENT_PENDING before payment is called",
+        "Expiry only releases holds that are still ACTIVE and overdue",
+        "A client-side timer releases the seat",
+        "Payment success after forced release triggers a refund, not a resale",
+        "Tickets are issued when the browser returns from the payment page"
+      ],
+      "answer": [
+        0,
+        1,
+        3
+      ],
+      "wrong": {
+        "2": "Client timers are not authoritative.",
+        "4": "Only a verified gateway result confirms a booking."
+      },
+      "explain": "Conditional state transitions plus refund-on-late-success keep inventory and money consistent.",
+      "hint": "Which options are locked, conditional server transitions?"
+    },
+    {
+      "id": "q5",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 2,
+      "prompt": "Using the repo's numbers (100,000 seats, 4 seats max per hold, 10,000 holds/s per cell), how long would pure command capacity need to sell out if every hold were 4 seats and succeeded?",
+      "options": [
+        "2.5 seconds",
+        "25 seconds",
+        "250 seconds",
+        "10 minutes"
+      ],
+      "answer": 0,
+      "wrong": {
+        "1": "That divides by 1,000 holds/s.",
+        "2": "That divides by 100 holds/s.",
+        "3": "That is the hold TTL, not the capacity time."
+      },
+      "explain": "100,000 / 4 = 25,000 holds; 25,000 / 10,000 per second = 2.5 seconds. The point is that the problem is contention and abandonment, not raw throughput.",
+      "hint": "Seats divided by seats-per-hold, then by rate."
+    },
+    {
+      "id": "q6",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "In an auction, a client's own timestamp can decide whether a bid arrived before the deadline.",
+      "answer": false,
+      "explain": "Timeliness is decided by the leader's trusted server time and committed order; client clocks and network delays have no authority.",
+      "hint": "Who owns the total order?"
+    },
+    {
+      "id": "q7",
+      "type": "short",
+      "kind": "debug",
+      "difficulty": 3,
+      "prompt": "In the auction close algorithm, what value does a close timer carry so that it becomes a no-op after an anti-sniping extension? (one or two words)",
+      "code": {
+        "lang": "python",
+        "code": "def close(state, expected, scheduled_end):\n    if state.close_generation != expected or state.end_at != scheduled_end:\n        return \"STALE_TIMER\""
+      },
+      "accept": [
+        "generation",
+        "close generation",
+        "closegeneration",
+        "version"
+      ],
+      "modelAnswer": "A close generation (plus the scheduled end).",
+      "explain": "Each extension increments a closeGeneration; the close command compares it (and the scheduled end) with current state and returns STALE_TIMER on mismatch.",
+      "hint": "Something that changes every time the end time moves."
+    },
+    {
+      "id": "q8",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 3,
+      "prompt": "In proxy bidding, A has max 5,000 first (earlier sequence) and C then bids 5,000. Who leads and at what public price?",
+      "options": [
+        "C leads at 5,000",
+        "A leads at 5,000",
+        "A leads at 5,100",
+        "Neither: the auction is cancelled"
+      ],
+      "answer": 1,
+      "wrong": {
+        "0": "C attained it later.",
+        "2": "The increment rule applies only when the runner-up has a lower maximum.",
+        "3": "Ties are resolved by sequence, not by cancelling."
+      },
+      "explain": "Equal maxima go to the bidder who attained that maximum at the lower sequence (A); the public price equals the tied maximum.",
+      "hint": "Tie-break order is maximum, then earlier sequence."
+    },
+    {
+      "id": "q9",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 3,
+      "prompt": "A hotel booking's payment succeeds, but the hold was force-released after the grace period and the last room was sold to someone else. What should the system do?",
+      "options": [
+        "Reduce the confirmed counter below zero so both guests fit",
+        "Issue the voucher anyway",
+        "Do not decrement already sold capacity; try safe reaccommodation or void/refund and open an incident",
+        "Silently ignore the payment"
+      ],
+      "answer": 2,
+      "wrong": {
+        "0": "That corrupts conservation of inventory.",
+        "1": "That oversells outside any explicit overbook policy.",
+        "3": "The customer would be charged for nothing."
+      },
+      "explain": "The repo says not to decrement already-sold capacity; attempt reaccommodation or void/refund and open an incident.",
+      "hint": "What must remain true of the counters?"
+    },
+    {
+      "id": "q10",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 3,
+      "prompt": "Adding more leaders per auction is the standard way to raise the throughput of one hot auction without changing the contract.",
+      "answer": false,
+      "explain": "Single-auction ordering has a physical limit; multi-leader 'accept now, resolve later' changes fairness and is not the same auction contract. Use batching, admission control and fan-out instead.",
+      "hint": "What does one total order give you?"
+    }
+  ],
+  "exercises": [
+    {
+      "id": "e1",
+      "title": "Sellable rooms with safety stock",
+      "difficulty": 1,
+      "kind": "concept",
+      "objective": "Apply the repo's sellable formula.",
+      "concepts": [
+        "room-night",
+        "overbook"
+      ],
+      "statement": "A room type has 20 rooms on a night. Safety stock is 2, 5 are held, 11 are confirmed, and the property allows 1 overbook for that night. (a) What is `sellable`? (b) Can a hold for 2 rooms succeed? (c) What if the overbook allowance were 0?",
+      "hints": [
+        "Subtract safety, held and confirmed; add overbook.",
+        "Compare the result with the requested rooms."
+      ],
+      "expected": "Numbers for (a)-(c).",
+      "checklist": [
+        "Uses the formula exactly",
+        "Explains overbook as explicit policy"
+      ],
+      "solution": [
+        {
+          "t": "md",
+          "text": "(a) 20 - 2 - 5 - 11 + 1 = **3**. (b) Yes, 3 >= 2, so the hold succeeds and `held` becomes 7. (c) 20 - 2 - 5 - 11 + 0 = 2, so a 2-room hold still succeeds; a 3-room hold would not."
+        }
+      ],
+      "explanation": "The formula is `base - safety - held - confirmed + allowed_overbook`; overbooking raises it only through an explicit audited allowance, not by a race."
+    },
+    {
+      "id": "e2",
+      "title": "General-admission hold",
+      "difficulty": 2,
+      "kind": "code",
+      "objective": "Implement an idempotent counter hold that never exceeds capacity.",
+      "concepts": [
+        "GA inventory",
+        "idempotency",
+        "invariants"
+      ],
+      "statement": "Implement `GA(capacity, safety)` with `hold(hold_id, qty)`, `commit(hold_id)` and `release(hold_id)`. Invariant: `held + sold + safety <= capacity`. `hold` returns False if it would break the invariant; repeated calls with the same `hold_id` must not change counters again.",
+      "starter": {
+        "lang": "python",
+        "code": "class GA:\n    def __init__(self, capacity, safety=0):\n        ...\n\n    def hold(self, hold_id, qty): ...\n    def commit(self, hold_id): ...\n    def release(self, hold_id): ..."
+      },
+      "hints": [
+        "Keep a dict of hold_id to (qty, state).",
+        "Only an ACTIVE hold may move held to sold or back.",
+        "Check the invariant before incrementing held."
+      ],
+      "expected": "The asserts in the solution pass.",
+      "checklist": [
+        "Invariant checked before the change",
+        "Idempotent by hold id",
+        "commit and release change counters once"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "class GA:\n    def __init__(self, capacity, safety=0):\n        self.capacity, self.safety = capacity, safety\n        self.held = self.sold = 0\n        self.holds = {}\n\n    def hold(self, hold_id, qty):\n        if hold_id in self.holds:\n            return self.holds[hold_id][1] == \"ACTIVE\"\n        if qty <= 0 or self.held + self.sold + self.safety + qty > self.capacity:\n            return False\n        self.held += qty\n        self.holds[hold_id] = (qty, \"ACTIVE\")\n        return True\n\n    def commit(self, hold_id):\n        qty, state = self.holds[hold_id]\n        if state == \"ACTIVE\":\n            self.held -= qty; self.sold += qty\n            self.holds[hold_id] = (qty, \"SOLD\")\n\n    def release(self, hold_id):\n        qty, state = self.holds[hold_id]\n        if state == \"ACTIVE\":\n            self.held -= qty\n            self.holds[hold_id] = (qty, \"RELEASED\")\n\n\ng = GA(capacity=10, safety=2)\nassert g.hold(\"a\", 5) and g.hold(\"a\", 5) and g.held == 5      # replay: no double count\nassert not g.hold(\"b\", 4)                                     # 5 + 0 + 2 + 4 = 11 > 10\nassert g.hold(\"b\", 3)\ng.commit(\"a\"); g.commit(\"a\")\ng.release(\"b\"); g.release(\"b\")\nassert (g.held, g.sold) == (0, 5) and g.hold(\"c\", 3)\nprint(\"ok\")"
+        }
+      ],
+      "explanation": "Counters change only on a transition out of ACTIVE, so duplicate delivery of commit or release is harmless, and the capacity check inside hold keeps the invariant true. The repo warns against salting a GA counter into independent buckets unless capacity was atomically preallocated (escrow)."
+    },
+    {
+      "id": "e3",
+      "title": "Find the auction bug",
+      "difficulty": 2,
+      "kind": "debug",
+      "objective": "Spot the flaw in a close routine.",
+      "concepts": [
+        "close algorithm",
+        "stale timers",
+        "ordering"
+      ],
+      "statement": "This close handler runs from a timer: `if now >= auction.end_at: auction.state = 'CLOSED'`. Name two bugs under anti-sniping extensions and concurrent bids, and fix them.",
+      "hints": [
+        "What if the end moved after the timer was created?",
+        "Does the close see bids that were committed just before?",
+        "What should a duplicate timer do?"
+      ],
+      "expected": "Two named bugs and the repo's close conditions.",
+      "checklist": [
+        "Stale timer handled by generation",
+        "Close goes through the ordered log",
+        "Terminal state returned on duplicates",
+        "Checks applied sequence equals committed sequence"
+      ],
+      "solution": [
+        {
+          "t": "md",
+          "text": "Bugs: (1) a timer created before an extension fires at the old end and closes early; (2) it runs outside the ordered log, so a bid committed before the deadline might not yet be applied, and duplicate timers have no defined result. Fix, following the repo: send the close as a command through the same ordered log carrying `expectedGeneration` and `scheduledEnd`; return the existing terminal result if the state is no longer `LIVE`; return `STALE_TIMER` on mismatch; reschedule if `now < end_at`; require `appliedSequence == committedSequence`; then commit `CLOSED` and one settlement request."
+        }
+      ],
+      "explanation": "A single total order is only useful if close is part of it. Generations make old timers harmless, and the applied-equals-committed check prevents closing before all earlier bids are folded in."
+    },
+    {
+      "id": "e4",
+      "title": "Design a flash sale of 20,000 seats",
+      "difficulty": 3,
+      "kind": "design",
+      "objective": "Choose admission, hold, expiry and payment rules for a hot event.",
+      "concepts": [
+        "waiting room",
+        "holds",
+        "expiry",
+        "ambiguity"
+      ],
+      "statement": "Design the booking path for one event with 20,000 reserved seats, 1 million interested users and a 10-minute hold TTL. Specify what is cached and stale, the admission mechanism, the atomic hold boundary, how expiry and checkout avoid racing, how an unknown payment is treated, and two abuse controls.",
+      "hints": [
+        "Start from the repo diagram: waiting room, availability view, event cell.",
+        "Which state must be strongly consistent and which can lag?",
+        "What happens when payment succeeds late?"
+      ],
+      "expected": "A short written design covering each requested item.",
+      "checklist": [
+        "Cached layout and deltas stay non-authoritative",
+        "Admission rate follows cell capacity",
+        "Atomic all-or-none sorted-lock hold",
+        "Checkout changes state before payment",
+        "Unknown payment stays protected then refunds on late success"
+      ],
+      "solution": [
+        {
+          "t": "md",
+          "text": "Cache the immutable layout at the CDN and ship versioned availability deltas; label them stale. A waiting room assigns fair positions and issues short-lived, signed, one-use admission tokens at the rate the event cell can decide (driven by hold latency, lock contention and payment backlog). The hold command (idempotent, 1-4 seats) locks seats in sorted order in one serializable transaction and marks all `HELD` with a durable `expires_at` and an expiry entry. Checkout moves `ACTIVE -> PAYMENT_PENDING` under lock before calling the gateway with a stable intent id, so expiry (which only releases `ACTIVE`) cannot race. A timeout becomes `PAYMENT_UNKNOWN`: keep a bounded protection and query the same intent; after the maximum grace, release but keep reconciling; a later proven success is voided or refunded. Abuse controls: per-account and per-payment-method ticket limits, and bot or device or proxy defences with accessible alternatives. Isolate this event in its own cell."
+        }
+      ],
+      "explanation": "Each requirement maps to a repo rule: stale reads are decoupled from the authoritative hold, admission protects the single hot cell, and conditional transitions plus refund-on-late-success keep seats and money consistent.",
+      "extra": "Estimate how many hold attempts arrive if each of 1 million users retries once per 10 seconds for 10 minutes, and what that says about admission control."
+    }
+  ],
+  "interview": [
+    {
+      "id": "i1",
+      "level": 1,
+      "type": "scenario",
+      "question": "How do you prevent two users from buying the same seat?",
+      "hint": "Atomic, all-or-none, in one place.",
+      "answer": "Make one event cell the single strongly consistent owner of that event's seats. A hold command validates the request and an idempotency key, then in one serializable transaction locks the requested seats in sorted order, checks every seat is `AVAILABLE`, marks them `HELD` with a hold id and `expires_at`, and commits. Either every seat changes or none do, and the loser is told the seat is no longer available. Unique or check constraints add defence in depth. The cached availability view never sells.",
+      "keyPoints": [
+        "Single owner per event",
+        "Check and write in one transaction",
+        "Sorted lock order",
+        "All-or-none",
+        "Cache is not authoritative"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Use a Redis bitmap as the source of truth",
+          "why": "Unless it offers durable replicated transactional semantics with recoverable audit, it is only a cache."
+        },
+        {
+          "answer": "Check availability, then update",
+          "why": "That is a check-then-act race."
+        }
+      ],
+      "followups": [
+        {
+          "q": "Why sorted order?",
+          "a": "Two holds overlapping on different seats can otherwise lock in opposite orders and deadlock."
+        },
+        {
+          "q": "What does the loser see?",
+          "a": "A normal 'seat no longer available' result, not a consistency error."
+        }
+      ]
+    },
+    {
+      "id": "i2",
+      "level": 2,
+      "type": "scenario",
+      "question": "The payment times out after the user paid for held seats. What happens to the seats?",
+      "hint": "Hold state, bounded grace, stable intent.",
+      "answer": "Checkout already moved the hold to `PAYMENT_PENDING`, so expiry cannot release it. The timeout moves it to `PAYMENT_UNKNOWN` and the seats stay protected for a bounded grace while I query the same payment intent and accept signed callbacks. Verified success converts the seats to `SOLD` and issues tickets. After the maximum grace policy may release the seats but I keep reconciling; if success arrives later I void or refund idempotently and never issue a ticket for a seat sold to someone else.",
+      "keyPoints": [
+        "Expiry only releases ACTIVE holds",
+        "UNKNOWN is bounded",
+        "Same payment intent",
+        "Late success becomes refund",
+        "No ticket from browser redirect"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Release the seats immediately and tell the user to retry",
+          "why": "The payment may have succeeded and then there is a charge without a seat."
+        },
+        {
+          "answer": "Issue the ticket since the user returned to the site",
+          "why": "The redirect is unauthenticated."
+        }
+      ],
+      "followups": [
+        {
+          "q": "Who decides the grace period?",
+          "a": "Product policy, but it is bounded and separately swept."
+        },
+        {
+          "q": "How do you detect sold-without-payment?",
+          "a": "The reconciler compares booking, hold, payment intent and seat states and flags it."
+        }
+      ]
+    },
+    {
+      "id": "i3",
+      "level": 2,
+      "type": "conceptual",
+      "question": "Hotel inventory is per room type per night. How do you handle a three-night stay and avoid overselling?",
+      "hint": "Counters, date order, all nights.",
+      "answer": "Model inventory as a counter row per property, room type and local date. A stay uses `[check_in, check_out)`. The hold transaction locks all night rows in date order, requires `sellable >= rooms` on each (`base - safety - held - confirmed + allowed_overbook`), then increments `held` on every night together, writing expiry and outbox atomically. If any night fails, none change. Overbooking is allowed only as an explicit audited policy.",
+      "keyPoints": [
+        "Half-open date range",
+        "Property-local dates",
+        "All nights or none",
+        "Sorted lock order",
+        "Explicit overbook policy"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Decrement a single total room counter",
+          "why": "Different nights have different availability; a total would hide a sold-out night."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How do you handle daylight saving?",
+          "a": "Use civil local dates and the property's time zone, not UTC hours divided by 24."
+        },
+        {
+          "q": "Partner has no local allocation?",
+          "a": "Local availability is indicative; only the partner's stable confirmation proves inventory."
+        }
+      ]
+    },
+    {
+      "id": "i4",
+      "level": 3,
+      "type": "conceptual",
+      "question": "Design the bid path for an online auction. How do you guarantee a deterministic winner under retries and failover?",
+      "hint": "One ordered log per auction.",
+      "answer": "Route each auction to one fenced, quorum-backed leader. The leader assigns a sequence `(epoch, n)` to every command, deduplicates by client bid id with a request hash, uses trusted server time, folds the bid into proxy state, appends to the replicated log and waits for quorum before acknowledging. Winner and price are a deterministic fold over accepted bids and the rule version, so replay after failover gives the same result. A retry after a leader crash returns the committed result by id; a bid not yet committed was never acknowledged.",
+      "keyPoints": [
+        "Single ordered leader with fencing",
+        "Commit before acknowledge",
+        "Client bid id dedupe",
+        "Server time, not client time",
+        "Deterministic fold"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Let any region accept bids and merge later",
+          "why": "That changes the fairness contract and the winner may differ from what users saw."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How do you close an auction correctly?",
+          "a": "Send a close command through the same log with expected generation; require applied sequence equals committed sequence."
+        },
+        {
+          "q": "How do you scale a celebrity auction?",
+          "a": "Batch replication, admission control, regional fan-out of updates; reads from replicas, never the leader."
+        }
+      ]
+    },
+    {
+      "id": "i5",
+      "level": 3,
+      "type": "debugging",
+      "question": "Users report a hold on an expired seat sometimes causes someone to pay and get nothing. How do you debug it?",
+      "hint": "Which transitions can race?",
+      "answer": "I would trace the hold lifecycle: does checkout move `ACTIVE` to `PAYMENT_PENDING` under lock before the payment call, and does expiry only release `ACTIVE` holds? I would check that confirmation requires the seats to still reference the hold and that late success after release produces a refund path rather than a resale. Then query for bookings in `PAYMENT_SUCCEEDED_NO_INVENTORY`, check expiry lag and sweeper logs, and use the reconciler to compare bookings, payments and seats.",
+      "keyPoints": [
+        "Conditional transitions under lock",
+        "Checkout before payment call",
+        "Late-success refund path",
+        "Expiry lag and sweeper",
+        "Reconciliation"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Increase the TTL until it stops",
+          "why": "It hides the race but does not remove it."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What metrics would catch this earlier?",
+          "a": "Available plus held plus sold conservation, expiry lag, payment-unknown age and sold-without-payment counts."
+        }
+      ]
+    },
+    {
+      "id": "i6",
+      "level": 2,
+      "type": "conceptual",
+      "question": "What does the staleness of search or availability data mean for correctness in a booking system?",
+      "hint": "Where is the authoritative check?",
+      "answer": "Stale data can only cause a failed hold, never a double sale, as long as the authoritative transaction re-checks. Search and availability views narrow candidates and set expectations; quotes and holds revalidate against the authoritative inventory. The system labels views as stale and may bucket counts to be bot-friendly and cheap.",
+      "keyPoints": [
+        "Stale reads may cause rejection only",
+        "Authority is the hold transaction",
+        "Revalidate at quote and hold",
+        "Label staleness"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Make every read strongly consistent",
+          "why": "That would overload the inventory cell and is unnecessary for correctness."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How do you keep the view fresh?",
+          "a": "Versioned deltas from the outbox with gap detection and snapshot fallback."
+        }
+      ]
+    }
+  ],
+  "flashcards": [
+    {
+      "id": "f1",
+      "kind": "concept",
+      "front": "Why is the availability view not authoritative?",
+      "back": "It is cached and can lag. Only the hold transaction in the owning cell decides; a stale view causes at worst a rejected hold."
+    },
+    {
+      "id": "f2",
+      "kind": "definition",
+      "front": "All-or-none hold",
+      "back": "A multi-seat or multi-night hold changes every unit in one atomic transaction or changes none."
+    },
+    {
+      "id": "f3",
+      "kind": "concept",
+      "front": "Why lock rows in sorted order?",
+      "back": "A single global lock order prevents deadlock between overlapping holds."
+    },
+    {
+      "id": "f4",
+      "kind": "concept",
+      "front": "Expiry vs checkout race fix",
+      "back": "Checkout moves the hold ACTIVE to PAYMENT_PENDING under lock; expiry only releases ACTIVE holds."
+    },
+    {
+      "id": "f5",
+      "kind": "concept",
+      "front": "Late payment success after forced release",
+      "back": "Do not resell or decrement sold capacity; void or refund idempotently, reconcile, and handle the customer."
+    },
+    {
+      "id": "f6",
+      "kind": "definition",
+      "front": "Hotel stay range",
+      "back": "[check_in, check_out): the checkout date is not a night. Dates are property-local civil dates."
+    },
+    {
+      "id": "f7",
+      "kind": "concept",
+      "front": "Hotel sellable formula",
+      "back": "base or allocated - safety stock - held - confirmed + allowed overbook (explicit, audited)."
+    },
+    {
+      "id": "f8",
+      "kind": "concept",
+      "front": "Allocated vs live partner inventory",
+      "back": "Allocated gives a local strong decision; live is indicative until the partner confirms with a stable request id."
+    },
+    {
+      "id": "f9",
+      "kind": "definition",
+      "front": "Proxy bidding",
+      "back": "Each bidder gives a hidden maximum; the leader has the highest maximum and the public price is the smallest increment above the runner-up, capped at the leader's maximum."
+    },
+    {
+      "id": "f10",
+      "kind": "concept",
+      "front": "How does an extension make an old close timer harmless?",
+      "back": "Each extension bumps a close generation; a timer carrying an old generation or end returns STALE_TIMER."
+    }
+  ]
+}

@@ -1,0 +1,1704 @@
+{
+  "id": "sd-search-crawler",
+  "summary": "Design autocomplete (top-K tries), a web search engine (inverted index, BM25, sharded scatter-gather) and a polite web crawler (host frontier, dedupe, recrawl) with exact estimation.",
+  "minutes": 85,
+  "tags": [
+    "system design",
+    "autocomplete",
+    "trie",
+    "inverted index",
+    "BM25",
+    "web crawler",
+    "politeness",
+    "sharding"
+  ],
+  "sources": [
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/27-search-autocomplete/README.md",
+      "note": "Autocomplete scope, artifacts and key trade-off"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/27-search-autocomplete/SOLUTION.md",
+      "note": "Targets, estimation, top-K trie, rollout, safety, failures"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/28-web-search-engine/README.md",
+      "note": "Search scope and document vs term sharding trade-off"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/28-web-search-engine/SOLUTION.md",
+      "note": "Index artifacts, BM25, WAND, merge, pagination, delta indexing, failures"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/29-web-crawler/README.md",
+      "note": "Crawler scope and recrawl trade-off"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/29-web-crawler/SOLUTION.md",
+      "note": "Frontier, leases, robots, SSRF, dedupe, adaptive recrawl, failures"
+    }
+  ],
+  "recap": {
+    "summary": "Autocomplete, search and crawling share one skeleton: an offline pipeline builds an immutable versioned artifact, serving nodes swap to it atomically, and a small fresh or deny layer handles changes faster than a rebuild. Each design adds one specific mechanism: top-K tries, sharded inverted indexes with BM25, and a host-partitioned polite frontier.",
+    "keyPoints": [
+      "Autocomplete keeps precomputed top candidates at each trie node, so lookup is one prefix walk; raw per-node lists are too big, so compress, prune and share a term table.",
+      "Base immutable index plus a small expiring trend delta gives freshness without in-place mutation; a signed emergency denylist handles removals within about a minute.",
+      "Search uses document-partitioned inverted-index shards: balanced ingest, but every query fans out, so use hierarchical brokers, pruning, caches, deadlines and labelled partial results.",
+      "BM25 needs corpus-wide N, df and average length; shard-local statistics change both scores and ranking (verified in code).",
+      "With 1,000 shards each missing its deadline 1% of the time, 99.9957% of queries see at least one miss.",
+      "A crawler's limit is per-host politeness: 11,574 fetches/s at a 1 s delay needs at least 11,574 active hosts.",
+      "Two-level frontier: per-host queues plus a ready-host heap; partition by host so delay, concurrency and robots state have one owner.",
+      "A Bloom 'maybe' must be checked against the authoritative store; at 0.8194% false positives skipping it would lose about 8.19 million of a billion new URLs."
+    ],
+    "definitions": [
+      {
+        "term": "Top-K trie",
+        "meaning": "A prefix tree whose nodes store the best K candidates for that prefix so lookups need no subtree scan."
+      },
+      {
+        "term": "Inverted index",
+        "meaning": "A map from each term to the list of documents (with frequencies and positions) that contain it."
+      },
+      {
+        "term": "BM25",
+        "meaning": "A lexical relevance score combining term frequency, inverse document frequency and document length normalization."
+      },
+      {
+        "term": "Scatter-gather",
+        "meaning": "Sending a query to many shards in parallel and merging their partial results."
+      },
+      {
+        "term": "Frontier",
+        "meaning": "The set of discovered but not yet fetched URLs, organised so politeness and priority can be enforced."
+      },
+      {
+        "term": "Politeness",
+        "meaning": "Limiting request rate and concurrency per host and obeying robots rules so a crawler does not harm sites."
+      }
+    ]
+  },
+  "sections": [
+    {
+      "id": "intro",
+      "kind": "intro",
+      "title": "Three designs, one skeleton",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The repository has three worked designs under `SYSTEM_DESIGN/system-design-examples/`: **27-search-autocomplete**, **28-web-search-engine** and **29-web-crawler**. Each has a short `README.md` brief and a long `SOLUTION.md` with requirements, capacity estimation, data model, workflow, failure table and a final design.\n\nThey look unrelated (a prefix lookup, a ranked text search, a bulk fetcher) but they are three stages of one pipeline: the crawler *finds and fetches* pages, the search engine *indexes and ranks* them, and autocomplete *predicts the queries* people type into it. This lesson teaches the shared ideas first, then each design's specific mechanism."
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "title": "How to read this lesson",
+          "text": "Sections marked *repo* follow the three `SOLUTION.md` files. Sections marked *supplement* add background the repo does not cover. The Python snippets are my own teaching code (not from the repo); I ran every one. Numbers from the repo are the notes' own assumptions, not universal constants."
+        }
+      ]
+    },
+    {
+      "id": "why",
+      "kind": "why",
+      "title": "Why interviewers ask these three",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Each problem forces a different scaling tension:\n\n- **Autocomplete**: a tiny answer, a huge request rate, and a tight latency budget. The trick is to do the work *before* the request.\n- **Search**: a huge dataset that must be split, so every query becomes a scatter-gather and tail latency becomes the enemy.\n- **Crawler**: the bottleneck is not your hardware but other people's servers, so *politeness* becomes the scheduling constraint.\n\nA strong answer names that tension first, estimates it with numbers, and only then picks components."
+        },
+        {
+          "t": "reveal",
+          "prompt": "Before reading on: for a crawler fetching a billion pages a day, what limits throughput first, your network bandwidth or something else?",
+          "hint": "Think about what happens if all pages sit on one site.",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "**Per-host politeness.** The repo's search-engine note says recrawl throughput is \"constrained chiefly by per-host politeness rather than aggregate bandwidth\". If a host allows one request per second, ten million of its pages take about 115.7 days no matter how many fetchers you own (10,000,000 / 86,400 s per day = 115.74)."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "shared-pattern",
+      "kind": "concepts",
+      "title": "The shared pattern and how the three differ",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "All three repo solutions repeat the same moves. Heavy work happens offline in a **pipeline** that outputs an **immutable, versioned artifact** (a trie, an index segment set, a raw-page object). A signed **manifest** names the artifact version; serving nodes verify it, then **atomically swap a pointer**. A small, fast, separately updated layer (trend delta, deletion bitmap, denylist) handles what must change faster than a rebuild. The previous version is kept for rollback."
+        },
+        {
+          "t": "diagram",
+          "title": "Shared skeleton of the three designs",
+          "direction": "LR",
+          "nodes": [
+            {
+              "id": "src",
+              "label": "Events / pages",
+              "detail": "Query events (autocomplete), fetched pages (search) or discovered links (crawler) enter a durable stream or store.",
+              "group": "input"
+            },
+            {
+              "id": "pipe",
+              "label": "Offline pipeline",
+              "detail": "Windowed aggregation, parsing, analysis and dedupe. Pinned inputs and versions make builds reproducible.",
+              "group": "build"
+            },
+            {
+              "id": "art",
+              "label": "Immutable artifact",
+              "detail": "Compact trie shards, inverted-index segments or content-addressed raw objects. Never edited in place.",
+              "group": "build"
+            },
+            {
+              "id": "man",
+              "label": "Signed manifest",
+              "detail": "Names the version, shard map, checksums and analyzer or normalizer version. State goes BUILDING, VERIFIED, CANARY, ACTIVE.",
+              "group": "build"
+            },
+            {
+              "id": "serve",
+              "label": "Serving fleet",
+              "detail": "Memory-mapped artifact behind a pointer; in-flight requests keep the old snapshot until they finish.",
+              "group": "serve"
+            },
+            {
+              "id": "fresh",
+              "label": "Fresh layer",
+              "detail": "Trend delta, delta segments or frontier updates carry changes faster than a full rebuild and expire or merge later.",
+              "group": "serve"
+            },
+            {
+              "id": "deny",
+              "label": "Emergency deny layer",
+              "detail": "Small, signed, globally pushed list checked at response time so removals never wait for a rebuild.",
+              "group": "safety"
+            },
+            {
+              "id": "client",
+              "label": "Client",
+              "detail": "Receives results labelled with the snapshot and policy version that produced them.",
+              "group": "input"
+            }
+          ],
+          "edges": [
+            [
+              "src",
+              "pipe"
+            ],
+            [
+              "pipe",
+              "art"
+            ],
+            [
+              "art",
+              "man"
+            ],
+            [
+              "man",
+              "serve",
+              "verify + swap"
+            ],
+            [
+              "fresh",
+              "serve",
+              "merge"
+            ],
+            [
+              "deny",
+              "serve",
+              "filter last"
+            ],
+            [
+              "serve",
+              "client"
+            ]
+          ],
+          "caption": "Based on the build, rollout and fallback sections of all three SOLUTION.md files."
+        },
+        {
+          "t": "compare",
+          "title": "Autocomplete vs search engine vs crawler (from the repo notes)",
+          "columns": [
+            "Autocomplete (27)",
+            "Search engine (28)",
+            "Crawler (29)"
+          ],
+          "rows": [
+            {
+              "label": "Core structure",
+              "cells": [
+                "Compressed trie or FST with top candidates per node",
+                "Inverted index: term to compressed posting blocks",
+                "Per-host URL queues plus a ready-host heap"
+              ]
+            },
+            {
+              "label": "Scaling axis",
+              "cells": [
+                "Shard by locale, then leading bytes; replicate hot short prefixes",
+                "Document-partitioned shards with replicas, brokers and merge",
+                "Hash by host so politeness state has one owner"
+              ]
+            },
+            {
+              "label": "Freshness mechanism",
+              "cells": [
+                "Small expiring trend delta over an hourly or daily base",
+                "Frequent delta segments plus deletion bitmap over a base index",
+                "Adaptive recrawl from change score, importance and failures"
+              ]
+            },
+            {
+              "label": "Fast removal path",
+              "cells": [
+                "Emergency denylist checked after candidate generation",
+                "Response-time deny layer, then async tombstones",
+                "Removal policy gates scheduling and fetching; a robots disallow cancels queued URLs"
+              ]
+            },
+            {
+              "label": "README key trade-off",
+              "cells": [
+                "Incremental updates = fresher trends; immutable batches = simpler, safer rollback",
+                "Document sharding = balanced ingest but wide fan-out; term sharding = less fan-out but skew",
+                "Aggressive recrawl = freshness but wasted bandwidth and harm to sites"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "estimation",
+      "kind": "how",
+      "title": "Requirements and exact estimation",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The repo states targets before sizing. Autocomplete: regional p99 below 20 ms, 99.99% availability, one million peak lookups per second, trends fresh within five minutes, safety removals effective globally within one minute. Search: query p99 below 300 ms, 100,000 peak QPS, important pages fresh within minutes. Crawler: one billion successful fetches per day, never exceeding a host's configured rate.\n\nThe arithmetic below re-derives the notes' numbers (I recomputed each):"
+        },
+        {
+          "t": "md",
+          "text": "| Quantity | Calculation | Result |\n|---|---|---|\n| Autocomplete response bandwidth | 1,000,000 req/s x 100 B | 100 MB/s (repo: \"roughly 100 MB/s\") |\n| Autocomplete strings, one large locale | 20,000,000 terms x 20 B | 400 MB before trie structure and top-K data |\n| Search raw storage | 100 billion docs x 100 KB | 10 PB (1e16 B) |\n| Search parsed text | 100 billion x 10 KB | 1 PB |\n| Search baseline index | 100 billion x 1 KB | 100 TB |\n| Search recrawl rate | 10 billion/day / 86,400 s | 115,741 fetches/s (repo rounds to 116,000) |\n| Per-query merge input | 1,000 shards x top 100 x 24 B | 2,400,000 B = 2.4 MB |\n| Crawler average rate | 1,000,000,000 / 86,400 s | 11,574 fetches/s |\n| Crawler burst (3x) | 11,574 x 3 | 34,722/s (repo: \"may exceed 35,000/s\") |\n| Crawler ingress | 1e9 x 100 KB | 100 TB/day |\n| URL records | 100 billion x 200 B | 20 TB |\n| Concurrent sockets | 35,000/s x 30 s | 1,050,000 (repo: \"about one million\") |"
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "title": "Read the socket number as a ceiling",
+          "text": "The repo's fetcher uses a 30 s total timeout, so \"a 30-second average fetch\" is the worst case. If the real average fetch took 1 s, the same burst would need only 35,000 sockets (35,000 x 1). Little's law (concurrency = rate x time) is why the answer moves 30x with the average fetch time."
+        },
+        {
+          "t": "reveal",
+          "prompt": "Derive it: if the crawler may contact each host at most once per second, what is the minimum number of distinct hosts that must be active at the average rate?",
+          "hint": "Rate divided by per-host rate.",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "11,574 fetches/s divided by 1 fetch/s/host = **at least 11,574 distinct hosts** being crawled at any moment, and 34,722 at the 3x burst. This is the repo's point that the frontier is \"many mostly idle independent queues\". One giant site cannot be sped up; only breadth helps."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "autocomplete-trie",
+      "kind": "example",
+      "title": "Autocomplete: the trie with precomputed top-K",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The key idea in `27-search-autocomplete/SOLUTION.md` section 9: store **the best few candidates at every trie node**, so a lookup is one walk down the prefix and no subtree scan. The builder offers each term to every node on its path and keeps a bounded heap; it keeps more than the response size (the repo: \"Storing more than response K permits safety filtering and reranking\")."
+        },
+        {
+          "t": "diagram",
+          "title": "Autocomplete lookup path (repo section 6 and 10)",
+          "direction": "LR",
+          "nodes": [
+            {
+              "id": "req",
+              "label": "Request",
+              "detail": "GET /v1/autocomplete?q=iph&locale=en-US. Locale, context, Unicode length and limit are validated.",
+              "group": "input"
+            },
+            {
+              "id": "norm",
+              "label": "Normalize",
+              "detail": "Uses the exact normalizer version the artifact was built with; never query a trie with different rules than built it.",
+              "group": "serve"
+            },
+            {
+              "id": "base",
+              "label": "Base trie",
+              "detail": "Memory-mapped immutable FST or trie shard returns about 50 over-fetched candidates.",
+              "group": "serve"
+            },
+            {
+              "id": "trend",
+              "label": "Trend layer",
+              "detail": "Small expiring delta; scores must be calibrated before merging with base scores.",
+              "group": "serve"
+            },
+            {
+              "id": "deny",
+              "label": "Safety filter",
+              "detail": "Emergency denylist and policy check run after all candidate generation.",
+              "group": "safety"
+            },
+            {
+              "id": "rank",
+              "label": "Bounded rerank",
+              "detail": "Optional personalization only if it fits in about 3 ms; boosts already-eligible public candidates only.",
+              "group": "serve"
+            },
+            {
+              "id": "out",
+              "label": "Top K",
+              "detail": "Stable sort by score then text, take limit, return with indexVersion and policyVersion.",
+              "group": "input"
+            }
+          ],
+          "edges": [
+            [
+              "req",
+              "norm"
+            ],
+            [
+              "norm",
+              "base"
+            ],
+            [
+              "base",
+              "trend",
+              "merge"
+            ],
+            [
+              "trend",
+              "deny"
+            ],
+            [
+              "deny",
+              "rank"
+            ],
+            [
+              "rank",
+              "out"
+            ]
+          ]
+        },
+        {
+          "t": "md",
+          "text": "Here is a runnable miniature (my teaching code, not the repo's). It keeps top-K per node with a deterministic tie-break and verifies every answer against brute force, the same property test the repo recommends (\"Property tests compare trie results with brute-force prefix top-K\")."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "class Node:\n    __slots__ = (\"kids\", \"top\")\n\n    def __init__(self):\n        self.kids = {}\n        self.top = []          # [(-score, term)], best first, at most K entries\n\n\ndef build(terms, k=3):\n    \"\"\"terms: iterable of (normalized_term, score). Keep top-K at every node.\"\"\"\n    root = Node()\n    for term, score in terms:\n        node = root\n        for ch in term:\n            node = node.kids.setdefault(ch, Node())\n            node.top.append((-score, term))\n            node.top.sort()          # score descending, then term ascending\n            del node.top[k:]         # bounded: at most K entries per node\n    return root\n\n\ndef lookup(root, prefix):\n    node = root\n    for ch in prefix:\n        node = node.kids.get(ch)\n        if node is None:\n            return []\n    return [term for _, term in node.top]\n\n\ndef brute(terms, prefix, k=3):\n    hits = [(-s, t) for t, s in terms if t.startswith(prefix)]\n    return [t for _, t in sorted(hits)[:k]]\n\n\ndef count_nodes(node):\n    return 1 + sum(count_nodes(c) for c in node.kids.values())\n\n\nTERMS = [(\"iphone 18\", 91), (\"iphone charger\", 84), (\"iphone case\", 70),\n         (\"ipad\", 65), (\"ipad pro\", 60), (\"ice cream\", 40), (\"icecube\", 12)]\nroot = build(TERMS)\nfor p in [\"i\", \"ip\", \"iph\", \"ipad\", \"ic\", \"x\"]:\n    got = lookup(root, p)\n    assert got == brute(TERMS, p), p      # property check against brute force\n    print(repr(p), \"->\", got)\nprint(\"trie nodes (excluding root):\", count_nodes(root) - 1)\nprint(\"characters across all terms:\", sum(len(t) for t, _ in TERMS))",
+          "caption": "Top-K trie with a brute-force property check"
+        },
+        {
+          "t": "reveal",
+          "prompt": "In the output, 'i' and 'iph' return the same list. Why is that fine, and what does it say about shared prefixes?",
+          "hint": "Look at which terms start with each prefix.",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "Every indexed term starting with `iph` also starts with `i`, and the three best `i` terms are all `iph...` terms, so the lists match. Precomputing per node costs memory (each term is offered to every node on its path) but makes lookups O(prefix length), independent of how many terms share the prefix."
+            }
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "Why raw per-node top lists are too big (supplement arithmetic)",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "20 million terms averaging 20 bytes is at most 400,000,000 characters, and an uncompressed character trie has at most one node per character, so up to 400 million nodes. If each node held ten term IDs of 4 bytes (my assumption; the repo does not fix an ID size), the top lists alone would be 400,000,000 x 40 B = 16,000,000,000 B = **16 GB** per large locale. This is why the repo says to path-compress single-child chains, prune low-frequency terms, quantize scores and share a term table."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "autocomplete-rollout",
+      "kind": "how",
+      "title": "Autocomplete: freshness, safety and rollout",
+      "level": "advanced",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Immutable base builds (hourly or daily) are compact and roll back deterministically. A small **streaming delta** updates every few minutes for high-confidence eligible terms and expires automatically; periodic builds absorb it. This is the README's key trade-off: incremental updates improve trend freshness, immutable batches are simpler and safer.\n\nEligibility gates sit before scoring: a minimum distinct-user threshold (k-anonymity style), minimum count, an allowed safety state, and a check that the term does not look like a sensitive identifier."
+        },
+        {
+          "t": "stepper",
+          "title": "Rolling out a new index version (repo section 11)",
+          "diagram": {
+            "direction": "LR",
+            "nodes": [
+              {
+                "id": "build",
+                "label": "BUILDING",
+                "detail": "Builder pins input offsets, policy version, model weights and normalizer, writes checksummed shards.",
+                "group": "build"
+              },
+              {
+                "id": "verified",
+                "label": "VERIFIED",
+                "detail": "Server downloads to a staging path and validates checksums, schema, normalizer and minimum policy version.",
+                "group": "build"
+              },
+              {
+                "id": "canary",
+                "label": "CANARY",
+                "detail": "A small cohort is served; rollout halts on latency, safety, zero-result or relevance regressions.",
+                "group": "serve"
+              },
+              {
+                "id": "active",
+                "label": "ACTIVE",
+                "detail": "Pointer swap. In-flight requests keep the previous memory map until their reference releases.",
+                "group": "serve"
+              },
+              {
+                "id": "rollback",
+                "label": "Previous version",
+                "detail": "At least two prior versions are retained so reverting is an atomic manifest change.",
+                "group": "safety"
+              }
+            ],
+            "edges": [
+              [
+                "build",
+                "verified"
+              ],
+              [
+                "verified",
+                "canary"
+              ],
+              [
+                "canary",
+                "active"
+              ],
+              [
+                "active",
+                "rollback",
+                "on regression"
+              ]
+            ]
+          },
+          "steps": [
+            {
+              "title": "Build",
+              "text": "The builder never publishes an incomplete manifest. If it fails, the active version keeps serving.",
+              "highlight": [
+                "build"
+              ]
+            },
+            {
+              "title": "Verify",
+              "text": "Checksum, schema and normalizer checks plus warm-up probes reject a corrupt index before any pointer swap.",
+              "highlight": [
+                "verified"
+              ]
+            },
+            {
+              "title": "Canary",
+              "text": "Canary cohorts compare lookup p99, safety leakage, zero-result rate and relevance. Regression stops the rollout.",
+              "highlight": [
+                "canary"
+              ]
+            },
+            {
+              "title": "Activate",
+              "text": "The server atomically swaps its pointer, so no request sees a half-loaded structure.",
+              "highlight": [
+                "active"
+              ]
+            },
+            {
+              "title": "Roll back if needed",
+              "text": "Revert to a retained prior manifest atomically; the emergency denylist is independent of this and applies in either version.",
+              "highlight": [
+                "active",
+                "rollback"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "tip",
+          "title": "Removal must not wait for a rebuild",
+          "text": "Safety terms go into a small audited, signed, versioned denylist pushed globally and checked after all candidate generation (repo sections 4 and 13). Target from the notes: effective globally within one minute."
+        },
+        {
+          "t": "md",
+          "text": "Privacy is part of correctness here: drop raw queries containing emails, phone or card numbers, credentials and similar; require distinct-user thresholds and a publication delay; cap per-source contributions and limit trend velocity to resist flash abuse. Personalization may reorder public candidates but never creates a globally visible suggestion from one person's history."
+        }
+      ]
+    },
+    {
+      "id": "search-index",
+      "kind": "code",
+      "title": "Search engine: inverted index, BM25 and sharding",
+      "level": "advanced",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "`28-web-search-engine/SOLUTION.md` converts versioned parsed documents into **immutable, document-partitioned inverted-index shards**. A posting list maps a term to blocks of `(doc_delta, term_frequency, field_bits, positions_delta, block_max_score)`. The baseline lexical score is BM25: `idf(term) * tf*(k1+1) / (tf + k1*(1-b+b*docLength/averageDocLength))`, with `idf = log(1 + (N - df + 0.5)/(df + 0.5))`.\n\nNotice what the formula needs: **N, df and average document length are corpus-wide statistics**. That matters as soon as you shard."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import math\nfrom collections import Counter, defaultdict\n\nDOCS = {\n    1: \"distributed cache design with consistent hashing\",\n    2: \"cache invalidation is hard\",\n    3: \"distributed systems and distributed consensus\",\n    4: \"consistent hashing ring for a distributed cache cluster\",\n    5: \"bread recipe with a long cache of flour\",\n    6: \"web crawler design and politeness\",\n}\nK1, B = 1.2, 0.75\n\n\ndef tokenize(text):\n    return text.lower().split()\n\n\ndef build_index(docs):\n    postings = defaultdict(dict)          # term -> {doc_id: term_frequency}\n    lengths = {}\n    for doc_id, text in docs.items():\n        tokens = tokenize(text)\n        lengths[doc_id] = len(tokens)\n        for term, tf in Counter(tokens).items():\n            postings[term][doc_id] = tf\n    return postings, lengths\n\n\ndef stats_of(postings, lengths):\n    \"\"\"(document count, average length, document frequency per term).\"\"\"\n    n = len(lengths)\n    return n, sum(lengths.values()) / n, {t: len(p) for t, p in postings.items()}\n\n\ndef top_k(postings, lengths, query, stats, k):\n    n, avg_len, df_of = stats\n    scores = defaultdict(float)\n    for term in tokenize(query):\n        df = df_of.get(term, 0)\n        if df == 0:\n            continue\n        idf = math.log(1 + (n - df + 0.5) / (df + 0.5))\n        for doc_id, tf in postings.get(term, {}).items():\n            norm = tf * (K1 + 1) / (tf + K1 * (1 - B + B * lengths[doc_id] / avg_len))\n            scores[doc_id] += idf * norm\n    return sorted(scores.items(), key=lambda x: (-x[1], x[0]))[:k]\n\n\ndef show(label, ranked):\n    print(f\"{label:<22}\", [(d, round(s, 3)) for d, s in ranked])\n\n\npost, lens = build_index(DOCS)\nglobal_stats = stats_of(post, lens)\nsingle = top_k(post, lens, \"distributed cache\", global_stats, 3)\nshow(\"single index\", single)\n\n# Document-partitioned: doc_id % 2 picks the shard; each shard returns its local top-N.\nshard_docs = [{d: t for d, t in DOCS.items() if d % 2 == i} for i in range(2)]\nshards = [build_index(docs) for docs in shard_docs]\n\ndef scatter_gather(stats_for):\n    partial = []\n    for p, l in shards:\n        partial += top_k(p, l, \"distributed cache\", stats_for(p, l), 3)\n    return sorted(partial, key=lambda x: (-x[1], x[0]))[:3]\n\nmerged_global = scatter_gather(lambda p, l: global_stats)   # shared global statistics\nmerged_local = scatter_gather(stats_of)                    # each shard uses its own statistics\nshow(\"shards, global stats\", merged_global)\nshow(\"shards, local stats\", merged_local)\nassert merged_global == single            # identical ranking with shared statistics\nassert merged_local != single             # shard-local IDF changes the scores and the order",
+          "caption": "Document-partitioned BM25: global vs shard-local statistics"
+        },
+        {
+          "t": "md",
+          "text": "Run it: with shared global statistics the two-shard scatter-gather returns exactly the single-index ranking. With each shard computing its own `idf`, document 4 jumps to first place and the scores are no longer comparable. The repo does not discuss this pitfall; it is a supplement observation that I verified with this code (the assertions in the snippet pass)."
+        },
+        {
+          "t": "compare",
+          "title": "Document sharding vs term sharding (README key trade-off)",
+          "columns": [
+            "Document-partitioned (chosen by the repo)",
+            "Term-partitioned"
+          ],
+          "rows": [
+            {
+              "label": "Ingestion and build",
+              "cells": [
+                "Balanced: a document's postings live on one shard",
+                "A document's terms scatter across shards"
+              ]
+            },
+            {
+              "label": "Query fan-out",
+              "cells": [
+                "Every query reaches one replica per shard group",
+                "Only shards owning the query terms"
+              ]
+            },
+            {
+              "label": "Skew",
+              "cells": [
+                "Low; split oversized shards",
+                "High: popular terms create hot shards"
+              ]
+            },
+            {
+              "label": "Mitigation",
+              "cells": [
+                "Hierarchical brokers, dynamic pruning, caches, deadlines",
+                "Replicate or split hot terms"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "reveal",
+          "prompt": "A query fans out to 1,000 shards and each shard independently misses its deadline 1% of the time. How often does at least one shard miss?",
+          "hint": "Compute the chance that all 1,000 succeed.",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "P(all succeed) = 0.99^1000 = 0.0043%, so P(at least one misses) = 1 - 0.99^1000 = **99.9957%**. With 100 shards it is 1 - 0.99^100 = 63.40%. Wide fan-out turns a rare per-shard event into the common case, which is why the repo adds shard groups, hedging near the deadline, labelled partial results and pruning instead of waiting for every shard."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "search-query-path",
+      "kind": "advanced",
+      "title": "Search engine: query path, ranking tiers, pagination, freshness",
+      "level": "advanced",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The repo's query workflow: normalize, detect language and intent, spell-correct, pin index, ranker and policy versions; the **broker** sends analyzed terms to one healthy replica per shard with a deadline; each shard uses compressed postings and **WAND / block-max WAND** dynamic pruning to score only competitive documents; the broker merges, deduplicates canonicals, fetches features, reranks, rechecks deletion and safety, and builds safe snippets."
+        },
+        {
+          "t": "tabs",
+          "tabs": [
+            {
+              "label": "Ranking tiers",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "Tier one maximizes recall cheaply (BM25 over postings). Tier two applies hundreds of features (authority, freshness, quality, intent match, spam penalty) to perhaps 1,000 candidates. An optional neural cross-encoder reranks the final tens. If feature or neural services fail, return lexical plus stored static features. Learned signals never bypass hard policy or deletion checks."
+                }
+              ]
+            },
+            {
+              "label": "Pagination",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "Offset paging is expensive and unstable. The signed cursor binds the pinned snapshot, normalized query hash, filter hash and the last `(score_bucket, tie_break_doc_id)`. If the snapshot expires, return `CURSOR_EXPIRED` and restart rather than mixing generations. Deep paging is capped."
+                }
+              ]
+            },
+            {
+              "label": "Freshness",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "Small frequent immutable **delta segments** cover changed and deleted documents and are merged with the base at query time. A per-document latest-version map plus a deletion bitmap stop an old base posting from resurrecting replaced content. Background compaction folds deltas into a new base."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "t": "diagram",
+          "title": "Search query path (repo section 5)",
+          "direction": "LR",
+          "nodes": [
+            {
+              "id": "c",
+              "label": "Client",
+              "detail": "Sends the query with locale, filters and an optional signed cursor.",
+              "group": "input"
+            },
+            {
+              "id": "edge",
+              "label": "Edge cache",
+              "detail": "Key includes normalized query, locale, filters, safe mode and index, model and policy versions.",
+              "group": "serve"
+            },
+            {
+              "id": "broker",
+              "label": "Query broker",
+              "detail": "Rewrites, pins the snapshot, fans out with a deadline and merges hierarchically.",
+              "group": "serve"
+            },
+            {
+              "id": "shards",
+              "label": "Shard replicas",
+              "detail": "Each returns a local top N using block-max pruning.",
+              "group": "build"
+            },
+            {
+              "id": "rerank",
+              "label": "Feature fetch + rerank",
+              "detail": "Batch feature lookup then the learned ranker; falls back to lexical plus static features.",
+              "group": "serve"
+            },
+            {
+              "id": "policy",
+              "label": "Policy + snippets",
+              "detail": "Rechecks deletions, region and safety; sanitizes highlighted snippets.",
+              "group": "safety"
+            }
+          ],
+          "edges": [
+            [
+              "c",
+              "edge"
+            ],
+            [
+              "edge",
+              "broker",
+              "miss"
+            ],
+            [
+              "broker",
+              "shards",
+              "scatter"
+            ],
+            [
+              "shards",
+              "rerank",
+              "top N"
+            ],
+            [
+              "rerank",
+              "policy"
+            ],
+            [
+              "policy",
+              "c"
+            ]
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "Hierarchical merge, exact numbers (supplement)",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "With 1,000 shards each returning 100 candidates of 24 bytes, a single flat broker receives 2.4 MB per uncached query (repo). Use 10 mid-level brokers of 100 shards each: every mid broker receives 100 x 100 x 24 = 240,000 B and forwards only its best 100 (2,400 B); the root receives 10 x 100 x 24 = 24,000 B. Total bytes moved at the first level are unchanged at 2.4 MB, but they spread across 10 brokers and the root's fan-in drops from 1,000 to 10."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "crawler-frontier",
+      "kind": "advanced",
+      "title": "Crawler: URL identity and the two-level frontier",
+      "level": "advanced",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "`29-web-crawler/SOLUTION.md` normalizes URLs to remove **syntactic** aliases (scheme and host case, default port, fragment, dot segments, percent-encoding) but warns it \"must not assume arbitrary query parameter order or tracking-looking parameters are semantically irrelevant\". HTTP and HTTPS may differ.\n\nThe frontier has two levels: **durable per-host URL queues** and a **global ready-host heap** holding only each host's next eligible time. Partition by host so one owner holds that host's delay, concurrency and robots state."
+        },
+        {
+          "t": "stepper",
+          "title": "One URL through the crawler (repo section 6)",
+          "diagram": {
+            "direction": "LR",
+            "nodes": [
+              {
+                "id": "seed",
+                "label": "Seeds + links",
+                "detail": "Seeds and extracted links enter as raw strings.",
+                "group": "input"
+              },
+              {
+                "id": "norm",
+                "label": "Normalize + scope",
+                "detail": "Scheme, depth and trap policy; stable URL and host IDs.",
+                "group": "build"
+              },
+              {
+                "id": "dedupe",
+                "label": "URL dedupe",
+                "detail": "Probabilistic filter drops obvious duplicates; authoritative conditional insert admits unseen URLs.",
+                "group": "build"
+              },
+              {
+                "id": "hostq",
+                "label": "Host queue",
+                "detail": "Per-host priority queue owned by one shard.",
+                "group": "serve"
+              },
+              {
+                "id": "ready",
+                "label": "Ready-host heap",
+                "detail": "Holds each host's earliest eligible time only.",
+                "group": "serve"
+              },
+              {
+                "id": "fetch",
+                "label": "Safe fetcher",
+                "detail": "Controlled DNS, pinned public IP, conditional request, validated redirects, byte limits.",
+                "group": "safety"
+              },
+              {
+                "id": "raw",
+                "label": "Raw store + parser",
+                "detail": "Immutable content-addressed body; sandboxed parser extracts links and content.",
+                "group": "build"
+              }
+            ],
+            "edges": [
+              [
+                "seed",
+                "norm"
+              ],
+              [
+                "norm",
+                "dedupe"
+              ],
+              [
+                "dedupe",
+                "hostq"
+              ],
+              [
+                "hostq",
+                "ready"
+              ],
+              [
+                "ready",
+                "fetch",
+                "lease"
+              ],
+              [
+                "fetch",
+                "raw"
+              ],
+              [
+                "raw",
+                "seed",
+                "new links"
+              ]
+            ]
+          },
+          "steps": [
+            {
+              "title": "Normalize and scope",
+              "text": "Resolve the relative link, require http or https, enforce depth, length and trap limits.",
+              "highlight": [
+                "seed",
+                "norm"
+              ]
+            },
+            {
+              "title": "Deduplicate",
+              "text": "Only unseen URLs pass the authoritative conditional insert; a Bloom or cuckoo filter in front saves lookups.",
+              "highlight": [
+                "dedupe"
+              ]
+            },
+            {
+              "title": "Enqueue by host",
+              "text": "The entry joins the host's queue; the ready heap learns the host's earliest eligible item.",
+              "highlight": [
+                "hostq",
+                "ready"
+              ]
+            },
+            {
+              "title": "Lease",
+              "text": "The scheduler claims a ready host only if robots allow, active leases are below the limit and next_allowed_at is not in the future; it advances the host's delay clock.",
+              "highlight": [
+                "ready",
+                "fetch"
+              ]
+            },
+            {
+              "title": "Fetch and store",
+              "text": "The fetcher streams within limits; the body is stored immutably and a versioned result is committed.",
+              "highlight": [
+                "fetch",
+                "raw"
+              ]
+            },
+            {
+              "title": "Parse and loop",
+              "text": "The parser emits document events and discovered links, which re-enter at normalization.",
+              "highlight": [
+                "raw",
+                "seed"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "code",
+          "lang": "text",
+          "code": "function leaseNext(hostKey, worker):\n    transaction on host shard:\n        host = hosts.getForUpdate(hostKey)\n        require host.nextAllowedAt <= now\n        require host.activeLeases < host.maxConcurrency\n        require robotsStateAllows(host)\n\n        entry = frontier.firstDueForHost(hostKey, now)\n        if entry == null: return NONE\n        url = urls.getForUpdate(entry.urlId)\n        require entry.generation == url.frontierGeneration\n\n        lease = leases.insert(url.id, entry.generation, worker, now + FETCH_TIMEOUT)\n        url.crawlState = FETCHING\n        host.activeLeases += 1\n        host.nextAllowedAt = now + host.crawlDelayWithJitter\n        readyHosts.upsert(hostKey, host.nextEligibleEntryTime())\n    return lease, url",
+          "caption": "The repo's lease transaction (29-web-crawler/SOLUTION.md section 8)",
+          "file": "SYSTEM_DESIGN/system-design-examples/29-web-crawler/SOLUTION.md"
+        },
+        {
+          "t": "md",
+          "text": "The repo's version is a database transaction with fencing and leases. The miniature below keeps only the core: per-host queues, a ready-host heap, an exact seen-set, and a simulated clock. The assertion proves no host is hit sooner than its delay."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import heapq\nimport posixpath\nfrom collections import defaultdict, deque\nfrom urllib.parse import urlsplit, urlunsplit\n\nDEFAULT_PORTS = {\"http\": 80, \"https\": 443}\n\n\ndef normalize(url):\n    \"\"\"Syntactic aliases only: scheme/host case, default port, fragment, dot segments.\"\"\"\n    p = urlsplit(url.strip())\n    if p.scheme.lower() not in DEFAULT_PORTS:\n        raise ValueError(\"only http/https\")\n    host = (p.hostname or \"\").lower().rstrip(\".\")\n    port = p.port\n    netloc = host if port in (None, DEFAULT_PORTS[p.scheme.lower()]) else f\"{host}:{port}\"\n    path = posixpath.normpath(p.path) if p.path else \"/\"\n    if p.path.endswith(\"/\") and not path.endswith(\"/\"):\n        path += \"/\"\n    # Query is kept as-is: sorting or dropping parameters can change meaning.\n    return urlunsplit((p.scheme.lower(), netloc, path or \"/\", p.query, \"\"))\n\n\nclass Frontier:\n    \"\"\"Per-host queues plus a heap holding only each host's next eligible time.\"\"\"\n\n    def __init__(self, delay):\n        self.delay = delay                       # seconds between fetches to one host\n        self.queues = defaultdict(deque)         # host -> pending URLs (FIFO)\n        self.ready = []                          # heap of (next_allowed_at, host)\n        self.seen = set()                        # authoritative URL set (exact)\n\n    def add(self, url, now=0.0):\n        url = normalize(url)\n        if url in self.seen:\n            return False\n        self.seen.add(url)\n        host = urlsplit(url).netloc\n        if not self.queues[host]:\n            heapq.heappush(self.ready, (now, host))\n        self.queues[host].append(url)\n        return True\n\n    def lease_next(self, now):\n        \"\"\"Return (url, time) for the earliest fetch allowed, never before now.\"\"\"\n        if not self.ready:\n            return None\n        allowed_at, host = heapq.heappop(self.ready)\n        when = max(now, allowed_at)\n        url = self.queues[host].popleft()\n        if self.queues[host]:                    # host stays eligible after its delay\n            heapq.heappush(self.ready, (when + self.delay, host))\n        return url, when\n\n\nassert normalize(\"HTTP://Example.COM:80/a/./b/../c?x=1#frag\") == \"http://example.com/a/c?x=1\"\nf = Frontier(delay=2.0)\nfor u in [\"http://a.com/1\", \"http://a.com/2\", \"http://a.com/3\", \"http://b.com/1\",\n          \"http://b.com/2\", \"http://c.com/\", \"http://A.com:80/1#top\"]:   # last is a duplicate\n    f.add(u)\nclock, last_hit = 0.0, {}\nwhile (leased := f.lease_next(clock)) is not None:\n    url, when = leased\n    host = urlsplit(url).netloc\n    assert host not in last_hit or when - last_hit[host] >= f.delay   # politeness holds\n    last_hit[host] = when\n    clock = when                                 # one fetcher; time only moves forward\n    print(f\"t={when:4.1f}s  {url}\")",
+          "caption": "Polite frontier: normalize, dedupe, per-host delay"
+        },
+        {
+          "t": "reveal",
+          "prompt": "In the output, host a.com is hit at t=0, 2 and 4 seconds while b.com and c.com finish earlier. Why does this not slow down the whole crawler?",
+          "hint": "What does the ready heap contain?",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "The heap holds *hosts*, not URLs. While a.com waits out its delay, other hosts with earlier eligible times are served. A crawl of many hosts keeps fetchers busy even though each single host is slow. Adding more URLs from one host only lengthens that host's queue."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "crawler-dedupe-recrawl",
+      "kind": "advanced",
+      "title": "Crawler: dedupe, recrawl, robots, SSRF and traps",
+      "level": "advanced",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "tabs",
+          "tabs": [
+            {
+              "label": "URL dedupe",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "A sharded authoritative key-value unique index is fronted by a Bloom or cuckoo filter. A filter answers *definitely absent* or *maybe present*; only the first answer lets you skip the lookup. The repo: false positives \"must still be checked\"."
+                }
+              ]
+            },
+            {
+              "label": "Content dedupe",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "An exact content hash catches byte or normalized-text duplicates. SimHash or MinHash finds near duplicates; pick the canonical by publisher hints, HTTPS, quality, freshness and link authority. Keep URL-level fetch metadata even when several URLs share one indexed document, so recrawl and removal still work."
+                }
+              ]
+            },
+            {
+              "label": "Adaptive recrawl",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "Observed change updates an EWMA `changeScore`; interval interpolates between MAX and MIN by that score and shrinks with importance. 429 or 503 forces exponential host backoff; cache max-age is respected within bounds; jitter spreads load. Budget by information gain: change likelihood x importance / fetch cost. A 304 still consumes host capacity."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "t": "md",
+          "text": "A Bloom filter is cheap to size. At 10 bits per URL, 100 billion URLs need 1e12 bits = **125 GB**. With k = 7 hash functions the expected false-positive rate is (1 - e^(-7n/m))^7 with m/n = 10, which is 0.8194%. The code verifies there are no false negatives and the measured rate lands near theory."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import hashlib\nimport math\n\n\nclass Bloom:\n    def __init__(self, bits, hashes):\n        self.m, self.k = bits, hashes\n        self.bits = bytearray((bits + 7) // 8)\n\n    def _positions(self, item):\n        digest = hashlib.sha256(item.encode()).digest()\n        h1 = int.from_bytes(digest[:8], \"big\")\n        h2 = int.from_bytes(digest[8:16], \"big\") | 1\n        return [(h1 + i * h2) % self.m for i in range(self.k)]   # double hashing\n\n    def add(self, item):\n        for pos in self._positions(item):\n            self.bits[pos // 8] |= 1 << (pos % 8)\n\n    def might_contain(self, item):\n        return all(self.bits[pos // 8] >> (pos % 8) & 1 for pos in self._positions(item))\n\n\ndef expected_fp(n, m, k):\n    return (1 - math.exp(-k * n / m)) ** k\n\n\nn, bits_per_url, k = 100_000, 10, 7\nbloom = Bloom(n * bits_per_url, k)\nfor i in range(n):\n    bloom.add(f\"https://site.test/page/{i}\")\nassert all(bloom.might_contain(f\"https://site.test/page/{i}\") for i in range(n))  # no false negatives\nfp = sum(bloom.might_contain(f\"https://other.test/x/{i}\") for i in range(n))\nprint(f\"theory {expected_fp(n, n * bits_per_url, k):.4%}  measured {fp / n:.4%}\")\n# Scale: 100 billion URLs at 10 bits each\nbits = 100_000_000_000 * bits_per_url\nprint(\"bytes:\", bits // 8, \"= GB:\", bits / 8 / 1e9)",
+          "caption": "Bloom filter: no false negatives, bounded false positives"
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "title": "Treating 'maybe present' as 'seen' loses pages",
+          "text": "At 0.8194% false positives, out of every 1,000,000,000 genuinely new URLs about 8,194,000 would be silently dropped if you skip the authoritative check on a 'maybe'. Always confirm a 'maybe' against the key-value index."
+        },
+        {
+          "t": "expand",
+          "title": "SSRF-safe fetching and robots in brief (repo sections 9, 10, 14)",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "Resolve DNS through a controlled resolver, require every selected address to be public, **pin the connection to that IP** (defeats DNS rebinding), verify TLS and SNI, revalidate on every redirect, and run fetchers with no cloud credentials and no internal network access. Block loopback, RFC1918, ULA, link-local, multicast and metadata ranges for IPv4 and IPv6.\n\nRobots: fetch `/robots.txt` with the same SSRF, size and redirect controls, cache by host and user agent, store the rules version used for each decision, and if robots is unavailable delay new hosts. `noindex` affects indexing, not necessarily crawling. Traps (calendars, session IDs, faceted navigation, soft-404s) are bounded by per-site URL, depth, pattern and error budgets, and bulk crawling never executes arbitrary JavaScript."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "failure-tradeoffs",
+      "kind": "best-practices",
+      "title": "Failure modes and trade-offs side by side",
+      "level": "advanced",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Each SOLUTION.md ends with a failure table. The common rule is **degrade to the last verified state; never serve or publish something half-built**."
+        },
+        {
+          "t": "compare",
+          "title": "How each design fails safely",
+          "columns": [
+            "Autocomplete",
+            "Search engine",
+            "Crawler"
+          ],
+          "rows": [
+            {
+              "label": "Builder or pipeline fails",
+              "cells": [
+                "Never publish incomplete manifest; keep active version",
+                "Verification or canary rejects; prior generation stays active",
+                "Raw page remains; replay with fixed parser"
+              ]
+            },
+            {
+              "label": "Fresh layer fails",
+              "cells": [
+                "Serve immutable base",
+                "Serve previous verified delta or base; alert on age",
+                "Lease expires; URL retries with jitter"
+              ]
+            },
+            {
+              "label": "Scaling-related loss",
+              "cells": [
+                "Locale shard down: replica, then parent-locale curated fallback",
+                "Shard misses deadline: labelled partial result, never fake full coverage",
+                "Scheduler dies: fenced replacement rebuilds heap from durable frontier"
+              ]
+            },
+            {
+              "label": "Bad content found",
+              "cells": [
+                "Emergency suppression layer",
+                "Response-time deny layer, then tombstones",
+                "Removal policy gates scheduling and fetching; robots disallow also blocks redirects into forbidden paths"
+              ]
+            },
+            {
+              "label": "Dependency unavailable",
+              "cells": [
+                "Personalization fails: global ranking",
+                "Ranker or rewrite fails: original query, lexical plus static ranking",
+                "Robots unavailable: valid cache or conservative delay"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "md",
+          "text": "Observability signals worth naming in an interview, taken from the three notes: autocomplete lookup p99, zero-result rate, index age, trend churn; search per-stage latency, shard coverage, partial-result rate, delta age, crawl-to-search latency, NDCG and MRR offline; crawler queue age, per-host fairness, expired leases, duplicate rate, information gain per crawled byte."
+        }
+      ]
+    },
+    {
+      "id": "mistakes-summary",
+      "kind": "mistakes",
+      "title": "Common mistakes at a glance",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Most errors come from treating a distributed shortcut as free: a filter's \"maybe\" as a fact, per-shard numbers as global, or in-place mutation as simple. The interactive list below expands each one with the fix. Run the Python in this lesson to see the BM25 and Bloom effects rather than taking them on trust."
+        }
+      ]
+    },
+    {
+      "id": "related",
+      "kind": "related",
+      "title": "Where to go next",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "These designs reuse caching and sharding ideas from the scalability lesson. The observability lesson explains how to alert on metrics such as the p99, queue-age and index-age signals named above."
+        }
+      ]
+    }
+  ],
+  "mistakes": [
+    {
+      "id": "m-bloom-maybe",
+      "title": "Treating a Bloom filter 'maybe' as 'already seen'",
+      "wrong": "If the filter says the URL might be present, skip it and move on.",
+      "why": "A Bloom filter has no false negatives but does have false positives (0.8194% at 10 bits per URL and k = 7). Skipping every 'maybe' silently drops that share of genuinely new URLs.",
+      "fix": "Use the filter only to skip the lookup on 'definitely absent'; send every 'maybe' to the authoritative key-value index."
+    },
+    {
+      "id": "m-query-normalize",
+      "title": "Normalizing URLs too aggressively",
+      "wrong": "Lowercase the whole URL and sort or drop query parameters so more URLs collapse together.",
+      "why": "Only scheme and host are case-insensitive. Paths, query values and parameter order can change the page, and HTTP and HTTPS can serve different content (repo section 7).",
+      "fix": "Remove syntactic aliases only (host case, default port, fragment, dot segments); apply query rules per audited site policy."
+    },
+    {
+      "id": "m-shard-stats",
+      "title": "Merging scores computed with shard-local statistics",
+      "wrong": "Each shard scores with its own document frequencies, and the broker sorts the combined list by score.",
+      "why": "IDF depends on corpus-wide N and df. In the lesson's code, shard-local statistics put document 4 first and change the scores, while shared statistics reproduce the single-index ranking exactly.",
+      "fix": "Distribute global statistics (or approximate them) to every shard, or rerank the merged candidates with consistent features."
+    },
+    {
+      "id": "m-inplace-removal",
+      "title": "Mutating the serving index in place and relying on rebuilds for removals",
+      "wrong": "Edit the live trie or index to add trends or remove terms, and wait for the next batch build to fix problems.",
+      "why": "In-place edits give readers half-updated structures and no rollback; a rebuild takes hours while an unsafe term needs to disappear within about a minute (repo target).",
+      "fix": "Keep the base immutable and versioned, swap pointers atomically, use a small expiring delta for trends and a signed denylist checked at response time for removals."
+    },
+    {
+      "id": "m-url-partition",
+      "title": "Partitioning the frontier by URL instead of by host",
+      "wrong": "Hash each URL to a random frontier shard to balance load evenly.",
+      "why": "Politeness state (delay, concurrency, robots) is per host. Spread across shards, no single owner can enforce it, and several workers can hit one host at once.",
+      "fix": "Hash by host or registrable domain; split overloaded shards by moving whole hosts, and fence scheduler owners with epochs."
+    }
+  ],
+  "quiz": [
+    {
+      "id": "q1",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "Why does the repo's autocomplete design store top candidates at each trie node?",
+      "explain": "A lookup then walks only the typed prefix and reads the node's list, so its cost does not depend on how many terms share the prefix.",
+      "hint": "What would you otherwise have to do at the node for 'i'?",
+      "options": [
+        "To make the trie smaller than a plain word list",
+        "To avoid scanning the whole subtree under the prefix at query time",
+        "To let the trie handle spelling mistakes",
+        "To keep each user's private history in the global index"
+      ],
+      "answer": 1,
+      "wrong": {
+        "0": "Per-node lists make the structure larger, not smaller; that is why compression and pruning are needed.",
+        "2": "Spelling correction is a separate concern; precomputed lists do nothing for typos.",
+        "3": "The repo forbids creating globally visible suggestions from one person's history."
+      }
+    },
+    {
+      "id": "q2",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "True or false: a Bloom filter that answers 'maybe present' is enough to skip fetching a URL for being a duplicate.",
+      "explain": "False. 'Maybe present' includes false positives; the repo says they must still be checked against the authoritative index. Only 'definitely absent' is certain.",
+      "hint": "Which answer can a Bloom filter be wrong about?",
+      "answer": false
+    },
+    {
+      "id": "q3",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 2,
+      "prompt": "A site has 2,000,000 URLs and its robots crawl-delay is 1 second between requests. Your crawler has 10,000 idle fetchers. Roughly how long until that site is fully crawled once?",
+      "explain": "At one request per second, 2,000,000 requests take 2,000,000 s = 23.15 days, regardless of fetcher count. Politeness, not capacity, is the constraint.",
+      "hint": "Divide by the per-host rate, then by 86,400.",
+      "options": [
+        "About 3.3 minutes (2,000,000 / 10,000 fetchers x 1 s)",
+        "About 55 minutes",
+        "About 5.6 hours",
+        "About 23 days"
+      ],
+      "answer": 3,
+      "wrong": {
+        "0": "That assumes all fetchers can hit one host at once, which politeness forbids.",
+        "1": "No such rate exists for a single polite host.",
+        "2": "2,000,000 s is not 5.6 hours; check the unit conversion."
+      }
+    },
+    {
+      "id": "q4",
+      "type": "mcq",
+      "kind": "debug",
+      "difficulty": 2,
+      "prompt": "This builder is meant to keep the best three terms per prefix, but lookups return the lowest-scoring terms. What is wrong?",
+      "explain": "The list holds (score, term) and sorts ascending, so after `del node.top[k:]` the three lowest scores remain. Store (-score, term) so best sorts first.",
+      "hint": "Which end of an ascending sort does `del node.top[k:]` keep?",
+      "code": {
+        "lang": "python",
+        "code": "def build(terms, k=3):\n    root = Node()\n    for term, score in terms:\n        node = root\n        for ch in term:\n            node = node.kids.setdefault(ch, Node())\n            node.top.append((score, term))\n            node.top.sort()\n            del node.top[k:]\n    return root"
+      },
+      "options": [
+        "The trie nodes are not created with setdefault",
+        "The list is never trimmed so it grows",
+        "The list sorts ascending by score, so trimming keeps the lowest scores",
+        "Terms need to be inserted in alphabetical order"
+      ],
+      "answer": 2,
+      "wrong": {
+        "0": "`setdefault` correctly creates missing children.",
+        "1": "`del node.top[k:]` trims to k entries.",
+        "3": "Insertion order does not matter because each node re-sorts."
+      }
+    },
+    {
+      "id": "q5",
+      "type": "multi",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "Select all true statements about a document-partitioned search index.",
+      "explain": "Document sharding balances ingestion and every query reaches one replica per shard group. Hot-term skew is the term-partitioned problem, and scores from shard-local statistics are not automatically comparable.",
+      "hint": "Think about which design the repo's key trade-off assigns each property to.",
+      "options": [
+        "Indexing load is balanced because a document's postings live on one shard",
+        "Queries normally touch only the shards that own the query terms",
+        "Every normal query reaches a replica of each active shard group",
+        "BM25 scores from shards are always comparable even when each shard uses its own statistics"
+      ],
+      "answer": [
+        0,
+        2
+      ],
+      "wrong": {
+        "1": "That describes term partitioning; document partitioning fans out to all shard groups.",
+        "3": "Shard-local df changes idf; the lesson's code shows a different ranking."
+      }
+    },
+    {
+      "id": "q6",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "True or false: a conditional request that returns 304 Not Modified consumes no per-host capacity.",
+      "explain": "False. A 304 still contacts the host, so it counts against politeness limits; it saves bytes, and it should feed interval adaptation (repo section 13).",
+      "hint": "Does the host still receive a request?",
+      "answer": false
+    },
+    {
+      "id": "q7",
+      "type": "short",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "Name the data structure, holding only each host's next eligible time, that lets the crawler scheduler pick a host it may contact now without scanning URLs.",
+      "explain": "The global ready-host heap (a priority queue keyed by next eligible time) sits above durable per-host URL queues.",
+      "hint": "It is a priority queue of hosts, not URLs.",
+      "accept": [
+        "ready-host",
+        "ready host",
+        "heap",
+        "priority queue"
+      ],
+      "modelAnswer": "A ready-host heap: a global (or sharded) priority queue of hosts keyed by next eligible time, above the durable per-host URL queues."
+    },
+    {
+      "id": "q8",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 3,
+      "prompt": "A term that must be removed from autocomplete is still being served 20 minutes after takedown, although the base index is rebuilt hourly. What is the correct design fix per the repo?",
+      "explain": "Removals use an authenticated, signed, versioned emergency denylist pushed globally and checked after all candidate generation; it does not wait for a rebuild.",
+      "hint": "How fast must removals propagate, and how often do builds run?",
+      "options": [
+        "Rebuild the base index every minute",
+        "Disable the trend layer so only base results are served",
+        "Add the term to the next hourly build and wait",
+        "Push the term to the emergency denylist that is checked after candidate generation"
+      ],
+      "answer": 3,
+      "wrong": {
+        "0": "Rebuilding a compact index every minute is expensive and still has a window; the deny layer is the designed path.",
+        "1": "The base index also holds the term, so this does not remove it.",
+        "2": "That leaves the term live for up to an hour, which breaks the one-minute target."
+      }
+    },
+    {
+      "id": "q9",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 3,
+      "prompt": "A query fans out to 1,000 shards and each independently misses its deadline with probability 1%. What is the probability at least one shard misses?",
+      "explain": "1 - 0.99^1000 = 99.9957%, because the chance all 1,000 succeed is only 0.0043%.",
+      "hint": "Compute the chance that all shards succeed first.",
+      "options": [
+        "1%",
+        "10%",
+        "63.4%",
+        "99.9957%"
+      ],
+      "answer": 3,
+      "wrong": {
+        "0": "1% is the per-shard rate, not the rate across 1,000 independent calls.",
+        "1": "1,000 x 1% would be 10 expected misses, not a 10% probability.",
+        "2": "63.4% is the 100-shard figure, 1 - 0.99^100."
+      }
+    },
+    {
+      "id": "q10",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 3,
+      "prompt": "True or false: if each shard scores with its own document frequencies, sorting the merged shard results by score gives the same ranking as one global index.",
+      "explain": "False. Shard-local idf changes the scores; in the lesson's two-shard run the order changed (document 4 first) and the assertion that the rankings differ passes.",
+      "hint": "Which inputs to idf are corpus-wide?",
+      "answer": false
+    }
+  ],
+  "exercises": [
+    {
+      "id": "e1",
+      "title": "Size a crawler fleet",
+      "difficulty": 1,
+      "kind": "concept",
+      "objective": "Apply Little's law to concurrent connections for a crawl.",
+      "concepts": [
+        "capacity estimation",
+        "Little's law"
+      ],
+      "statement": "A smaller crawler fetches **500 million pages per day** with a 3x burst. Compute the average and burst fetch rate, then the number of concurrent sockets needed at an average fetch time of 1 s, 10 s and 30 s. State which assumption moves the answer most.",
+      "hints": [
+        "Divide by 86,400 seconds per day.",
+        "Concurrency = rate x average time per fetch.",
+        "Round only at the end."
+      ],
+      "expected": "Average 5,787/s, burst 17,361/s. Sockets: 17,361 (1 s), 173,611 (10 s), 520,833 (30 s). Average fetch time dominates.",
+      "checklist": [
+        "Used 86,400 s per day",
+        "Applied the 3x factor before multiplying by fetch time",
+        "Noted that the average fetch time scales the result linearly"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "pages_per_day = 500_000_000\navg = pages_per_day / 86_400\nburst = avg * 3\nprint(f\"average {avg:,.1f}/s  burst {burst:,.1f}/s\")\nfor avg_fetch_s in (1, 10, 30):\n    print(f\"avg fetch {avg_fetch_s:>2}s -> {burst * avg_fetch_s:,.0f} concurrent sockets\")",
+          "caption": "Little's law for the fleet"
+        }
+      ],
+      "explanation": "Concurrency equals arrival rate times time in system. The repo's one-million-socket figure is the same formula at 35,000/s and 30 s.",
+      "extra": "Add a politeness lower bound: at one request per second per host, how many distinct hosts must be active at the burst rate? (17,361)"
+    },
+    {
+      "id": "e2",
+      "title": "Find the normalization bugs",
+      "difficulty": 2,
+      "kind": "debug",
+      "objective": "Spot semantic errors in URL canonicalization.",
+      "concepts": [
+        "URL normalization",
+        "dedupe"
+      ],
+      "statement": "This function is meant to canonicalize crawler URLs. List what is wrong with it and write a corrected version that only removes syntactic aliases.",
+      "starter": {
+        "lang": "python",
+        "code": "from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode\n\ndef bad_normalize(url):\n    p = urlsplit(url.lower())\n    query = urlencode(sorted(parse_qsl(p.query)))\n    return urlunsplit((p.scheme, p.netloc, p.path, query, ''))"
+      },
+      "hints": [
+        "Which URL components are case-insensitive?",
+        "Is query parameter order always irrelevant?",
+        "What about :80 and the fragment?"
+      ],
+      "expected": "The fix lowercases only scheme and host, drops the default port and fragment, and leaves path and query untouched.",
+      "checklist": [
+        "Path and query keep their case",
+        "Query order is not rewritten",
+        "Default port removed",
+        "Fragment removed"
+      ],
+      "solution": [
+        {
+          "t": "md",
+          "text": "Bugs: `lower()` on the whole URL changes case-sensitive paths and query values; sorting parameters may change meaning; the default port and empty path are not handled."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "from urllib.parse import urlsplit, urlunsplit\n\nDEFAULT_PORTS = {\"http\": 80, \"https\": 443}\n\n\ndef good_normalize(url):\n    p = urlsplit(url.strip())\n    scheme = p.scheme.lower()\n    if scheme not in DEFAULT_PORTS:\n        raise ValueError(\"only http/https\")\n    host = (p.hostname or \"\").lower().rstrip(\".\")       # host is case-insensitive\n    netloc = host if p.port in (None, DEFAULT_PORTS[scheme]) else f\"{host}:{p.port}\"\n    # path and query are case-sensitive and order-sensitive: keep them exactly\n    return urlunsplit((scheme, netloc, p.path or \"/\", p.query, \"\"))\n\n\nassert good_normalize(\"HTTP://Example.COM:80/Files/Report.PDF?b=2&a=1#top\") == \\\n    \"http://example.com/Files/Report.PDF?b=2&a=1\"\nassert good_normalize(\"https://example.com\") == \"https://example.com/\"\nprint(\"ok\")",
+          "caption": "Corrected normalizer"
+        }
+      ],
+      "explanation": "The repo says normalization removes syntactic aliases but must not assume query order or tracking-looking parameters are irrelevant.",
+      "extra": "Add dot-segment removal and percent-encoding normalization, then property-test that normalize(normalize(x)) == normalize(x)."
+    },
+    {
+      "id": "e3",
+      "title": "Merge base and trend suggestions safely",
+      "difficulty": 2,
+      "kind": "implementation",
+      "objective": "Implement the lookup merge from the repo with a denylist applied last.",
+      "concepts": [
+        "trend delta",
+        "denylist",
+        "dedupe"
+      ],
+      "statement": "Write `merge_suggestions(base, trend, denylist, k)`. `base` and `trend` are lists of `(term, score)`; scores are already calibrated. Deduplicate by term (best score wins), drop denied terms from both sources, sort by score descending then term ascending, and return the first `k` terms.",
+      "starter": {
+        "lang": "python",
+        "code": "def merge_suggestions(base, trend, denylist, k):\n    # your code here\n    ..."
+      },
+      "hints": [
+        "A dict from term to best score handles dedupe.",
+        "Filter the denylist before ranking.",
+        "Sort key: (-score, term)."
+      ],
+      "expected": "With the example in the solution, the output is ['iphone 18', 'iphone leak', 'iphone charger'] and the denied term never appears.",
+      "checklist": [
+        "Duplicates collapse to the highest score",
+        "Denied terms are absent",
+        "Ties are broken deterministically",
+        "Returns at most k terms"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "def merge_suggestions(base, trend, denylist, k):\n    \"\"\"Merge (term, score) lists: dedupe by term (best score wins), drop denied terms,\n    sort by score descending then term ascending, return the first k terms.\"\"\"\n    best = {}\n    for term, score in list(base) + list(trend):\n        if term in denylist:\n            continue                        # emergency suppression applies to every source\n        if term not in best or score > best[term]:\n            best[term] = score\n    ranked = sorted(best.items(), key=lambda item: (-item[1], item[0]))\n    return [term for term, _ in ranked[:k]]\n\n\nbase = [(\"iphone 18\", 0.91), (\"iphone charger\", 0.84), (\"iphone case\", 0.70)]\ntrend = [(\"iphone 18\", 0.95), (\"iphone leak\", 0.88), (\"iphone scam\", 0.99)]\nassert merge_suggestions(base, trend, {\"iphone scam\"}, 3) == [\"iphone 18\", \"iphone leak\", \"iphone charger\"]\nassert merge_suggestions(base, [], set(), 2) == [\"iphone 18\", \"iphone charger\"]\nprint(merge_suggestions(base, trend, {\"iphone scam\"}, 3))",
+          "caption": "Merge with deny filter"
+        }
+      ],
+      "explanation": "This mirrors repo section 10: dedupe by normalized text, filter with the emergency denylist, stable sort by score then text, take the limit.",
+      "extra": "Return a version-stamped response and add a cache key that includes indexVersion and policyVersion."
+    },
+    {
+      "id": "e4",
+      "title": "Design a fresh and safe search index update path",
+      "difficulty": 3,
+      "kind": "design",
+      "objective": "Combine delta segments, deletion bitmaps and a deny layer into one update design.",
+      "concepts": [
+        "delta index",
+        "tombstone",
+        "deny layer",
+        "compaction"
+      ],
+      "statement": "A publisher reports that a page contains leaked private data and needs it gone from search within a minute, while a news site's updated article should show within a few minutes. Describe the data paths for both cases, including what the query broker checks at response time and how compaction eventually cleans up. Name two failure cases and how you detect them.",
+      "hints": [
+        "Separate 'must disappear now' from 'should appear soon'.",
+        "What does a response-time check cost compared with rewriting segments?",
+        "What could resurrect an old posting?"
+      ],
+      "expected": "Removal: replicated deny record immediately, async tombstones in document store, index and caches. Update: new delta segment plus latest-version map. Compaction folds deltas into a new base.",
+      "checklist": [
+        "Deny record is checked at response time",
+        "Delta segments hold updates and tombstones",
+        "Latest-version map or deletion bitmap prevents resurrection",
+        "Compaction produces a new verified base",
+        "Names a detection metric such as delta age or removal propagation time"
+      ],
+      "solution": [
+        {
+          "t": "md",
+          "text": "**Removal:** write a globally replicated deny record immediately; the broker filters every response against it, then tombstones the document store, deletion bitmap and caches asynchronously.\n\n**Update:** fetcher stores the new version, a small delta segment is built and published through the normal manifest path, and the per-document latest-version map makes the delta win over the base posting.\n\n**Compaction:** merges base and deltas, drops obsolete versions and tombstoned documents, and is canaried before activation.\n\n**Failures:** a stale cache can serve a removed page (the response-time deny layer catches it; measure removal propagation time); a failed delta publish leaves content stale (alert on delta age and crawl-to-search latency)."
+        }
+      ],
+      "explanation": "This follows repo section 11 and the failure table: a response-time deny layer covers the race between removal, caches and stale index copies.",
+      "extra": "How would you prove no replica still serves the removed document? (Reconcile manifests, latest versions and referenced artifacts.)"
+    }
+  ],
+  "interview": [
+    {
+      "id": "i1",
+      "level": 1,
+      "type": "conceptual",
+      "question": "Design search autocomplete for one million lookups per second. Why not run a prefix query against a database on each keystroke?",
+      "hint": "Think about work per request and when it can be done instead.",
+      "answer": "Precompute. Aggregate privacy-filtered query events offline, score terms, and build an immutable compressed trie or FST whose nodes hold the top candidates. Serve it from memory: one prefix walk per request, merge a small expiring trend layer, apply a denylist, return top K. Shard by locale and leading bytes, replicate hot short prefixes, cache hot prefixes with versioned keys.",
+      "keyPoints": [
+        "Precomputed top-K per node",
+        "Immutable versioned artifact with atomic swap",
+        "Small trend delta and emergency denylist",
+        "Shard by locale then prefix, cache hot prefixes",
+        "Privacy thresholds and filtering before publication"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Use SQL LIKE 'prefix%' with an index and ORDER BY popularity.",
+          "why": "Each request still scans or sorts the candidate set, and it couples the hot path to a database at 1M req/s."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How do you handle one- and two-character prefixes?",
+          "a": "They are the hottest and broadest; use dedicated curated tables, replicate those shards widely, and avoid a full scan (repo section 12)."
+        },
+        {
+          "q": "How do you roll back a bad index?",
+          "a": "Retain at least two prior versions and atomically revert the manifest pointer after canary metrics regress."
+        }
+      ]
+    },
+    {
+      "id": "i2",
+      "level": 2,
+      "type": "scenario",
+      "question": "Your search engine has 1,000 index shards and p99 latency is bad even though each shard is fast. Diagnose and fix.",
+      "hint": "Compute the chance that some shard is slow.",
+      "answer": "Fan-out amplifies tails: with 1% per-shard misses, 1 - 0.99^1000 = 99.9957% of queries hit at least one slow shard. Fixes from the repo: shard groups with replicas, hedging only near the deadline, strict deadlines with labelled partial results, local dynamic pruning (WAND), hierarchical merge, caches and request coalescing.",
+      "keyPoints": [
+        "Tail latency amplification under fan-out",
+        "Replicas and hedging near the deadline",
+        "Deadlines with partial-result flag, never fake full coverage",
+        "Hierarchical merge and pruning reduce work",
+        "Caching and coalescing for hot queries"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Make every shard faster until p99 improves.",
+          "why": "Even a 0.01% per-shard miss rate gives 1 - 0.9999^1000 = 9.5% of queries a miss, so you also need structural fixes."
+        }
+      ],
+      "followups": [
+        {
+          "q": "Document or term sharding?",
+          "a": "The repo uses document partitioning for balanced ingest; term sharding lowers fan-out for rare terms but creates skew."
+        },
+        {
+          "q": "How are scores merged correctly across shards?",
+          "a": "Shared global statistics or a consistent rerank on merged candidates; shard-local idf changes rankings."
+        }
+      ]
+    },
+    {
+      "id": "i3",
+      "level": 2,
+      "type": "coding",
+      "question": "Implement a polite crawler frontier: dedupe URLs, enforce a minimum delay per host, and let other hosts proceed meanwhile.",
+      "hint": "Per-host queue plus a heap keyed by next allowed time.",
+      "answer": "Keep `queues[host]` and a heap of `(next_allowed_at, host)` that contains each host once. Popping a host gives its earliest eligible time; fetch at max(now, allowed_at), then re-push the host with `when + delay` if its queue is non-empty. Dedupe with a set (exact) after normalization. In production the state is durable and partitioned by host with leases and fencing.",
+      "keyPoints": [
+        "Normalize before dedupe",
+        "Per-host queues",
+        "Heap of hosts not URLs",
+        "Re-push host after delay",
+        "Durable, host-partitioned, leased in production"
+      ],
+      "commonWrong": [
+        {
+          "answer": "One global FIFO queue and sleep(delay) after each fetch.",
+          "why": "Sleeping blocks all hosts, so throughput collapses to one request per delay interval overall."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How do you stop two workers hitting the same host?",
+          "a": "Host-owned shard, a lease transaction checking next_allowed_at and active leases, fenced with owner epochs."
+        },
+        {
+          "q": "What if the fetcher dies after leasing?",
+          "a": "The lease expires, the host count is reconciled exactly once, and the URL retries with jitter."
+        }
+      ]
+    },
+    {
+      "id": "i4",
+      "level": 3,
+      "type": "scenario",
+      "question": "A security review finds your crawler can be made to fetch an internal cloud metadata endpoint. How did that happen and how do you prevent it?",
+      "hint": "Think SSRF through redirects and DNS.",
+      "answer": "A crawler fetches attacker-chosen URLs, so a public name can redirect to or resolve to a private address, and DNS can change between check and connect (rebinding). Prevent with controlled DNS, requiring every selected address to be public, pinning the connection to the validated IP, revalidating on every redirect, blocking private, link-local and metadata ranges for IPv4 and IPv6, and running fetchers without cloud credentials or internal network access.",
+      "keyPoints": [
+        "Validate resolved IP, not just hostname",
+        "Pin the IP to defeat rebinding",
+        "Revalidate each redirect",
+        "Block loopback, RFC1918, ULA, link-local, metadata",
+        "No credentials or internal network on fetchers"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Check the hostname against a blocklist before fetching.",
+          "why": "A public hostname can resolve or redirect to a private address after the check."
+        }
+      ],
+      "followups": [
+        {
+          "q": "Why an egress proxy?",
+          "a": "It centralizes validation, limits and logging and keeps fetch hosts away from internal networks."
+        },
+        {
+          "q": "Should the bulk crawler run JavaScript?",
+          "a": "No; use a small isolated rendering tier for high-value pages with stricter budgets."
+        }
+      ]
+    },
+    {
+      "id": "i5",
+      "level": 2,
+      "type": "conceptual",
+      "question": "How do you keep a search index fresh without rebuilding it or mutating it in place?",
+      "hint": "Base plus something small.",
+      "answer": "Keep an immutable base index and publish small frequent immutable delta segments for changed and deleted documents. At query time merge base and deltas, using a per-document latest-version map and deletion bitmap so old postings never resurrect. Compaction periodically folds deltas into a new verified base, rolled out by canary and atomic pointer swap.",
+      "keyPoints": [
+        "Immutable base plus delta segments",
+        "Latest-version map and deletion bitmap",
+        "Compaction into a new base",
+        "Prioritize recrawl by change rate and authority",
+        "Fast deny record for emergency removal"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Update postings in place on the live shard.",
+          "why": "It exposes half-written state and removes deterministic rollback."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How do you prioritize what to reindex?",
+          "a": "Page change rate, authority, traffic, sitemap or feed hints and publisher pushes (repo section 11)."
+        }
+      ]
+    },
+    {
+      "id": "i6",
+      "level": 3,
+      "type": "debugging",
+      "question": "Autocomplete shows a suggestion that was supposed to be suppressed two hours ago. Walk through your investigation.",
+      "hint": "Where could the term come from, and what is checked last?",
+      "answer": "Identify the response's indexVersion and policyVersion. Check whether the term is in the base shard, the trend delta or a cache entry, and whether the denylist version on that node includes the suppression. The deny check must run after all candidate generation, so confirm that ordering and that the denylist push reached the region. Cache keys include index and policy versions, so a stale entry means a key bug. Add alerts on suppression propagation time and differences between expected and active versions.",
+      "keyPoints": [
+        "Use response version stamps",
+        "Check base, trend delta and cache sources",
+        "Confirm denylist applied after all generation",
+        "Verify propagation to the region",
+        "Alert on propagation time and version skew"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Wait for the next index build to drop the term.",
+          "why": "The repo requires effective global removal within about a minute through the emergency layer."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How do you avoid it recurring?",
+          "a": "Chaos and golden tests for blocked terms, and a reconciliation check of expected versus active policy versions per node."
+        },
+        {
+          "q": "Could personalization reintroduce it?",
+          "a": "Only if rerank runs after the deny filter; it must boost already-eligible candidates, and safety is rechecked before returning."
+        }
+      ]
+    }
+  ],
+  "flashcards": [
+    {
+      "id": "f1",
+      "kind": "concept",
+      "front": "Why store top-K at each trie node?",
+      "back": "Lookup becomes one prefix walk with no subtree scan; the cost is memory, controlled by path compression, pruning, quantized scores and a shared term table."
+    },
+    {
+      "id": "f2",
+      "kind": "definition",
+      "front": "Emergency denylist",
+      "back": "A small signed, versioned, globally pushed list checked after all candidate generation so removals do not wait for an index rebuild."
+    },
+    {
+      "id": "f3",
+      "kind": "concept",
+      "front": "Document vs term sharding",
+      "back": "Document: balanced ingest, every query fans out. Term: less fan-out for rare terms, but skew on popular terms."
+    },
+    {
+      "id": "f4",
+      "kind": "definition",
+      "front": "BM25",
+      "back": "Lexical score using idf, term frequency saturation (k1) and document length normalization (b)."
+    },
+    {
+      "id": "f5",
+      "kind": "concept",
+      "front": "Why share global statistics across shards?",
+      "back": "idf uses corpus-wide N and df; shard-local values change scores and can reorder merged results."
+    },
+    {
+      "id": "f6",
+      "kind": "concept",
+      "front": "Tail amplification",
+      "back": "1,000 shards each missing a deadline 1% of the time means 1 - 0.99^1000 = 99.9957% of queries see at least one miss."
+    },
+    {
+      "id": "f7",
+      "kind": "definition",
+      "front": "Ready-host heap",
+      "back": "A priority queue of hosts keyed by next eligible fetch time, sitting above per-host URL queues."
+    },
+    {
+      "id": "f8",
+      "kind": "concept",
+      "front": "Bloom filter in a crawler",
+      "back": "Skips the lookup only on 'definitely absent'; every 'maybe' is checked in the authoritative URL index."
+    },
+    {
+      "id": "f9",
+      "kind": "concept",
+      "front": "Why partition the frontier by host?",
+      "back": "Delay, concurrency and robots state are per host, so one owner can enforce politeness atomically."
+    },
+    {
+      "id": "f10",
+      "kind": "concept",
+      "front": "SSRF defense for fetchers",
+      "back": "Controlled DNS, public-address check, IP pinning, revalidate every redirect, block private and metadata ranges, no credentials."
+    },
+    {
+      "id": "f11",
+      "kind": "definition",
+      "front": "Delta segment",
+      "back": "A small immutable index segment for changed or deleted documents merged with the base at query time."
+    }
+  ]
+}

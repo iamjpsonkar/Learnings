@@ -1,0 +1,1408 @@
+{
+  "id": "azure-containers-serverless",
+  "summary": "Run containers and event-driven code on Azure: ACR, ACI and AKS for containers; Functions, Service Bus, Event Grid and API Management for serverless and messaging.",
+  "minutes": 45,
+  "tags": [
+    "azure",
+    "aks",
+    "acr",
+    "aci",
+    "azure functions",
+    "service bus",
+    "event grid",
+    "api management",
+    "workload identity"
+  ],
+  "sources": [
+    {
+      "path": "Cloud-Learnings/06-azure/07-containers/README.md",
+      "note": "Service selection, ACR/AKS/ACI commands, workload identity, deployment YAML, upgrades"
+    },
+    {
+      "path": "Cloud-Learnings/06-azure/07-containers/acr.md",
+      "note": "ACR SKUs, AcrPull role, ACR Tasks"
+    },
+    {
+      "path": "Cloud-Learnings/06-azure/07-containers/aks.md",
+      "note": "AKS architecture, node pools, workload identity, upgrades, Key Vault CSI driver"
+    },
+    {
+      "path": "Cloud-Learnings/06-azure/07-containers/aci.md",
+      "note": "ACI vs AKS vs App Service, container groups"
+    },
+    {
+      "path": "Cloud-Learnings/06-azure/08-serverless/README.md",
+      "note": "Serverless service selection, Functions code, Service Bus, Event Grid, APIM policy"
+    },
+    {
+      "path": "Cloud-Learnings/06-azure/08-serverless/functions.md",
+      "note": "Hosting plans, Python v2 model, Durable Functions"
+    },
+    {
+      "path": "Cloud-Learnings/06-azure/08-serverless/service-bus.md",
+      "note": "Queues vs topics vs Event Hubs vs Event Grid, dead-lettering, geo-DR"
+    },
+    {
+      "path": "Cloud-Learnings/06-azure/08-serverless/event-grid.md",
+      "note": "Topics, event subscriptions, webhook validation handshake"
+    },
+    {
+      "path": "Cloud-Learnings/06-azure/08-serverless/apim.md",
+      "note": "APIM SKUs, products, policies, named values"
+    }
+  ],
+  "recap": {
+    "summary": "Pick the lightest compute that fits: ACI for one-off containers, AKS when you need Kubernetes, Functions for event-driven code. Store images in ACR and let identities, not passwords, pull them. For messaging, Service Bus carries commands that must not be lost, Event Grid routes notifications, and API Management fronts your HTTP APIs with policies.",
+    "keyPoints": [
+      "ACR stores images; give AKS pull access with the AcrPull role, not admin credentials.",
+      "AKS: Azure runs the control plane; you run node pools (system and user) and workloads.",
+      "Upgrade AKS control plane first, then node pools.",
+      "Workload identity: OIDC issuer + user-assigned identity + federated credential + annotated service account.",
+      "ACI runs containers (container groups) with no cluster: good for jobs; AKS is for long-running microservices.",
+      "Functions: trigger starts it, bindings connect data, hosting plan decides scale, cold start and timeout.",
+      "Service Bus: at-least-once delivery, dead-letter queue, max delivery count; Event Grid: event routing; Event Hubs: streaming.",
+      "API Management applies policies (rate-limit, validate-jwt) in front of backends."
+    ],
+    "definitions": [
+      {
+        "term": "Container group",
+        "meaning": "The ACI unit: one or more containers that share a network namespace, lifecycle and storage."
+      },
+      {
+        "term": "Node pool",
+        "meaning": "A set of identical AKS nodes (VM scale set); a cluster has a system pool and optional user pools."
+      },
+      {
+        "term": "Workload identity",
+        "meaning": "AKS feature that lets a pod exchange its Kubernetes service-account token for an Azure token via a federated credential."
+      },
+      {
+        "term": "Trigger / binding",
+        "meaning": "In Functions, the trigger starts execution; bindings declaratively read inputs or write outputs."
+      },
+      {
+        "term": "Dead-letter queue",
+        "meaning": "A sub-queue where Service Bus puts messages it could not deliver or that failed too many times."
+      },
+      {
+        "term": "Policy (APIM)",
+        "meaning": "An XML rule applied at inbound, backend, outbound or on-error stage of an API call."
+      }
+    ]
+  },
+  "sections": [
+    {
+      "id": "intro",
+      "kind": "intro",
+      "title": "From one container to a platform",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Azure gives you a ladder of options for running code. At the bottom you run a single container with no infrastructure (**ACI**). In the middle you run a full orchestrator (**AKS**). On the side sit **Azure Functions** for event-driven code and messaging services (**Service Bus**, **Event Grid**) to connect pieces together, with **API Management** as the front door. The repo notes map these to AWS: ACR to ECR, AKS to EKS, ACI to Fargate run-task, Functions to Lambda, APIM to API Gateway, Service Bus to SQS plus SNS, Event Grid to EventBridge."
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "title": "How to read this lesson",
+          "text": "*Repo* sections follow `Cloud-Learnings/06-azure/07-containers/` and `08-serverless/`. *Supplement* sections add background. CLI flags and limits change often: I checked flags against Azure CLI 2.87.0 `--help` on this machine, and where limits or prices matter the lesson says check current docs."
+        }
+      ]
+    },
+    {
+      "id": "why",
+      "kind": "why",
+      "title": "Why this matters",
+      "level": "beginner",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "- **Choosing too heavy a platform is expensive.** A Kubernetes cluster for a nightly job costs more to run and to operate than a short ACI task or a function.\n- **Choosing too light a platform hurts later.** A function that needs long-running workflows or VNet isolation outgrows the cheapest hosting plan.\n- **Messaging mistakes lose data.** Picking Event Grid for work that must not be lost, or forgetting dead-lettering, shows up as silent failures in production."
+        }
+      ]
+    },
+    {
+      "id": "choose",
+      "kind": "concepts",
+      "title": "Choosing a container service",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "compare",
+          "title": "Container services at a glance",
+          "columns": [
+            "ACR",
+            "ACI",
+            "AKS",
+            "Container Apps"
+          ],
+          "rows": [
+            {
+              "label": "What it is",
+              "cells": [
+                "Private image registry",
+                "Run containers on demand, no cluster",
+                "Managed Kubernetes",
+                "Serverless microservices with KEDA scaling"
+              ]
+            },
+            {
+              "label": "You manage",
+              "cells": [
+                "Images, access",
+                "Container groups",
+                "Node pools and workloads",
+                "Apps (platform runs the cluster)"
+              ]
+            },
+            {
+              "label": "AWS analogue",
+              "cells": [
+                "ECR",
+                "Fargate run-task",
+                "EKS",
+                "ECS Fargate service"
+              ]
+            },
+            {
+              "label": "Typical use",
+              "cells": [
+                "Store and scan images",
+                "Jobs, burst, CI/CD steps",
+                "Long-running microservices",
+                "Event-driven microservices"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "md",
+          "text": "ACI deploys **container groups**: one or more containers sharing a network namespace, lifecycle and storage, similar to a Kubernetes pod. State is ephemeral; the notes say use it for short-lived tasks, batch jobs and CI/CD steps."
+        },
+        {
+          "t": "reveal",
+          "prompt": "A nightly database migration runs for 4 minutes. ACI or AKS?",
+          "hint": "Does it need an orchestrator, or only a container and an exit code?",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "**ACI**, with `--restart-policy Never`. You pay only while it runs, there is no cluster to size or patch, and you read the exit code with `az container show` afterwards. AKS makes sense when many long-running services need scheduling, scaling and rolling updates."
+            }
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "tip",
+          "text": "ACR SKUs from the notes: Basic (dev/test), Standard (most workloads), Premium (geo-replication and private link). Storage and throughput numbers differ by SKU and change: check current docs."
+        }
+      ]
+    },
+    {
+      "id": "image-path",
+      "kind": "how",
+      "title": "How an image reaches a pod",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "stepper",
+          "title": "From source to a running pod",
+          "diagram": {
+            "direction": "LR",
+            "nodes": [
+              {
+                "id": "dev",
+                "label": "Source + Dockerfile",
+                "detail": "Your code and build instructions.",
+                "group": "build"
+              },
+              {
+                "id": "acr",
+                "label": "ACR",
+                "detail": "Private registry holding my-app/backend:v1.2.3.",
+                "group": "registry"
+              },
+              {
+                "id": "kubelet",
+                "label": "AKS kubelet identity",
+                "detail": "The identity nodes use to pull images; given the AcrPull role on the registry.",
+                "group": "identity"
+              },
+              {
+                "id": "pod",
+                "label": "Pod",
+                "detail": "Runs the container; may also use workload identity to call Azure services.",
+                "group": "run"
+              },
+              {
+                "id": "kv",
+                "label": "Key Vault / Storage",
+                "detail": "Azure service the pod calls using its workload identity token.",
+                "group": "service"
+              }
+            ],
+            "edges": [
+              [
+                "dev",
+                "acr",
+                "az acr build"
+              ],
+              [
+                "acr",
+                "kubelet",
+                "pull (AcrPull)"
+              ],
+              [
+                "kubelet",
+                "pod",
+                "start container"
+              ],
+              [
+                "pod",
+                "kv",
+                "workload identity"
+              ]
+            ]
+          },
+          "steps": [
+            {
+              "title": "Build in the cloud",
+              "text": "`az acr build --registry $ACR_NAME --image my-app/backend:v1.2.3 .` builds with ACR Tasks, so no local Docker is needed.",
+              "highlight": [
+                "dev",
+                "acr"
+              ]
+            },
+            {
+              "title": "Allow the cluster to pull",
+              "text": "Grant the AKS kubelet identity the **AcrPull** role on the registry (the notes call this preferred over admin credentials), or create the cluster with `--attach-acr`.",
+              "highlight": [
+                "acr",
+                "kubelet"
+              ]
+            },
+            {
+              "title": "Schedule the pod",
+              "text": "A Deployment references `acrmyappprodeastus.azurecr.io/my-app/backend:v1.2.3`; the node pulls it with the kubelet identity.",
+              "highlight": [
+                "kubelet",
+                "pod"
+              ]
+            },
+            {
+              "title": "Call Azure with workload identity",
+              "text": "The pod's service account is federated to a user-assigned managed identity, so it reaches Key Vault or Storage with no secret in the cluster.",
+              "highlight": [
+                "pod",
+                "kv"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "code",
+          "lang": "bash",
+          "caption": "Cloud build and pull permission, from the notes",
+          "file": "Cloud-Learnings/06-azure/07-containers/README.md",
+          "code": "az acr build \\\n    --registry $ACR_NAME \\\n    --image my-app/backend:v1.2.3 \\\n    --file Dockerfile \\\n    .\n\nAKS_KUBELET_IDENTITY=$(az aks show \\\n    --resource-group $RESOURCE_GROUP \\\n    --name aks-my-app-prod-eastus-001 \\\n    --query identityProfile.kubeletidentity.clientId --output tsv)\n\naz role assignment create \\\n    --assignee $AKS_KUBELET_IDENTITY \\\n    --role AcrPull \\\n    --scope $(az acr show --name $ACR_NAME --query id --output tsv)"
+        }
+      ]
+    },
+    {
+      "id": "aks",
+      "kind": "concepts",
+      "title": "AKS: what Azure runs and what you run",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "In AKS **Azure manages the control plane** (kube-apiserver, etcd, scheduler, controller manager); **you manage node pools and workloads** and pay for the node VMs. A **system node pool** hosts `kube-system` components such as CoreDNS; **user node pools** host your applications and can be tainted so only matching pods land there."
+        },
+        {
+          "t": "diagram",
+          "title": "AKS building blocks",
+          "direction": "TB",
+          "nodes": [
+            {
+              "id": "cp",
+              "label": "Control plane (Azure-managed)",
+              "detail": "API server, etcd, scheduler and controller manager are run by Azure.",
+              "group": "azure"
+            },
+            {
+              "id": "sys",
+              "label": "System node pool",
+              "detail": "Runs kube-system, CoreDNS and other cluster components.",
+              "group": "nodes"
+            },
+            {
+              "id": "user",
+              "label": "User node pool",
+              "detail": "Runs your workloads. Can be tainted, autoscaled and spread across zones.",
+              "group": "nodes"
+            },
+            {
+              "id": "spot",
+              "label": "Spot node pool",
+              "detail": "Cheap, evictable capacity for tolerant workloads. The notes taint it kubernetes.azure.com/scalesetpriority=spot:NoSchedule.",
+              "group": "nodes"
+            },
+            {
+              "id": "acr",
+              "label": "ACR",
+              "detail": "Image source, via the AcrPull role.",
+              "group": "integration"
+            },
+            {
+              "id": "mon",
+              "label": "Azure Monitor",
+              "detail": "Container Insights and metrics.",
+              "group": "integration"
+            }
+          ],
+          "edges": [
+            [
+              "cp",
+              "sys",
+              "schedules"
+            ],
+            [
+              "cp",
+              "user",
+              "schedules"
+            ],
+            [
+              "cp",
+              "spot",
+              "schedules"
+            ],
+            [
+              "user",
+              "acr",
+              "pull images"
+            ],
+            [
+              "user",
+              "mon",
+              "telemetry"
+            ]
+          ]
+        },
+        {
+          "t": "demo",
+          "id": "reconcile-loop"
+        },
+        {
+          "t": "md",
+          "text": "The demo shows the idea that Kubernetes controllers keep comparing desired and actual state and acting on the difference. That is why a Deployment with 3 replicas replaces a failed pod without you asking."
+        },
+        {
+          "t": "compare",
+          "title": "Node pool kinds in the notes",
+          "columns": [
+            "System",
+            "User",
+            "Spot"
+          ],
+          "rows": [
+            {
+              "label": "Runs",
+              "cells": [
+                "Cluster add-ons",
+                "Your applications",
+                "Interruptible, tolerant workloads"
+              ]
+            },
+            {
+              "label": "Notes' settings",
+              "cells": [
+                "Created with the cluster",
+                "--mode User, autoscaler, zones 1 2 3, taints and labels",
+                "--priority Spot, --eviction-policy Delete, --spot-max-price -1, autoscaler min 0"
+              ]
+            },
+            {
+              "label": "Risk",
+              "cells": [
+                "Starving add-ons if app pods land here",
+                "Mis-scheduling without taints/tolerations",
+                "Eviction at short notice"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "Upgrade order",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "`aks.md` upgrades the **control plane first** (`az aks upgrade --control-plane-only --kubernetes-version 1.30`), then each node pool (`az aks nodepool upgrade --kubernetes-version 1.30`), and enables `--auto-upgrade-channel patch`. Supported Kubernetes versions move quickly: the version numbers in the notes are examples, so list real ones with `az aks get-upgrades`."
+            }
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "Key Vault secrets through the CSI driver",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "`az aks enable-addons --addons azure-keyvault-secrets-provider` installs the Secrets Store CSI driver. A `SecretProviderClass` with `provider: azure` and `usePodIdentity: \"false\"` plus the workload identity's `clientID` mounts a vault secret into the pod as a volume."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "workload-identity",
+      "kind": "concepts",
+      "title": "Workload identity for pods",
+      "level": "advanced",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Without workload identity a pod would need a stored secret to reach Azure. With it, the cluster publishes an **OIDC issuer**; a **federated credential** on a user-assigned managed identity says \"trust tokens from this issuer for this exact service account\"; the pod gets a projected token and exchanges it for an Azure token."
+        },
+        {
+          "t": "stepper",
+          "title": "Wire up workload identity (aks.md)",
+          "steps": [
+            {
+              "title": "Enable the issuer",
+              "text": "Create or update the cluster with `--enable-oidc-issuer --enable-workload-identity`, then read `oidcIssuerProfile.issuerUrl`."
+            },
+            {
+              "title": "Create the identity",
+              "text": "`az identity create` makes a user-assigned managed identity; keep its `clientId` and `principalId`."
+            },
+            {
+              "title": "Grant a role",
+              "text": "Assign least privilege, such as *Key Vault Secrets User* on the vault, to the identity's principal."
+            },
+            {
+              "title": "Annotate a service account",
+              "text": "Add `azure.workload.identity/client-id: <clientId>` to the Kubernetes service account."
+            },
+            {
+              "title": "Federate",
+              "text": "`az identity federated-credential create` with the issuer URL and subject `system:serviceaccount:<namespace>:<name>`."
+            },
+            {
+              "title": "Label the pod",
+              "text": "Set `serviceAccountName` and the label `azure.workload.identity/use: \"true\"` in the pod template."
+            }
+          ]
+        },
+        {
+          "t": "code",
+          "lang": "yaml",
+          "caption": "Pod template wiring, trimmed from the notes' Deployment example",
+          "file": "Cloud-Learnings/06-azure/07-containers/README.md",
+          "code": "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: my-app-backend\n  namespace: my-app\nspec:\n  replicas: 3\n  selector:\n    matchLabels:\n      app: my-app-backend\n  template:\n    metadata:\n      labels:\n        app: my-app-backend\n        azure.workload.identity/use: \"true\"\n    spec:\n      serviceAccountName: my-app-sa\n      containers:\n      - name: backend\n        image: acrmyappprodeastus.azurecr.io/my-app/backend:v1.2.3\n        ports:\n        - containerPort: 8080\n        readinessProbe:\n          httpGet:\n            path: /health\n            port: 8080\n          initialDelaySeconds: 10\n          periodSeconds: 5"
+        },
+        {
+          "t": "reveal",
+          "prompt": "The pod gets an error exchanging its token. You created the federated credential with subject `system:serviceaccount:production:my-app-sa` but the service account lives in namespace `my-app`. What is wrong?",
+          "hint": "What exactly does the subject match?",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "The subject must match the pod's service account exactly: `system:serviceaccount:<namespace>:<service-account-name>`. A wrong namespace means Entra ID finds no matching federated credential and rejects the exchange. Fix the subject (or create a second credential) to `system:serviceaccount:my-app:my-app-sa`."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "functions",
+      "kind": "concepts",
+      "title": "Azure Functions",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "A **function app** is the deployment unit holding one or more functions. A **trigger** starts a function (HTTP, timer, queue, blob, Service Bus, Event Hub, Event Grid). **Bindings** declaratively connect inputs and outputs. The **hosting plan** decides scaling, cold start and time limits. **Durable Functions** add stateful orchestrations (fan-out, sequences, waiting for events)."
+        },
+        {
+          "t": "compare",
+          "title": "Hosting plans (from functions.md)",
+          "columns": [
+            "Consumption",
+            "Flex Consumption",
+            "Premium",
+            "Dedicated"
+          ],
+          "rows": [
+            {
+              "label": "Scale",
+              "cells": [
+                "Auto, 0 to N",
+                "Auto with pre-warming",
+                "Pre-warmed instances",
+                "Manual or auto"
+              ]
+            },
+            {
+              "label": "Cold start",
+              "cells": [
+                "Yes",
+                "Reduced",
+                "No",
+                "No"
+              ]
+            },
+            {
+              "label": "Best for",
+              "cells": [
+                "Infrequent, cost-sensitive",
+                "Variable load, lower latency",
+                "Production, VNet, long-running",
+                "Predictable load, existing plan"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "title": "Limits change",
+          "text": "The notes list maximum timeouts per plan (for example 10 minutes on Consumption). Hosting plans and their limits are updated by Microsoft: check current docs before designing around them."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "run": false,
+          "caption": "HTTP trigger in the Python v2 model (condensed from the notes; needs the Functions runtime)",
+          "file": "Cloud-Learnings/06-azure/08-serverless/README.md",
+          "code": "import json\nimport logging\nimport azure.functions as func\n\nlogger = logging.getLogger(__name__)\napp = func.FunctionApp(http_auth_level=func.AuthLevel.FUNCTION)\n\n\n@app.route(route=\"orders\", methods=[\"POST\"])\ndef create_order(req: func.HttpRequest) -> func.HttpResponse:\n    request_id = req.headers.get(\"x-request-id\", \"unknown\")\n    try:\n        body = req.get_json()\n    except ValueError:\n        logger.warning(\"Invalid JSON: request_id=%s\", request_id)\n        return func.HttpResponse(\"Invalid JSON\", status_code=400)\n    if not body.get(\"customerId\"):\n        return func.HttpResponse(\"customerId is required\", status_code=400)\n    order = {\"orderId\": \"ord-123\", \"customerId\": body[\"customerId\"], \"status\": \"created\"}\n    return func.HttpResponse(json.dumps(order), mimetype=\"application/json\", status_code=201)"
+        },
+        {
+          "t": "reveal",
+          "prompt": "The app setting `SERVICEBUS_CONNECTION_STRING` in the notes is set to `@Microsoft.KeyVault(SecretUri=...)`. What does that achieve and what must be true for it to work?",
+          "hint": "Where does the real value live, and who reads it?",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "It is a **Key Vault reference**: the platform resolves the secret at runtime so the connection string is not stored in app settings. It works only if the function app has an identity (the notes create it with `--assign-identity`) with permission to read secrets in that vault."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "messaging",
+      "kind": "concepts",
+      "title": "Service Bus, Event Grid and Event Hubs",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "These three look similar but solve different problems. **Service Bus** is a broker for work that must be processed reliably. **Event Grid** routes lightweight notifications that something happened. **Event Hubs** ingests high-volume streams."
+        },
+        {
+          "t": "compare",
+          "title": "Messaging services (from service-bus.md)",
+          "columns": [
+            "Service Bus queue/topic",
+            "Event Hubs",
+            "Event Grid"
+          ],
+          "rows": [
+            {
+              "label": "Pattern",
+              "cells": [
+                "Point-to-point or pub/sub",
+                "Stream",
+                "Event routing"
+              ]
+            },
+            {
+              "label": "Ordering",
+              "cells": [
+                "FIFO with sessions",
+                "Per partition",
+                "No"
+              ]
+            },
+            {
+              "label": "Dead-letter",
+              "cells": [
+                "Yes",
+                "No",
+                "No (Event Grid stores undeliverable events in a Blob container if configured)"
+              ]
+            },
+            {
+              "label": "Use case",
+              "cells": [
+                "Task queues, workflows, fan-out",
+                "Telemetry, log ingestion",
+                "Azure event routing, webhooks"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "md",
+          "text": "A Service Bus queue delivers at least once. A consumer **locks** a message, processes it, then completes it; if it fails it abandons it and the message returns until the **max delivery count** is reached, after which it goes to the **dead-letter queue** for inspection. Because delivery is at least once, handlers must be idempotent."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "caption": "A simplified model of max delivery count and dead-lettering (not the SDK)",
+          "code": "import logging\nfrom collections import deque\n\nlogging.basicConfig(level=logging.INFO, format='%(levelname)s %(message)s')\nlog = logging.getLogger('servicebus-model')\n\nclass QueueModel:\n    \"\"\"Simplified peek-lock queue: a message is dead-lettered once it has been\n    delivered max_delivery_count times and is abandoned again.\"\"\"\n    def __init__(self, max_delivery_count=5):\n        self.max_delivery_count = max_delivery_count\n        self.active = deque()\n        self.dead_letter = []\n\n    def send(self, message_id, body):\n        self.active.append({'id': message_id, 'body': body, 'deliveries': 0})\n\n    def receive(self):\n        if not self.active:\n            return None\n        msg = self.active.popleft()\n        msg['deliveries'] += 1\n        log.info('delivered id=%s attempt=%d', msg['id'], msg['deliveries'])\n        return msg\n\n    def complete(self, msg):\n        log.info('completed id=%s', msg['id'])\n\n    def abandon(self, msg):\n        if msg['deliveries'] >= self.max_delivery_count:\n            self.dead_letter.append(msg)\n            log.warning('dead-lettered id=%s after %d deliveries', msg['id'], msg['deliveries'])\n        else:\n            self.active.append(msg)\n\ndef handle(body):\n    if body == 'poison':\n        raise ValueError('cannot parse')\n\nq = QueueModel(max_delivery_count=3)\nq.send('m1', 'ok')\nq.send('m2', 'poison')\nwhile True:\n    m = q.receive()\n    if m is None:\n        break\n    try:\n        handle(m['body'])\n        q.complete(m)\n    except ValueError:\n        q.abandon(m)\n\nassert [m['id'] for m in q.dead_letter] == ['m2']\nassert q.dead_letter[0]['deliveries'] == 3\nprint('ok')"
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "caption": "Event Grid: the subscription handshake and filters, modelled in plain Python",
+          "code": "import json\n\ndef validation_response(headers, body):\n    \"\"\"Event Grid subscription handshake: echo the validationCode, else None.\"\"\"\n    if headers.get('aeg-event-type') == 'SubscriptionValidation':\n        code = body[0]['data']['validationCode']\n        return json.dumps({'validationResponse': code})\n    return None\n\ndef matches(event, included_types, subject_begins_with=''):\n    \"\"\"Models --included-event-types and --subject-begins-with filters.\"\"\"\n    return event['type'] in included_types and event.get('subject', '').startswith(subject_begins_with)\n\nhs = {'aeg-event-type': 'SubscriptionValidation'}\nassert json.loads(validation_response(hs, [{'data': {'validationCode': 'abc'}}])) == {'validationResponse': 'abc'}\nassert validation_response({'aeg-event-type': 'Notification'}, []) is None\n\nev = {'type': 'Microsoft.Storage.BlobCreated', 'subject': '/blobServices/default/containers/uploads/blobs/a.png'}\nassert matches(ev, ['Microsoft.Storage.BlobCreated'], '/blobServices/default/containers/uploads/')\nassert not matches(ev, ['Microsoft.Storage.BlobDeleted'])\nassert not matches(ev, ['Microsoft.Storage.BlobCreated'], '/blobServices/default/containers/reports/')\nprint('ok')"
+        },
+        {
+          "t": "reveal",
+          "prompt": "Orders are published once and three services (fulfilment, analytics, email) each need every order. Queue or topic?",
+          "hint": "How many consumers must each see every message?",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "A **topic with three subscriptions**. Each subscription gets its own copy. A queue would hand each order to only one consumer. The notes create exactly this: topic `order-events` with subscriptions `fulfillment-service` and `analytics-service`."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "apim",
+      "kind": "concepts",
+      "title": "API Management as the front door",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "API Management sits in front of backends (Functions, AKS, App Service, external) and gives you one place for **policies**, **products** (groups of APIs with subscription keys), **named values** for secrets (optionally backed by Key Vault) and analytics. Policies are XML applied in `inbound`, `backend`, `outbound` and `on-error` stages."
+        },
+        {
+          "t": "tabs",
+          "tabs": [
+            {
+              "label": "rate-limit",
+              "blocks": [
+                {
+                  "t": "code",
+                  "lang": "python",
+                  "caption": "What <rate-limit calls=\"100\" renewal-period=\"60\" /> does, modelled with 3 calls per minute",
+                  "code": "import logging\n\nlogging.basicConfig(level=logging.INFO, format='%(levelname)s %(message)s')\nlog = logging.getLogger('apim-model')\n\nclass FixedWindowRateLimit:\n    \"\"\"Models <rate-limit calls=N renewal-period=S />: N calls per S seconds, then 429.\"\"\"\n    def __init__(self, calls, period_seconds):\n        self.calls = calls\n        self.period = period_seconds\n        self.window_start = {}\n        self.count = {}\n\n    def allow(self, key, now):\n        start = self.window_start.get(key)\n        if start is None or now - start >= self.period:\n            self.window_start[key] = now\n            self.count[key] = 0\n        if self.count[key] >= self.calls:\n            log.warning('429 key=%s count=%d', key, self.count[key])\n            return 429\n        self.count[key] += 1\n        return 200\n\nrl = FixedWindowRateLimit(calls=3, period_seconds=60)\ncodes = [rl.allow('sub-a', t) for t in (0, 1, 2, 3)]\nassert codes == [200, 200, 200, 429]\nassert rl.allow('sub-b', 3) == 200      # limits are per key (subscription)\nassert rl.allow('sub-a', 60) == 200     # new window\nprint('ok')"
+                }
+              ]
+            },
+            {
+              "label": "validate-jwt",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "`validate-jwt` in the `inbound` stage checks the `Authorization` header against your tenant's OpenID configuration and returns 401 on failure, so backends never see unauthenticated calls."
+                }
+              ]
+            },
+            {
+              "label": "SKUs",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "The notes list Consumption (per-request), Developer (non-production), Basic, Standard and Premium (VNet injection, self-hosted gateway, multi-region). Provisioning takes tens of minutes. Tiers and features change: check current docs."
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mistakes",
+      "kind": "mistakes",
+      "title": "Common mistakes",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Common failures: giving the registry admin account to clusters, putting secrets in container command lines, treating at-least-once delivery as exactly-once, and picking the wrong messaging service. The interactive list below covers each."
+        }
+      ]
+    },
+    {
+      "id": "best-practices",
+      "kind": "best-practices",
+      "title": "Best practices",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "- Keep `--admin-enabled false` on ACR; pull with AcrPull role assignments.\n- AKS: managed identity, zones 1 2 3, autoscaler, separate system and user pools, taints for special pools, auto-upgrade channel.\n- Workload identity with RBAC roles (the notes' `aks.md` uses *Key Vault Secrets User*).\n- Give pods resource requests and limits and a readiness probe, as in the notes' Deployment.\n- Functions: Key Vault references for secrets, Premium plan when you need VNet and no cold start.\n- Service Bus: set a max delivery count, dead-letter on expiry, monitor the dead-letter queue, make handlers idempotent.\n- APIM: rate-limit and validate-jwt policies, named values for secrets."
+        }
+      ]
+    },
+    {
+      "id": "advanced",
+      "kind": "advanced",
+      "title": "Going deeper: issues found in the notes",
+      "level": "advanced",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "expand",
+          "title": "CLI flags that did not match Azure CLI 2.87.0",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "Checked with `--help` on Azure CLI 2.87.0 (your version may differ):\n\n- `az aks create --uptime-sla` (07-containers/README.md): not listed. The current option is `--tier` with values free, standard and premium; `standard` gives a financially backed SLA.\n- `az aks upgrade --node-image-upgrade-only false` (07-containers/README.md): not listed. The upgrade command has `--node-image-only` and `--control-plane-only`.\n- `az aks update --assign-identity $IDENTITY_ID` is commented in `02-entra-id/README.md` as being \"for pod workload identity\". The CLI help describes it as the identity used to manage the cluster resource group, which is a different thing; pods use the federated-credential flow shown in `managed-identities.md` and `aks.md`.\n- The ACI example in `07-containers/README.md` passes `--registry-login-server` and `--assign-identity` but no registry credentials. `az container create --help` has an `--acr-identity` option for an identity with registry access; check current docs for the exact pull-with-identity recipe."
+            }
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "Broken line continuations and a literal secret",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "`07-containers/acr.md` (`--admin-enabled false \\  # ...`) and `08-serverless/event-grid.md` (`--input-schema cloudeventschemav1_0 \\  # ...`) put a comment after the backslash. In bash the backslash must be the last character or the command ends there; I reproduced this with a small script. Also, the ACI example passes `--secure-environment-variables DB_PASSWORD=secretvalue` on the command line; use a Key Vault reference or injected secret instead of a literal in scripts and shell history."
+            }
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "Function and webhook design cautions (supplement)",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "The Event Grid receiver in the notes uses `http_auth_level=func.AuthLevel.ANONYMOUS`: anyone who finds the URL can POST fake events. Consider a function key or validating the sender; check Event Grid docs for supported webhook authentication. The same file imports from both `azure.eventgrid` and `azure.messaging.eventgrid`, which are different packages, and does not use `EventGridEvent` or `SystemEventNames`: trim to what you use and verify against the current SDK. In Durable Functions, orchestrator code is replayed, so avoid non-deterministic calls and expect log lines to repeat (the notes log inside the orchestrator); check the Durable docs for replay-safe logging."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "related",
+      "kind": "related",
+      "title": "Related topics",
+      "level": "beginner",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Builds on *Azure Core Services*, *Docker Fundamentals* and *Kubernetes Architecture*. Identity details (managed identities, federated credentials) are in *Azure Identity and Networking*. Observability and secrets for these services continue in *Azure Security, Observability and IaC*."
+        }
+      ]
+    }
+  ],
+  "mistakes": [
+    {
+      "id": "m1",
+      "title": "Enabling the ACR admin account for clusters",
+      "wrong": "Turn on admin credentials so the cluster can pull images.",
+      "why": "The admin account is a shared, long-lived password for the whole registry.",
+      "fix": "Keep admin disabled and grant the kubelet identity the AcrPull role (or use --attach-acr)."
+    },
+    {
+      "id": "m2",
+      "title": "Using AKS for a short batch job",
+      "wrong": "We already have Kubernetes, so everything runs there, including a 4-minute migration.",
+      "why": "It ties jobs to cluster capacity and complexity when a single container would do.",
+      "fix": "Use ACI (restart policy Never) or a Kubernetes Job deliberately, not by default."
+    },
+    {
+      "id": "m3",
+      "title": "Assuming exactly-once delivery",
+      "wrong": "Service Bus delivers each message once, so handlers need no idempotency.",
+      "why": "Delivery is at least once: a message can be redelivered after a failure or lock expiry.",
+      "fix": "Make handlers idempotent (for example key on message_id) and watch the dead-letter queue."
+    },
+    {
+      "id": "m4",
+      "title": "Event Grid for work that must not be lost",
+      "wrong": "Event Grid is our job queue.",
+      "why": "Event Grid routes events to handlers; it is not a queue with ordering, sessions and dead-letter semantics like Service Bus.",
+      "fix": "Use Service Bus for commands and work items; use Event Grid for notifications."
+    },
+    {
+      "id": "m5",
+      "title": "Wrong federated-credential subject",
+      "wrong": "Any federated credential for the issuer will work for my pod.",
+      "why": "The subject must equal system:serviceaccount:<namespace>:<name> of the pod's service account.",
+      "fix": "Copy namespace and service account name exactly and check the pod's serviceAccountName."
+    }
+  ],
+  "quiz": [
+    {
+      "id": "q1",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "In AKS, Azure manages the control plane and you manage the node pools and workloads.",
+      "answer": true,
+      "explain": "The notes describe exactly this split; you pay for the node VMs.",
+      "hint": "Which part do you never see as a VM?"
+    },
+    {
+      "id": "q2",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 1,
+      "prompt": "A 4-minute database migration must run once per release with no cluster. Which service fits best?",
+      "options": [
+        "Azure Container Instances with restart policy Never",
+        "AKS with a 3-node system pool",
+        "Premium Functions plan",
+        "API Management Developer tier"
+      ],
+      "answer": 0,
+      "explain": "ACI runs a container on demand, bills while it runs, and exposes an exit code for the job result.",
+      "wrong": {
+        "1": "A cluster is overkill and costs money while idle.",
+        "2": "Functions suit event-driven code; a long migration with its own container is a better fit for ACI.",
+        "3": "API Management fronts APIs; it does not run containers."
+      },
+      "hint": "Which option needs no infrastructure at all?"
+    },
+    {
+      "id": "q3",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "Service Bus guarantees exactly-once delivery, so message handlers do not need to be idempotent.",
+      "answer": false,
+      "explain": "Service Bus is at-least-once. Redeliveries happen after failures or lock expiry, so handlers should be idempotent.",
+      "hint": "What does the note say about guarantees?"
+    },
+    {
+      "id": "q4",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "What is the preferred way to let an AKS cluster pull images from ACR in the notes?",
+      "options": [
+        "Enable the ACR admin user and store its password in a Kubernetes secret",
+        "Make the registry public",
+        "Grant the AKS kubelet identity the AcrPull role on the registry",
+        "Copy images into each node by hand"
+      ],
+      "answer": 2,
+      "explain": "A role assignment avoids a shared password and is auditable. `--attach-acr` does the same at cluster creation.",
+      "wrong": {
+        "0": "Works, but shares a long-lived admin password.",
+        "1": "Public images defeat the purpose of a private registry.",
+        "3": "Not a real or scalable approach."
+      },
+      "hint": "Look for the option with no shared secret."
+    },
+    {
+      "id": "q5",
+      "type": "mcq",
+      "kind": "code",
+      "difficulty": 2,
+      "prompt": "A pod using workload identity fails to get an Azure token. Which line most likely contains the bug?",
+      "code": {
+        "lang": "bash",
+        "code": "az identity federated-credential create \\\n    --identity-name id-my-app-workload \\\n    --name fed-cred-my-app \\\n    --issuer $OIDC_ISSUER \\\n    --subject \"system:serviceaccount:default:my-app-sa\" \\\n    --audiences api://AzureADTokenExchange\n# service account is in namespace my-app"
+      },
+      "options": [
+        "--audiences api://AzureADTokenExchange",
+        "--identity-name id-my-app-workload",
+        "--issuer $OIDC_ISSUER",
+        "--subject uses namespace default instead of my-app"
+      ],
+      "answer": 3,
+      "explain": "The subject must be system:serviceaccount:<namespace>:<name> of the real service account.",
+      "wrong": {
+        "0": "That audience is the standard one for the token exchange.",
+        "1": "The identity name is fine; the question is which token it trusts.",
+        "2": "The issuer is the cluster's OIDC URL, which is correct here."
+      },
+      "hint": "Which part encodes where the service account lives?"
+    },
+    {
+      "id": "q6",
+      "type": "multi",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "Which are correct about Service Bus? Select all that apply.",
+      "options": [
+        "A topic delivers a copy of each message to every subscription",
+        "A message that exceeds max delivery count goes to the dead-letter queue",
+        "A queue copies each message to every consumer",
+        "Event Hubs and Service Bus queues are interchangeable"
+      ],
+      "answer": [
+        0,
+        1
+      ],
+      "explain": "Topics fan out per subscription and the dead-letter queue collects messages that failed too many times.",
+      "wrong": {
+        "2": "A queue is point-to-point: one consumer processes each message.",
+        "3": "Event Hubs is for streaming ingestion; Service Bus is a broker with dead-lettering and sessions."
+      },
+      "hint": "Think fan-out versus point-to-point."
+    },
+    {
+      "id": "q7",
+      "type": "short",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "Which Azure Functions concept starts a function execution (for example an HTTP request or a queue message)?",
+      "accept": [
+        "trigger"
+      ],
+      "modelAnswer": "A trigger.",
+      "explain": "A trigger starts the function; bindings only connect inputs and outputs.",
+      "hint": "It is not a binding."
+    },
+    {
+      "id": "q8",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 3,
+      "prompt": "You must upgrade an AKS cluster from one minor version to the next with minimal risk. Which order do the notes use?",
+      "options": [
+        "Node pools first, then the control plane",
+        "Control plane first, then each node pool",
+        "Everything at once with --node-image-upgrade-only",
+        "Delete and recreate the cluster"
+      ],
+      "answer": 1,
+      "explain": "The notes run az aks upgrade --control-plane-only, then az aks nodepool upgrade per pool.",
+      "wrong": {
+        "0": "Nodes would run a newer version than the API server, which Kubernetes does not support.",
+        "2": "That option is not in the Azure CLI 2.87.0 help; node image upgrades are a separate concern.",
+        "3": "Needless downtime."
+      },
+      "hint": "Which component must never be older than the nodes?"
+    },
+    {
+      "id": "q9",
+      "type": "mcq",
+      "kind": "debug",
+      "difficulty": 3,
+      "prompt": "This command is meant to create a registry with admin disabled, but the shell runs `--tags` as its own command and fails. Why?",
+      "code": {
+        "lang": "bash",
+        "code": "az acr create \\\n    --resource-group $RESOURCE_GROUP \\\n    --name $ACR_NAME \\\n    --sku Premium \\\n    --admin-enabled false \\  # Use managed identity\n    --tags Environment=production"
+      },
+      "options": [
+        "Premium cannot be combined with --tags",
+        "--admin-enabled does not accept false",
+        "The backslash is followed by spaces and a comment, so the line continuation is broken",
+        "$ACR_NAME contains hyphens"
+      ],
+      "answer": 2,
+      "explain": "Bash continues a line only if the backslash is the last character. The command ends at the comment and the next line is parsed separately.",
+      "wrong": {
+        "0": "Tags work with every SKU.",
+        "1": "false is the right value to disable the admin user.",
+        "3": "Hyphens would be an Azure naming error, not a shell error."
+      },
+      "hint": "What follows the final backslash on the bad line?"
+    },
+    {
+      "id": "q10",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "Where is the right place to enforce a rate limit and JWT validation for several backend APIs?",
+      "options": [
+        "Inside each backend service's code only",
+        "API Management policies in the inbound stage",
+        "The AKS node pool settings",
+        "The ACR registry policy"
+      ],
+      "answer": 1,
+      "explain": "APIM policies apply rate-limit and validate-jwt before the call reaches any backend.",
+      "wrong": {
+        "0": "Duplicated logic drifts between services.",
+        "2": "Node pools run VMs; they do not apply API policies.",
+        "3": "A registry stores images and has nothing to do with API traffic."
+      },
+      "hint": "Which service is the gateway?"
+    }
+  ],
+  "exercises": [
+    {
+      "id": "e1",
+      "title": "Pick the platform",
+      "difficulty": 1,
+      "kind": "concept",
+      "objective": "Match workloads to the right Azure service.",
+      "concepts": [
+        "ACI",
+        "AKS",
+        "Functions",
+        "Service Bus",
+        "Event Grid"
+      ],
+      "statement": "Choose a service for each and justify in one line: (a) resize uploaded images when a blob appears; (b) a 24/7 microservices platform with 30 services; (c) a one-off data migration container; (d) deliver order commands that must never be lost to a single worker pool.",
+      "hints": [
+        "Is it event-driven, long-running or one-off?",
+        "Which one is a broker with dead-lettering?",
+        "Which one runs a container without a cluster?"
+      ],
+      "expected": "(a) Functions with Event Grid or blob trigger, (b) AKS, (c) ACI, (d) Service Bus queue.",
+      "checklist": [
+        "Each choice has a reason",
+        "Messaging pick matches reliability need",
+        "I avoided AKS for one-off work"
+      ],
+      "solution": [
+        {
+          "t": "md",
+          "text": "- (a) **Functions** triggered by Event Grid blob-created events.\n- (b) **AKS**: many long-running services need orchestration.\n- (c) **ACI** with restart policy Never.\n- (d) **Service Bus queue** with dead-lettering and idempotent consumers."
+        }
+      ],
+      "explanation": "The lightest service that satisfies the need wins; reliability needs point to a broker, not event routing.",
+      "extra": "Which of these would you put behind API Management and why?"
+    },
+    {
+      "id": "e2",
+      "title": "Fix the registry command",
+      "difficulty": 2,
+      "kind": "debug",
+      "objective": "Find a shell bug that masquerades as an Azure error.",
+      "concepts": [
+        "shell continuation",
+        "ACR"
+      ],
+      "statement": "The command below is copied from the notes. It fails. Find the problem and rewrite it correctly.",
+      "starter": {
+        "lang": "bash",
+        "code": "az acr create \\\n    --resource-group $RESOURCE_GROUP \\\n    --name $ACR_NAME \\\n    --location $LOCATION \\\n    --sku Premium \\\n    --zone-redundancy Enabled \\\n    --admin-enabled false \\  # Use managed identity, not admin credentials\n    --tags Environment=production Service=my-app"
+      },
+      "hints": [
+        "Look at the character after the last backslash on each line.",
+        "Where can a comment go?"
+      ],
+      "expected": "A command where every continued line ends with a lone backslash.",
+      "checklist": [
+        "Comment moved off the continued line",
+        "All flags preserved"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "bash",
+          "code": "# Admin disabled: use managed identity, not admin credentials\naz acr create \\\n    --resource-group $RESOURCE_GROUP \\\n    --name $ACR_NAME \\\n    --location $LOCATION \\\n    --sku Premium \\\n    --zone-redundancy Enabled \\\n    --admin-enabled false \\\n    --tags Environment=production Service=my-app"
+        }
+      ],
+      "explanation": "A trailing comment after the backslash ends the command, so --tags would run as a separate command.",
+      "extra": "Write a one-line grep that finds this pattern in a directory of notes."
+    },
+    {
+      "id": "e3",
+      "title": "Make a handler idempotent",
+      "difficulty": 2,
+      "kind": "implementation",
+      "objective": "Handle at-least-once delivery safely.",
+      "concepts": [
+        "Service Bus",
+        "idempotency",
+        "dead-letter"
+      ],
+      "statement": "Write `process(message_id, amount, ledger, seen)` that adds `amount` to `ledger['total']` exactly once per `message_id`, even if the same message is delivered several times. `seen` is a set.",
+      "starter": {
+        "lang": "python",
+        "code": "def process(message_id, amount, ledger, seen):\n    # your code here\n    pass\n\nledger = {'total': 0}\nseen = set()\nprocess('m1', 10, ledger, seen)\nprocess('m1', 10, ledger, seen)   # redelivery\nprocess('m2', 5, ledger, seen)\nassert ledger['total'] == 15"
+      },
+      "hints": [
+        "Check whether the id is already in seen.",
+        "Record the id only after applying the effect, or both in one atomic step.",
+        "In production the seen set lives in a database."
+      ],
+      "expected": "Total is 15 after three deliveries.",
+      "checklist": [
+        "Duplicate id has no effect",
+        "New id is applied",
+        "I know why seen must be durable in production"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "def process(message_id, amount, ledger, seen):\n    if message_id in seen:\n        return False\n    ledger['total'] += amount\n    seen.add(message_id)\n    return True\n\nledger = {'total': 0}\nseen = set()\nprocess('m1', 10, ledger, seen)\nprocess('m1', 10, ledger, seen)\nprocess('m2', 5, ledger, seen)\nassert ledger['total'] == 15\nprint('ok')"
+        }
+      ],
+      "explanation": "At-least-once delivery means duplicates are normal; the handler converts that into effectively-once.",
+      "extra": "What can go wrong if the process crashes between the add and the seen.add, and how would a database transaction fix it?"
+    },
+    {
+      "id": "e4",
+      "title": "Design a secure order pipeline",
+      "difficulty": 3,
+      "kind": "design",
+      "objective": "Combine ACR, AKS, workload identity, Service Bus and APIM.",
+      "concepts": [
+        "AKS",
+        "workload identity",
+        "Service Bus",
+        "APIM",
+        "ACR"
+      ],
+      "statement": "Design: clients POST orders through a public API; an API service on AKS validates and publishes to Service Bus; a worker on AKS consumes from the queue and writes to a database. No secrets in the cluster, images from a private registry, bad messages must not block the queue. List the services, identities, role assignments, and the Service Bus settings.",
+      "hints": [
+        "Which identity pulls images and which accesses Service Bus?",
+        "Which Service Bus settings handle poison messages?",
+        "Where do auth and throttling happen?"
+      ],
+      "expected": "A design with APIM in front, ACR + AcrPull, workload identities with narrow roles, and a queue with max delivery count and dead-lettering.",
+      "checklist": [
+        "APIM policies named",
+        "Kubelet identity has AcrPull only",
+        "Workload identities have narrow data-plane roles",
+        "Poison-message handling described"
+      ],
+      "solution": [
+        {
+          "t": "md",
+          "text": "- **Edge:** API Management with `validate-jwt` and `rate-limit` policies in front of the API service.\n- **Images:** ACR (admin disabled); the AKS kubelet identity has **AcrPull** on the registry.\n- **Identities:** two user-assigned managed identities with federated credentials, one for the API service (a Service Bus send role such as *Azure Service Bus Data Sender*), one for the worker (a receive role such as *Azure Service Bus Data Receiver*). Verify exact role names in current docs.\n- **Queue:** `orders` with `--max-delivery-count 5` and `--dead-lettering-on-message-expiration true`; the worker completes on success and abandons on failure so poison messages land in the dead-letter queue and stop blocking others.\n- **Worker code:** idempotent, keyed by `message_id`."
+        }
+      ],
+      "explanation": "Each component gets only the permission it needs, and the dead-letter queue isolates poison messages.",
+      "extra": "Add a topic so an analytics service also sees every order."
+    }
+  ],
+  "interview": [
+    {
+      "id": "i1",
+      "level": 1,
+      "type": "conceptual",
+      "question": "When would you choose ACI, AKS or Azure Functions?",
+      "hint": "Think about duration, orchestration need and trigger.",
+      "answer": "**ACI** for short-lived containers (jobs, burst, CI/CD steps) with no cluster. **AKS** for long-running microservices that need orchestration, rolling updates, service discovery and scaling. **Functions** for event-driven code where a trigger (HTTP, timer, queue, blob) starts a short unit of work and you want the platform to scale it.",
+      "keyPoints": [
+        "ACI: jobs, no cluster",
+        "AKS: long-running, orchestrated",
+        "Functions: event-driven",
+        "Cost and operational weight rise with AKS"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Always AKS because it can do everything.",
+          "why": "It can, but at higher operational cost than the problem requires."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What if the function must run 30 minutes?",
+          "a": "Check the hosting plan limits; Premium or Dedicated plans have longer limits than Consumption, or move it to a container."
+        }
+      ]
+    },
+    {
+      "id": "i2",
+      "level": 1,
+      "type": "conceptual",
+      "question": "How do you let AKS pull from a private ACR without storing a password?",
+      "hint": "Identity plus role.",
+      "answer": "Grant the cluster's kubelet managed identity the **AcrPull** role on the registry (or create the cluster with `--attach-acr`, which does this). Keep the ACR admin user disabled.",
+      "keyPoints": [
+        "AcrPull role",
+        "Kubelet identity",
+        "Admin user disabled"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Create an imagePullSecret from the admin password.",
+          "why": "Shared long-lived credential; the role assignment is safer."
+        }
+      ],
+      "followups": [
+        {
+          "q": "Which ACR SKU for private link and geo-replication?",
+          "a": "Premium, per the notes."
+        }
+      ]
+    },
+    {
+      "id": "i3",
+      "level": 2,
+      "type": "scenario",
+      "question": "A Service Bus consumer keeps failing on one bad message and the queue seems stuck. What happens and what do you do?",
+      "hint": "Peek-lock, delivery count, dead-letter.",
+      "answer": "With peek-lock, a failing handler abandons the message; it is redelivered until it reaches the **max delivery count**, then Service Bus moves it to the dead-letter queue (`<queue>/$DeadLetterQueue`). Check that max delivery count is set sensibly, inspect and fix or replay dead-lettered messages, add alerting on dead-letter count, and make handlers idempotent. If one consumer is slow rather than failing, check lock duration.",
+      "keyPoints": [
+        "Peek-lock and abandon",
+        "Max delivery count",
+        "Dead-letter queue",
+        "Alert and replay",
+        "Idempotent handlers"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Delete the queue and recreate it.",
+          "why": "Loses all pending messages and does not fix the handler."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What if ordering matters per customer?",
+          "a": "Use sessions; messages with the same session id are processed in order by one consumer."
+        },
+        {
+          "q": "Why make handlers idempotent?",
+          "a": "Delivery is at least once, so duplicates will occur."
+        }
+      ]
+    },
+    {
+      "id": "i4",
+      "level": 2,
+      "type": "conceptual",
+      "question": "Compare Service Bus, Event Grid and Event Hubs.",
+      "hint": "Reliable work, notifications, streams.",
+      "answer": "**Service Bus**: enterprise broker for commands and work items: queues and topics, dead-lettering, sessions, duplicate detection. **Event Grid**: routes discrete events (such as blob created) to handlers like Functions or webhooks, with filtering and retry. **Event Hubs**: high-throughput streaming ingestion with partitions and consumer groups for telemetry and logs.",
+      "keyPoints": [
+        "Service Bus for reliable processing",
+        "Event Grid for event routing",
+        "Event Hubs for streams",
+        "Different ordering and dead-letter capabilities"
+      ],
+      "commonWrong": [
+        {
+          "answer": "They are the same; pick any.",
+          "why": "Delivery guarantees, ordering and consumption models differ."
+        }
+      ],
+      "followups": [
+        {
+          "q": "Blob uploads must trigger image processing: which?",
+          "a": "Event Grid (blob-created event) to a Function; if processing must be queued and retried independently, route into Service Bus."
+        }
+      ]
+    },
+    {
+      "id": "i5",
+      "level": 3,
+      "type": "scenario",
+      "question": "Design secret-free access from pods on AKS to Key Vault and Storage.",
+      "hint": "Workload identity chain.",
+      "answer": "Enable the cluster's OIDC issuer and workload identity. Create a user-assigned managed identity per workload, grant least-privilege roles (for example *Key Vault Secrets User*, *Storage Blob Data Reader*) at the narrowest scope, annotate the Kubernetes service account with the identity's client ID, create a federated credential with issuer = cluster OIDC URL and subject = `system:serviceaccount:<ns>:<sa>`, and label the pod `azure.workload.identity/use: \"true\"`. Use the Key Vault CSI driver if you want secrets mounted as files.",
+      "keyPoints": [
+        "OIDC issuer",
+        "User-assigned identity + RBAC",
+        "Annotated service account",
+        "Federated credential subject",
+        "Pod label"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Put the service principal secret in a Kubernetes Secret.",
+          "why": "A stored secret is what workload identity removes."
+        }
+      ],
+      "followups": [
+        {
+          "q": "Why one identity per workload?",
+          "a": "Least privilege and blast-radius isolation."
+        },
+        {
+          "q": "How do you debug a token exchange failure?",
+          "a": "Check issuer URL, subject namespace and name, audience, annotation and pod label."
+        }
+      ]
+    },
+    {
+      "id": "i6",
+      "level": 3,
+      "type": "debugging",
+      "question": "After an `az aks upgrade` the workloads misbehave. How should you have staged the upgrade, and how do you roll out safely?",
+      "hint": "Control plane, then node pools, one at a time.",
+      "answer": "Check supported versions with `az aks get-upgrades`, upgrade the **control plane first** (`--control-plane-only`), then upgrade node pools one at a time while watching readiness, using PodDisruptionBudgets and enough replicas spread across zones. Test in a lower environment first and use an auto-upgrade channel for patches. Nodes must not be newer than the control plane.",
+      "keyPoints": [
+        "get-upgrades",
+        "Control plane first",
+        "Node pools one at a time",
+        "PDBs and replicas",
+        "Test before prod"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Upgrade every node pool at once to finish quickly.",
+          "why": "Removes capacity headroom and increases outage risk."
+        }
+      ],
+      "followups": [
+        {
+          "q": "Auto-upgrade for patches?",
+          "a": "The notes enable --auto-upgrade-channel patch; minor upgrades are still planned manually."
+        }
+      ]
+    }
+  ],
+  "flashcards": [
+    {
+      "id": "f1",
+      "kind": "concept",
+      "front": "ACI vs AKS",
+      "back": "ACI runs containers on demand with no cluster (jobs, burst). AKS is managed Kubernetes for long-running microservices."
+    },
+    {
+      "id": "f2",
+      "kind": "definition",
+      "front": "Container group (ACI)",
+      "back": "One or more containers sharing network namespace, lifecycle and storage; like a Kubernetes pod."
+    },
+    {
+      "id": "f3",
+      "kind": "concept",
+      "front": "How does AKS pull from ACR without a password?",
+      "back": "Kubelet identity has the AcrPull role on the registry (or --attach-acr)."
+    },
+    {
+      "id": "f4",
+      "kind": "concept",
+      "front": "AKS upgrade order",
+      "back": "Control plane first (--control-plane-only), then node pools."
+    },
+    {
+      "id": "f5",
+      "kind": "concept",
+      "front": "Workload identity ingredients",
+      "back": "OIDC issuer, user-assigned identity with role, annotated service account, federated credential (subject system:serviceaccount:ns:name), pod label."
+    },
+    {
+      "id": "f6",
+      "kind": "concept",
+      "front": "Functions trigger vs binding",
+      "back": "Trigger starts the function; bindings declaratively read inputs or write outputs."
+    },
+    {
+      "id": "f7",
+      "kind": "concept",
+      "front": "Service Bus delivery guarantee",
+      "back": "At-least-once: use idempotent handlers; failed messages go to the dead-letter queue after max delivery count."
+    },
+    {
+      "id": "f8",
+      "kind": "concept",
+      "front": "Queue vs topic in Service Bus",
+      "back": "Queue: one consumer per message. Topic: a copy to every subscription."
+    },
+    {
+      "id": "f9",
+      "kind": "concept",
+      "front": "Service Bus vs Event Grid vs Event Hubs",
+      "back": "Reliable work broker vs event routing vs high-volume streaming."
+    },
+    {
+      "id": "f10",
+      "kind": "concept",
+      "front": "What does the APIM rate-limit policy do?",
+      "back": "Limits calls per renewal period (per subscription key by default in the notes' example), returning an error when exceeded."
+    }
+  ]
+}

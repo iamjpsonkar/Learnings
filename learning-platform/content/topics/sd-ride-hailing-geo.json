@@ -1,0 +1,1546 @@
+{
+  "id": "sd-ride-hailing-geo",
+  "summary": "Geospatial system design: cell indexes and covers, ride-hailing matching with atomic assignment, nearby-place search, and geofence evaluation with hysteresis, grounded in three repo designs.",
+  "minutes": 70,
+  "tags": [
+    "system design",
+    "geospatial",
+    "ride hailing",
+    "geofencing",
+    "nearby search",
+    "H3",
+    "S2",
+    "matching"
+  ],
+  "sources": [
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/41-ride-hailing-service/README.md",
+      "note": "Scope, data, architecture sketch and the central-versus-cell matching trade-off"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/41-ride-hailing-service/SOLUTION.md",
+      "note": "Location ingest, candidate search, offer waves and epochs, atomic acceptance, city cells, failures"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/45-nearby-place-search/README.md",
+      "note": "Scope and the cell-size trade-off"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/45-nearby-place-search/SOLUTION.md",
+      "note": "Covering, exact distance, opening hours, ranking, cursors, dynamic overlay, partial results"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/50-geofencing-platform/README.md",
+      "note": "Scope and the boundary-jitter trade-off"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/50-geofencing-platform/SOLUTION.md",
+      "note": "Fence cover, accuracy-aware relation, hysteresis/dwell state machine, replay, tenant quotas"
+    }
+  ],
+  "recap": {
+    "summary": "All three designs turn a stream of points (drivers, queries, devices) into answers by indexing space into cells, then confirming with exact geometry. They differ in what must be strongly consistent: ride assignment is, the location index is not, and geofence transitions must be unique even though evaluation is at-least-once.",
+    "keyPoints": [
+      "Index space with cells: cover the query shape with a superset of cells, then filter by exact geodesic distance or geometry; a missing boundary cell loses valid results, an extra one costs only a filter.",
+      "Ride hailing keeps the latest driver location approximate and rebuildable, but ride and driver assignment strongly consistent: one driver, one active ride; one ride, one driver.",
+      "Under the repo's assumptions, 10M drivers updating every 4 s is 2.5M updates/s, which is 250 MB/s at 100 bytes each; the latest-location table is only about 2 GB, so the cost is churn, not storage.",
+      "Offers are advisory and expire; a dispatch epoch plus a transactional check makes late or duplicate accepts harmless.",
+      "Nearby search is eventually consistent but never leaks removed or closed places: a response-time overlay checks closures and removals after index retrieval.",
+      "Geofencing needs an accuracy-aware uncertain band plus dwell time (hysteresis) so GPS jitter does not flap enter/exit events.",
+      "Geofence evaluation unions cell candidates with the device's active memberships so an exit is not lost when an index lookup omits a fence.",
+      "Partition by city or geographic cell for matching, by device for geofence state, and by region/cell group for place search; handle borders and dense cells explicitly."
+    ],
+    "definitions": [
+      {
+        "term": "Cell cover",
+        "meaning": "The set of grid or hierarchical cells that together contain a query or fence shape; it must be a superset of the shape."
+      },
+      {
+        "term": "Dispatch epoch",
+        "meaning": "A counter on a ride that increments with every dispatch attempt so offers from an older attempt cannot assign the ride."
+      },
+      {
+        "term": "Hysteresis",
+        "meaning": "Using different thresholds or a hold time for entering and leaving a state so noise near a boundary does not cause flapping."
+      },
+      {
+        "term": "Dwell",
+        "meaning": "A required time a device must stay in a new relation (or inside a fence) before a transition or dwell event is emitted."
+      },
+      {
+        "term": "Conflation",
+        "meaning": "Deciding whether records from different sources describe the same real place and merging them only above a reviewed confidence."
+      },
+      {
+        "term": "Watermark",
+        "meaning": "The event-time point (max event time minus allowed lateness) behind which late events are no longer used to advance state."
+      }
+    ]
+  },
+  "sections": [
+    {
+      "id": "intro",
+      "kind": "intro",
+      "title": "Three designs, one spatial toolbox",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Three worked solutions in `SYSTEM_DESIGN/system-design-examples/` all start from points on a map:\n\n- **41-ride-hailing-service**: drivers stream locations, riders request trips, the platform matches and tracks them.\n- **45-nearby-place-search**: find places in a radius, viewport or corridor, filtered by text, category and `open now`.\n- **50-geofencing-platform**: register circles and polygons, ingest device positions and emit enter, exit and dwell transitions.\n\nEach `README.md` ends with one trade-off line: central versus cell-local matching; small versus large cells; tight boundaries versus GPS jitter. This lesson teaches the ideas they share first, then what makes each one different, instead of summarising three documents in turn."
+        },
+        {
+          "t": "compare",
+          "title": "The three designs side by side",
+          "columns": [
+            "Ride hailing",
+            "Nearby search",
+            "Geofencing"
+          ],
+          "rows": [
+            {
+              "label": "Who moves",
+              "cells": [
+                "Drivers stream, riders query",
+                "Places are mostly static, queries move",
+                "Devices stream, fences are mostly static"
+              ]
+            },
+            {
+              "label": "Index holds",
+              "cells": [
+                "Latest driver per cell, in memory",
+                "Place documents with multi-resolution cells",
+                "Fence cell postings plus prepared exact shapes"
+              ]
+            },
+            {
+              "label": "Query direction",
+              "cells": [
+                "Point asks: which drivers are near me?",
+                "Area asks: which places are inside?",
+                "Point asks: which fences contain me?"
+              ]
+            },
+            {
+              "label": "Must be strongly consistent",
+              "cells": [
+                "Ride and driver assignment",
+                "Nothing in the index; policy overlay checked at response time",
+                "Transition uniqueness (stable occurrence key)"
+              ]
+            },
+            {
+              "label": "Partition key",
+              "cells": [
+                "City or geographic zone",
+                "Region or cell group; dense cells are subsharded",
+                "Tenant plus device for state; tenant plus cell for the index"
+              ]
+            },
+            {
+              "label": "Signature failure",
+              "cells": [
+                "Two drivers accept one ride",
+                "Stale index leaks a closed or removed place",
+                "GPS jitter flaps enter/exit and fires duplicate actions"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "title": "How to read this lesson",
+          "text": "Sections marked repo come from the six files listed in the sources. Sections marked supplement add background (grid code, geohash/S2/H3 comparison) that the repo does not cover. Every number quoted from the repo is an assumption the notes state themselves, not a constant of nature."
+        }
+      ]
+    },
+    {
+      "id": "why",
+      "kind": "why",
+      "title": "Why these problems are asked together",
+      "level": "beginner",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Interviewers use spatial designs to test whether you can separate **data that may be approximate** from **data that must be exact**. A driver's position can be a few seconds stale and nobody is harmed. Assigning one driver to two riders, or telling a customer that a closed hospital is open, is a correctness failure.\n\nA second reason: the naive solution (a `WHERE` clause with a distance formula over every row) works for ten rows and collapses at millions. Every design here replaces it with the same two-step pattern: a cheap, conservative **candidate lookup by cell**, then an **exact check** on the few survivors."
+        },
+        {
+          "t": "reveal",
+          "prompt": "Why not store drivers in an ordinary SQL table with latitude and longitude columns and query by distance?",
+          "hint": "Think about update rate and what an index on two independent numbers can do.",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "Two reasons. First, **write churn**: under the repo's assumptions the platform ingests 2.5 million updates per second, which no single relational primary absorbs, and the data is disposable (the repo keeps only the latest in memory and samples history). Second, a B-tree on `lat` and a B-tree on `lng` cannot answer a two-dimensional range question efficiently; you scan a wide strip in one dimension and filter. A cell identifier turns two dimensions into one key that an ordinary index or hash map can serve."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "estimation",
+      "kind": "concepts",
+      "title": "Estimation: where the cost really is",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The repo insists on numbers before components. Each solution has an estimation section; recomputing them shows that the bottleneck differs per design.\n\n| Design | Assumption (from the repo) | Result |\n|---|---|---|\n| Ride hailing | 10M online drivers, update every 4 s | 10,000,000 / 4 = **2.5M updates/s** |\n| | 100 bytes per update | 2.5M x 100 B = **250 MB/s** |\n| | 10M trips/day | 10,000,000 / 86,400 = **115.7, about 116 requests/s** average |\n| | latest record 200 B x 10M drivers | **2 GB** (churn is the cost, not storage) |\n| Nearby search | 1B places, 2 KB search doc / 5 KB authoritative | **2 TB** documents, **5 TB** records before indexes and replicas |\n| | 100,000 QPS x 500 candidates examined | **50M candidates/s**, so filter on the shard |\n| | 100,000 QPS x 10 KB response | **1 GB/s** egress before compression |\n| Geofencing | 1M positions/s x 200 B | **200 MB/s**; x 86,400 s = **17.28 TB/day** |\n| | 100M fences x 10 cells | **1 billion postings** |\n| | 1M points/s x 5 candidates | **5M exact tests/s** |\n| | 10M devices x 20 states x 100 B | **20 GB** of membership state |\n\nThe ride-hailing average of 116 trip requests/s looks tiny. The repo's point is that demand peaks per city and event, so it designs city cells for thousands of requests per second, not for the global average."
+        },
+        {
+          "t": "reveal",
+          "prompt": "Geofencing ingests 17.28 TB/day at 1M points/s. If the durable log must support replay for only 6 hours, how much raw position data is that, before replication?",
+          "hint": "Use 200 MB/s and convert 6 hours to seconds.",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "6 hours = 21,600 s. 200 MB/s x 21,600 s = 4,320,000 MB = **4.32 TB** (equivalently 17.28 TB / 4). This is why the repo says to keep only the replay horizon plus tenant or legal policy, then aggregate or delete: raw positions are both expensive and privacy-sensitive."
+            }
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "title": "Verified arithmetic",
+          "text": "I recomputed every figure in the table above from the notes' stated assumptions and they are consistent. The geofence note rounds 17.28 TB/day to 17 TB/day."
+        }
+      ]
+    },
+    {
+      "id": "spatial-cover",
+      "kind": "concepts",
+      "title": "Cells, covers and exact filters",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "A **cell** is a named region of the map (a grid square or a hierarchical tile). Index a point by its cell id and a neighbourhood query becomes a handful of key lookups. The three repo designs apply the same discipline:\n\n1. **Cover** the query (or fence) shape with cells. The cover must be a **superset**: extra boundary cells are harmless, missing ones silently lose results.\n2. **Filter exactly** with geodesic distance, or polygon containment, on the candidates. The nearby-search note warns not to use raw latitude/longitude Euclidean distance; use a geodesic or Haversine function for small distances.\n3. **Stay bounded**: cap the number of cells, coarsen when a cover is too large, and cap candidates per query or per point.\n\nThe README trade-off for search is the cell-size dial: small cells mean fewer candidates but more cells to visit (fan-out); large cells mean fewer lookups but more irrelevant places scanned. Dense urban cells can contain millions of places while rural cells are nearly empty, so the repo calls for adaptive resolution and dense-cell subshards."
+        },
+        {
+          "t": "diagram",
+          "title": "The two-step spatial query",
+          "direction": "LR",
+          "nodes": [
+            {
+              "id": "shape",
+              "label": "Query or fence shape",
+              "detail": "A radius, viewport, corridor, polygon or a single device point.",
+              "group": "input"
+            },
+            {
+              "id": "cover",
+              "label": "Cell cover (superset)",
+              "detail": "Cells that fully contain the shape; boundary cells are included on purpose.",
+              "group": "index"
+            },
+            {
+              "id": "postings",
+              "label": "Cell index lookup",
+              "detail": "Cell id to drivers, places or fence postings; sharded by region, city or tenant.",
+              "group": "index"
+            },
+            {
+              "id": "candidates",
+              "label": "Bounded candidates",
+              "detail": "A capped candidate list; shard-local top K keeps broker traffic small.",
+              "group": "index"
+            },
+            {
+              "id": "exact",
+              "label": "Exact geometry filter",
+              "detail": "Geodesic distance or polygon containment removes boundary false positives.",
+              "group": "exact"
+            },
+            {
+              "id": "rank",
+              "label": "Rank or state machine",
+              "detail": "Ride ETA scoring, search ranking, or the geofence enter/exit state machine.",
+              "group": "exact"
+            }
+          ],
+          "edges": [
+            [
+              "shape",
+              "cover",
+              "cover"
+            ],
+            [
+              "cover",
+              "postings",
+              "lookup cells"
+            ],
+            [
+              "postings",
+              "candidates",
+              "cap"
+            ],
+            [
+              "candidates",
+              "exact",
+              "filter"
+            ],
+            [
+              "exact",
+              "rank"
+            ]
+          ],
+          "caption": "Shared by all three designs; only the last box differs."
+        },
+        {
+          "t": "md",
+          "text": "**Ring expansion** is the ride-hailing flavour of a cover: start at the rider's cell and expand outward one ring at a time until enough candidates are found or the budget is nearly spent. On a square grid, ring *k* has 8k cells for k >= 1, so rings 0 to 3 hold 1, 8, 16 and 24 cells (49 cells cumulatively, which is 7 x 7). The runnable code later in this lesson prints exactly those ring sizes."
+        },
+        {
+          "t": "reveal",
+          "prompt": "Ring expansion stops at the first ring that yields enough candidates. Is the best driver guaranteed to be in that ring?",
+          "hint": "Picture a rider at the edge of a cell.",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "No. A driver just across the cell edge lives in ring 1 but may be closer than a driver in the rider's own cell (ring 0). The repo handles this by not selecting on distance alone: it sorts a bounded raw set by straight-line or cached ETA, takes a limited set, asks the routing service for road pickup ETAs, and scores. If you need the exact nearest by straight-line distance, expand one more ring after the first hit, then sort."
+            }
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "Antimeridian, poles and why Euclidean degrees fail",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "The nearby-search note requires validating latitude/longitude including the antimeridian and poles, and splitting a viewport that crosses the antimeridian into valid regions. The geofence note says raw longitude/latitude planar math fails near the poles/antimeridian and on large polygons, and recommends a proven spherical or ellipsoidal geometry library. A degree of longitude shrinks with the cosine of latitude, so a fixed-degree grid has cells that are narrower in kilometres at high latitude. (The cell-size arithmetic in the grid code below assumes about 1.11 km per 0.01 degree of latitude, which follows from the 6,371 km Earth radius used there.)"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "cell-systems",
+      "kind": "concepts",
+      "title": "Choosing a cell system: geohash, S2, H3",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The repo says \"H3/S2\" or \"S2/H3/geohash\" without teaching them. Here is a short supplement. Treat it as background to check against each library's docs, not as repo content."
+        },
+        {
+          "t": "compare",
+          "title": "Common cell systems",
+          "columns": [
+            "Geohash",
+            "S2",
+            "H3"
+          ],
+          "rows": [
+            {
+              "label": "Cell shape",
+              "cells": [
+                "Rectangles from interleaving lat/lng bits, written in base32",
+                "Quadrilaterals on the sphere, from a cube projection",
+                "Hexagons (plus a few pentagons) on an icosahedron"
+              ]
+            },
+            {
+              "label": "Hierarchy",
+              "cells": [
+                "String prefix: longer string = smaller cell",
+                "Parent/child quad tree, levels 0 to 30",
+                "Resolutions 0 to 15; children only approximately nest"
+              ]
+            },
+            {
+              "label": "Neighbours",
+              "cells": [
+                "Adjacent cells can have unrelated prefixes, so query neighbours explicitly",
+                "Neighbour and covering APIs for regions",
+                "All six neighbours are equidistant, which suits ring expansion"
+              ]
+            },
+            {
+              "label": "Good fit",
+              "cells": [
+                "Simple key-value or SQL prefix scans",
+                "Region covering and range scans of sorted cell ids",
+                "Ring expansion, density heatmaps, per-cell supply/demand"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "tip",
+          "title": "Pick by access pattern",
+          "text": "Ride hailing leans on neighbour rings and per-zone aggregates, which H3 makes easy. Search covering a viewport or corridor leans on a region coverer plus sorted ids, which S2 provides. Geofencing needs both cell postings and exact prepared geometry; the cell system is only the candidate filter."
+        }
+      ]
+    },
+    {
+      "id": "dispatch",
+      "kind": "how",
+      "title": "Ride hailing: from location stream to assigned driver",
+      "level": "advanced",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The repo splits the system into a **high-rate, disposable plane** and a **low-rate, authoritative plane**.\n\n**Location plane.** Driver apps send batches with a device session and a monotonically increasing `sequence`. A regional gateway validates and de-duplicates, then appends to a durable stream **keyed by driver** so one driver's updates stay ordered. A consumer applies an update only if the session is current and the sequence is newer, moves the driver between cell sets when the cell changes, and adds the driver to the available index only if they are `AVAILABLE`. Index entries expire after a short heartbeat TTL, and indexes are rebuildable from latest location plus stream.\n\n**Assignment plane.** Ride, driver and offer rows live in a strongly consistent city cell. The repo states two invariants: one driver cannot hold two active rides, and one ride cannot have two assigned drivers."
+        },
+        {
+          "t": "stepper",
+          "title": "Request to assignment",
+          "diagram": {
+            "direction": "LR",
+            "nodes": [
+              {
+                "id": "app",
+                "label": "Driver app",
+                "detail": "Streams sequenced location batches and receives offers.",
+                "group": "client"
+              },
+              {
+                "id": "gw",
+                "label": "Location gateway",
+                "detail": "Validates the session, sequence, accuracy and plausibility, then appends to the stream.",
+                "group": "ingest"
+              },
+              {
+                "id": "stream",
+                "label": "Location stream",
+                "detail": "Durable, keyed by driver so per-driver order is kept.",
+                "group": "ingest"
+              },
+              {
+                "id": "index",
+                "label": "Cell index",
+                "detail": "In-memory latest-location and per-cell availability; approximate and rebuildable.",
+                "group": "index"
+              },
+              {
+                "id": "matcher",
+                "label": "Matcher",
+                "detail": "Expands rings, filters stale or ineligible drivers, asks routing for ETAs, scores.",
+                "group": "match"
+              },
+              {
+                "id": "routing",
+                "label": "Routing / ETA",
+                "detail": "Batch pickup ETAs for a bounded candidate set.",
+                "group": "match"
+              },
+              {
+                "id": "offers",
+                "label": "Offer gateway",
+                "detail": "Pushes expiring offers in waves tagged with the dispatch epoch.",
+                "group": "match"
+              },
+              {
+                "id": "cell",
+                "label": "City cell DB",
+                "detail": "Strongly consistent ride, driver and offer rows; the accept transaction runs here.",
+                "group": "state"
+              },
+              {
+                "id": "outbox",
+                "label": "Outbox / trip events",
+                "detail": "Atomic events feeding tracking, notifications and payment.",
+                "group": "state"
+              }
+            ],
+            "edges": [
+              [
+                "app",
+                "gw",
+                "location"
+              ],
+              [
+                "gw",
+                "stream"
+              ],
+              [
+                "stream",
+                "index"
+              ],
+              [
+                "index",
+                "matcher",
+                "candidates"
+              ],
+              [
+                "matcher",
+                "routing",
+                "ETA batch"
+              ],
+              [
+                "matcher",
+                "offers",
+                "wave"
+              ],
+              [
+                "offers",
+                "app",
+                "offer"
+              ],
+              [
+                "app",
+                "cell",
+                "accept"
+              ],
+              [
+                "cell",
+                "outbox"
+              ]
+            ]
+          },
+          "steps": [
+            {
+              "title": "Driver goes available and streams location",
+              "text": "The gateway validates session and sequence, drops duplicates and old updates, and appends to the driver-keyed stream.",
+              "highlight": [
+                "app",
+                "gw",
+                "stream"
+              ]
+            },
+            {
+              "title": "Index applies the latest update",
+              "text": "The consumer applies it only if the session is current and the sequence is newer; it moves the driver between cell sets if the cell changed.",
+              "highlight": [
+                "stream",
+                "index"
+              ]
+            },
+            {
+              "title": "Rider request commits DISPATCHING",
+              "text": "Ride create validates the quote and commits DISPATCHING plus an outbox row under an idempotency key.",
+              "highlight": [
+                "cell",
+                "outbox"
+              ]
+            },
+            {
+              "title": "Matcher builds candidates",
+              "text": "Expand rings, drop stale or busy or ineligible drivers, sort a bounded set by approximate ETA, then ask routing for road pickup ETAs.",
+              "highlight": [
+                "index",
+                "matcher",
+                "routing"
+              ]
+            },
+            {
+              "title": "Offer wave",
+              "text": "A small wave of expiring offers is pushed, tagged with the ride's dispatch epoch. Large broadcasts cause distraction and acceptance races.",
+              "highlight": [
+                "matcher",
+                "offers",
+                "app"
+              ]
+            },
+            {
+              "title": "First valid accept wins",
+              "text": "The accept transaction checks offer, ride, epoch and driver state and flips ride and driver together; other offers are revoked.",
+              "highlight": [
+                "app",
+                "cell",
+                "outbox"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "md",
+          "text": "The acceptance rule is worth reciting. Inside one transaction in the city cell: return the prior result if the idempotency key repeats; lock offer, ride and driver; require that the offer belongs to this driver, is `PENDING` and unexpired; the ride is still `DISPATCHING`; the offer's `dispatch_epoch` equals the ride's; the driver is `AVAILABLE` or `OFFERED` with no active ride. Then set offer `ACCEPTED`, ride and driver `ASSIGNED`, and revoke the other pending offers for that epoch."
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "title": "Offers are advisory",
+          "text": "A push notification is only a hint. The accept endpoint checks authoritative rows, so an expired or revoked offer cannot assign even if its notification arrives late, and a timeout after commit is safe because the same key returns the same assignment."
+        },
+        {
+          "t": "reveal",
+          "prompt": "A rider cancels while two offers are in flight, then immediately re-requests. Why does the dispatch epoch matter here?",
+          "hint": "What would happen to the old offers if the ride row simply went back to DISPATCHING?",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "Per the repo, rider cancel before acceptance increments the dispatch epoch and revokes offers. A late accept for an old offer carries the old epoch, so the check `offer.dispatchEpoch == ride.dispatchEpoch` fails and the accept is rejected. Without an epoch, an old offer could match a ride that is `DISPATCHING` again for a new attempt, assigning a driver the rider never agreed to for that attempt."
+            }
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "Border zones and active rides",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "The repo partitions matching by city and geographic zone; **border queries read adjacent zones**. A driver crossing a zone changes index membership freely, but an **active ride stays owned by its city cell until terminal**. Under a cell database partition, the repo keeps map and tracking degraded but **rejects ambiguous assignment and state transitions**: route new demand away or show unavailable rather than double-assign."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "geofence",
+      "kind": "how",
+      "title": "Geofencing: accuracy, hysteresis and exactly-once transitions",
+      "level": "advanced",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "A geofence platform reverses the lookup: the fences are indexed, and each **device position** is the query. Per the repo, a device-partitioned stateful processor reads sequenced positions, finds candidate fences from the cell index, runs an exact geometry test, and advances a per-device-per-fence state machine."
+        },
+        {
+          "t": "diagram",
+          "title": "Geofence evaluation pipeline",
+          "direction": "LR",
+          "nodes": [
+            {
+              "id": "pos",
+              "label": "Position log",
+              "detail": "Device-partitioned durable log; deduplicated by session generation and sequence.",
+              "group": "ingest"
+            },
+            {
+              "id": "proc",
+              "label": "Event-time processor",
+              "detail": "Reorders within the watermark and picks the fence version effective at event time.",
+              "group": "state"
+            },
+            {
+              "id": "cells",
+              "label": "Cell candidates",
+              "detail": "Fences whose cover includes the point's cell, scoped by tenant and device group.",
+              "group": "index"
+            },
+            {
+              "id": "members",
+              "label": "Active memberships",
+              "detail": "The device's current INSIDE or candidate fences, always evaluated even if the cell lookup misses them.",
+              "group": "state"
+            },
+            {
+              "id": "geom",
+              "label": "Exact relation",
+              "detail": "Signed distance to the boundary with an accuracy-aware margin: inside, outside or uncertain.",
+              "group": "exact"
+            },
+            {
+              "id": "sm",
+              "label": "Hysteresis / dwell",
+              "detail": "Candidate relation must persist for the required dwell time before a transition commits.",
+              "group": "state"
+            },
+            {
+              "id": "trans",
+              "label": "Transition log",
+              "detail": "Unique occurrence key plus checkpointed state makes replay idempotent.",
+              "group": "state"
+            },
+            {
+              "id": "act",
+              "label": "Action scheduler",
+              "detail": "Signed webhooks with retries and dead-lettering, separate from evaluation.",
+              "group": "action"
+            }
+          ],
+          "edges": [
+            [
+              "pos",
+              "proc"
+            ],
+            [
+              "proc",
+              "cells"
+            ],
+            [
+              "proc",
+              "members"
+            ],
+            [
+              "cells",
+              "geom",
+              "union"
+            ],
+            [
+              "members",
+              "geom"
+            ],
+            [
+              "geom",
+              "sm"
+            ],
+            [
+              "sm",
+              "trans"
+            ],
+            [
+              "trans",
+              "act"
+            ]
+          ]
+        },
+        {
+          "t": "md",
+          "text": "**Accuracy-aware relation.** A GPS point is a circle of uncertainty. The repo computes a signed distance `d` to the boundary (positive inside) and compares it with `enterMargin + accuracyWeight * accuracy` and `exitMargin + accuracyWeight * accuracy`. Above the enter threshold the point is `DEFINITELY_INSIDE`, below minus the exit threshold `DEFINITELY_OUTSIDE`, otherwise `UNCERTAIN_BOUNDARY`, and **no transition is emitted while uncertain**.\n\n**State machine.** A new relation becomes a *candidate* with a start time; if it persists for the dwell time required for that target, the membership flips and an ENTER or EXIT is emitted with a stable occurrence key. Dwell is emitted once per entry generation."
+        },
+        {
+          "t": "md",
+          "text": "The code below is my own supplement (planar metres on a tiny circular fence; real systems use geodesic geometry). It runs a device hovering around a 100 m boundary with 15 m accuracy and compares a naive boundary check with the uncertain band plus a 10 s dwell."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import math\n\n# Planar metres are fine for a tiny fence; a real platform uses geodesic code.\nFENCE = (0.0, 0.0, 100.0)          # centre x, centre y, radius in metres\nENTER_MARGIN, EXIT_MARGIN, ACC_WEIGHT = 0.0, 0.0, 1.0\nDWELL_S = 10                        # candidate must persist this long\n\ndef signed_distance(x, y):\n    \"\"\"Positive inside the circle, negative outside.\"\"\"\n    cx, cy, r = FENCE\n    return r - math.hypot(x - cx, y - cy)\n\ndef relation(x, y, accuracy_m):\n    d = signed_distance(x, y)\n    if d >= ENTER_MARGIN + ACC_WEIGHT * accuracy_m:\n        return \"INSIDE\"\n    if d <= -(EXIT_MARGIN + ACC_WEIGHT * accuracy_m):\n        return \"OUTSIDE\"\n    return \"UNCERTAIN\"\n\nclass Membership:\n    def __init__(self):\n        self.state = \"OUTSIDE\"\n        self.candidate = None\n        self.since = None\n\n    def apply(self, t, rel):\n        if rel == \"UNCERTAIN\":                 # never emit while uncertain\n            self.candidate = None\n            return None\n        if rel == self.state:\n            self.candidate = None\n            return None\n        if self.candidate != rel:              # start the dwell clock\n            self.candidate, self.since = rel, t\n            return None\n        if t - self.since >= DWELL_S:          # held long enough: commit\n            self.state, self.candidate = rel, None\n            return \"ENTER\" if rel == \"INSIDE\" else \"EXIT\"\n        return None\n\n# A device hovering around the 100 m boundary, accuracy 15 m, one point per 5 s,\n# then really walking in at t=60 and staying.\ntrack = [(95, 0), (104, 0), (97, 0), (106, 0), (99, 0), (103, 0), (96, 0),\n         (105, 0), (98, 0), (102, 0), (95, 0), (104, 0),\n         (60, 0), (50, 0), (40, 0), (30, 0), (30, 0)]\nnaive_state, naive_events, m, events = \"OUTSIDE\", [], Membership(), []\nfor i, (x, y) in enumerate(track):\n    t = i * 5\n    inside = signed_distance(x, y) >= 0\n    if inside and naive_state == \"OUTSIDE\":\n        naive_state = \"INSIDE\"; naive_events.append((t, \"ENTER\"))\n    elif not inside and naive_state == \"INSIDE\":\n        naive_state = \"OUTSIDE\"; naive_events.append((t, \"EXIT\"))\n    ev = m.apply(t, relation(x, y, 15.0))\n    if ev:\n        events.append((t, ev))\nprint(\"naive  :\", len(naive_events), \"events\", naive_events[:4], \"...\")\nprint(\"robust :\", events)",
+          "caption": "Naive check versus uncertain band plus dwell (supplement, runnable)"
+        },
+        {
+          "t": "md",
+          "text": "On this track the naive check emits 13 enter/exit events from jitter alone; the robust version emits a single ENTER at t=70, 10 seconds after the device really walks in at t=60. That 10 s is the price of stability, the repo's stated trade-off: tighter boundaries are precise but jittery, while hysteresis and dwell are stable but less responsive."
+        },
+        {
+          "t": "expand",
+          "title": "Fence updates, late data and replay",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "Fence edits create a new **immutable version with an effective time**; events before that time use the prior version, and the repo labels configuration-driven changes (for example `INSIDE_BY_CONFIGURATION`) so enlarging a polygon does not send a false \"device entered\" action unless the rule asks for it. Late data beyond the watermark updates history or a correction version, but never replaces current membership with a very old point, and physical actions are not retracted automatically. The processor checkpoints input offset plus membership state; after a crash it restores and replays, and the transition table's unique `occurrence_key` makes duplicates harmless. Rescaling fences the old processor epoch before new ownership so two processors never emit for one device partition."
+            }
+          ]
+        },
+        {
+          "t": "reveal",
+          "prompt": "Why must the processor also evaluate memberships the device is already INSIDE, instead of only the fences the cell index returns?",
+          "hint": "What if a fence index version is mid-update or a cache is stale when the device leaves?",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "Because an EXIT can only be detected by evaluating that fence. If the cell lookup omitted the fence (partial index update, stale cache), the device would stay INSIDE forever. The repo therefore unions cell candidates, the device's active or candidate memberships, and tenant-wide large fences."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "nearby",
+      "kind": "example",
+      "title": "Nearby search: exact answers from an approximate index",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The search design is read-heavy (target 100,000 peak queries/s, p99 below 200 ms) and **eventually consistent**, yet it must never return a place outside the exact requested geometry. The query path from the repo:\n\n1. Normalize text, filters and locale; pin compatible index, ranker and policy versions.\n2. Compute a **conservative cell cover** of the circle, viewport or corridor and route cells to shards.\n3. Each shard applies cell, text, category, typed-attribute, state and coarse-hours filters, **oversamples** its local top candidates and returns compact features.\n4. The broker de-duplicates place ids, computes exact distance or containment, evaluates hours and special closures, fetches dynamic policy, ranks and diversifies.\n5. Hydrate the top results, recheck removal and privacy, return a page and a cursor."
+        },
+        {
+          "t": "tabs",
+          "tabs": [
+            {
+              "label": "Opening hours",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "Store weekly intervals, overnight spans, special dates and the place's IANA timezone. `openAt` converts the instant to local time, checks a special-date rule first, then the day's weekly intervals **plus a carry-over interval from the previous day if it crosses midnight**. Use a timezone library so DST gaps and folds work; a fixed UTC offset does not. **Unknown hours are not the same as closed**: `open now` excludes unknown unless the product offers an include-unknown option."
+                }
+              ]
+            },
+            {
+              "label": "Stable cursor",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "A short search session pins index, model, policy and cover versions. Sort by `(quantized_score DESC, exact_distance ASC, place_id ASC)`. The cursor carries the request hash, search-after tuples per shard, the last consumed key and an expiry. If the snapshot expires, return cursor-expired and restart; never mix orderings. Cap deep pagination."
+                }
+              ]
+            },
+            {
+              "label": "Closures and freshness",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "Slow canonical data and high-churn signals are separated. An emergency closure is an authenticated, versioned record with scope and TTL held in a small replicated **overlay checked after index retrieval**, so it takes effect before reindexing (target: closure below one minute, routine edit-to-index below five). Cached ids are still filtered by current removal policy."
+                }
+              ]
+            },
+            {
+              "label": "Partial results",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "Shards get deadlines; retry or hedge a replica sparingly. If a nonessential shard fails, return `incomplete=true` with coverage metadata. **Never claim a complete nearest-K when a nearer covered cell is missing.** Uncertainty in the safety or removal overlay fails closed for the affected data."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "title": "False merges are hard to undo",
+          "text": "In place conflation the repo scores name, address, phone/website, category, distance and cross-references, auto-merges only above a high threshold, sends mid scores to review and otherwise creates a new candidate. Two shops metres apart may be distinct while a park spans kilometres, so thresholds vary by category and density."
+        }
+      ]
+    },
+    {
+      "id": "grid-code",
+      "kind": "code",
+      "title": "Runnable code: a grid index with ring expansion, and an atomic accept",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Both snippets are my supplement, written to make the repo's ideas executable and verified. The first is a degree-based grid (about 1.11 km north-south per 0.01 degree) with a latest-location index that moves a driver between cell sets, and ring expansion with Haversine distance."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import math\nfrom collections import defaultdict\n\nCELL_DEG = 0.01          # grid cell edge in degrees (about 1.11 km north-south)\nEARTH_KM = 6371.0\n\ndef cell_of(lat, lng):\n    \"\"\"Map a point to an integer (row, col) grid cell.\"\"\"\n    return (math.floor(lat / CELL_DEG), math.floor(lng / CELL_DEG))\n\ndef haversine_km(a, b):\n    (la1, lo1), (la2, lo2) = a, b\n    p1, p2 = math.radians(la1), math.radians(la2)\n    dphi, dlmb = p2 - p1, math.radians(lo2 - lo1)\n    h = math.sin(dphi / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dlmb / 2) ** 2\n    return 2 * EARTH_KM * math.asin(math.sqrt(h))\n\nclass DriverIndex:\n    \"\"\"Latest-location index: driver -> cell, cell -> set of drivers.\"\"\"\n    def __init__(self):\n        self.where = {}                       # driver -> (point, cell)\n        self.cells = defaultdict(set)         # cell -> drivers\n\n    def update(self, driver, lat, lng):\n        new_cell = cell_of(lat, lng)\n        old = self.where.get(driver)\n        if old and old[1] != new_cell:        # moved cell: remove from the old one\n            self.cells[old[1]].discard(driver)\n        self.cells[new_cell].add(driver)\n        self.where[driver] = ((lat, lng), new_cell)\n\n    def ring(self, center, k):\n        \"\"\"Cells at Chebyshev distance exactly k from center (8*k cells for k>=1).\"\"\"\n        r0, c0 = center\n        if k == 0:\n            return [center]\n        return [(r0 + dr, c0 + dc)\n                for dr in range(-k, k + 1) for dc in range(-k, k + 1)\n                if max(abs(dr), abs(dc)) == k]\n\n    def nearest(self, lat, lng, want=2, max_ring=5):\n        center = cell_of(lat, lng)\n        found = []\n        for k in range(max_ring + 1):\n            for c in self.ring(center, k):\n                for d in self.cells.get(c, ()):\n                    found.append((haversine_km((lat, lng), self.where[d][0]), d))\n            if len(found) >= want:            # stop expanding once we have enough\n                return k, sorted(found)[:want]\n        return max_ring, sorted(found)[:want]\n\nidx = DriverIndex()\nfor name, lat, lng in [(\"d1\", 12.9716, 77.5946), (\"d2\", 12.9790, 77.5990),\n                       (\"d3\", 12.9352, 77.6245), (\"d4\", 13.0300, 77.5000)]:\n    idx.update(name, lat, lng)\nidx.update(\"d1\", 12.9850, 77.5950)            # d1 crosses into the next row of cells\nprint(\"cells in ring k:\", [len(idx.ring((0, 0), k)) for k in range(4)])\nk, hits = idx.nearest(12.9750, 77.5970, want=2)\nprint(\"rings searched:\", k)\nfor km, d in hits:\n    print(d, round(km, 3), \"km\")\nprint(\"d1 now in cell\", idx.where[\"d1\"][1], \"and old cell set size:\",\n      len(idx.cells[cell_of(12.9716, 77.5946)]))",
+          "caption": "Latest-location cell index and ring expansion (supplement, runnable)"
+        },
+        {
+          "t": "md",
+          "text": "Note in the output that the first search needed ring 1: ring 0 held only one driver but two were wanted. After `d1` crosses into the next row of cells, the old cell holds one driver. The second snippet models the city cell as a lock-protected critical section standing in for a transaction, with two drivers racing to accept offers for the same epoch."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import threading\n\nclass CityCell:\n    \"\"\"In-memory stand-in for one strongly consistent city cell.\"\"\"\n    def __init__(self):\n        self.lock = threading.Lock()          # models a transaction / CAS domain\n        self.ride = {\"state\": \"DISPATCHING\", \"epoch\": 3, \"driver\": None}\n        self.drivers = {\"A\": {\"active_ride\": None}, \"B\": {\"active_ride\": None}}\n        self.offers = {\"oA\": (\"A\", 3), \"oB\": (\"B\", 3)}   # offer -> (driver, epoch)\n        self.idem = {}\n\n    def accept(self, driver, offer_id, key):\n        with self.lock:\n            if (driver, key) in self.idem:          # retry returns the same answer\n                return self.idem[(driver, key)]\n            d, epoch = self.offers[offer_id]\n            ok = (d == driver and self.ride[\"state\"] == \"DISPATCHING\"\n                  and epoch == self.ride[\"epoch\"]\n                  and self.drivers[driver][\"active_ride\"] is None)\n            if ok:\n                self.ride.update(state=\"ASSIGNED\", driver=driver)\n                self.drivers[driver][\"active_ride\"] = \"r1\"\n            result = \"ASSIGNED\" if ok else \"REJECTED\"\n            self.idem[(driver, key)] = result\n            return result\n\ncell = CityCell()\nresults = {}\ndef go(driver, offer):\n    results[driver] = cell.accept(driver, offer, \"k-\" + driver)\n\nts = [threading.Thread(target=go, args=(\"A\", \"oA\")), threading.Thread(target=go, args=(\"B\", \"oB\"))]\nfor t in ts: t.start()\nfor t in ts: t.join()\nprint(sorted(results.values()))                     # exactly one winner\nprint(\"retry by winner:\", cell.accept(*((\"A\", \"oA\", \"k-A\") if results[\"A\"] == \"ASSIGNED\" else (\"B\", \"oB\", \"k-B\"))))\nprint(\"assigned drivers:\", sum(1 for d in cell.drivers.values() if d[\"active_ride\"]))",
+          "caption": "Two simultaneous accepts, one winner, idempotent retry (supplement, runnable)"
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "title": "What this does not model",
+          "text": "A real city cell uses database row locks or compare-and-set with a unique active-ride constraint, expiry times, outbox events and revocation of the loser's offer rows. The threading lock only demonstrates the invariant: exactly one of the two accepts succeeds and a retry with the same key returns the same answer."
+        }
+      ]
+    },
+    {
+      "id": "failures",
+      "kind": "advanced",
+      "title": "Failures and the three trade-offs",
+      "level": "advanced",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "compare",
+          "title": "Failure behaviour per design (from the repo's failure tables)",
+          "columns": [
+            "Ride hailing",
+            "Nearby search",
+            "Geofencing"
+          ],
+          "rows": [
+            {
+              "label": "Duplicate or reordered input",
+              "cells": [
+                "Current session and sequence applies the newest once",
+                "Source-version conditional index prevents regression",
+                "Session sequence plus watermark dedupe and order it"
+              ]
+            },
+            {
+              "label": "Worker or shard dies",
+              "cells": [
+                "Rebuild cell memberships from stream and latest store",
+                "Retry replica or return explicit incomplete coverage",
+                "Restore checkpoint and replay; unique occurrence key absorbs duplicates"
+              ]
+            },
+            {
+              "label": "Hot spot",
+              "cells": [
+                "City cells sized for thousands of requests/s per city or event zone",
+                "Subshard dense cell, local top K, cache and coalesce",
+                "Candidate and overlap quotas; isolate large tenants"
+              ]
+            },
+            {
+              "label": "Stale derived data",
+              "cells": [
+                "Offer expires; next wave proceeds",
+                "Overlay suppresses closures immediately; cursor expiry restarts",
+                "Keep prior ACTIVE fence version; never expose a partial cover"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "tabs",
+          "tabs": [
+            {
+              "label": "Matching",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "**Central matching** (one global view) can optimize across riders and drivers but adds latency. **Cell-local matchers** scale locally but need **border and rebalance logic**: adjacent zones are queried at borders, and zone workers are rebalanced using stream offsets and epochs. The repo chooses city cells with a fenced leader or transaction domain for assignment."
+                }
+              ]
+            },
+            {
+              "label": "Cell size",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "Small cells reduce candidates per cell but increase fan-out; large cells reduce fan-out while scanning more irrelevant places. The repo answers with multi-resolution cells, adaptive resolution and subsharding dense cells."
+                }
+              ]
+            },
+            {
+              "label": "Boundary tightness",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "Tight boundaries give precision but expose GPS jitter. Hysteresis and dwell stabilize at the cost of responsiveness. For safety-critical automation, the repo says a noisy cloud transition alone should not unlock machinery or trigger irreversible harm; require fail-safe local confirmation."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "tip",
+          "title": "Privacy is a design input",
+          "text": "All three notes minimize precise location retention: sampled history for rides, minimized query logs and sensitive-place suppression for search, pseudonymous device ids and restricted fences for geofencing. Decide retention before choosing storage."
+        }
+      ]
+    },
+    {
+      "id": "mistakes",
+      "kind": "mistakes",
+      "title": "Common mistakes",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The interactive list covers five traps: treating the index as the source of truth, using Euclidean degrees, trusting a one-ring search, emitting on every boundary crossing, and assuming offers are authoritative. They all come from mixing the approximate plane with the exact plane."
+        }
+      ]
+    },
+    {
+      "id": "best-practices",
+      "kind": "best-practices",
+      "title": "Design checklist",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "- State which data is approximate (latest location, search index) and which is authoritative (ride and driver rows, place records, transition log).\n- Make every derived index **rebuildable** from a stream or source of truth, and version index entries so older events cannot overwrite newer ones.\n- Cover with a superset, then filter exactly. Cap cells, candidates per query and fences per tenant.\n- Use idempotency keys, expected versions and unique occurrence keys at every write that can be retried.\n- Pick the partition key to match ordering needs: driver for location, city for assignment, tenant plus device for geofence state.\n- Keep slow external effects (webhooks, notifications, payments) off the evaluation path with durable intents and retries.\n- Monitor freshness and saturation: location age, match time, index divergence, candidates per query or point, shard timeouts, evaluation lag, jitter suppressed."
+        }
+      ]
+    },
+    {
+      "id": "related",
+      "kind": "related",
+      "title": "Where to go next",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The maps and tracking lesson builds on this one: graph routing, tiles, ETA and live location streaming reuse the cell index and the sequenced-stream pattern, so this lesson covers geo-indexing and that one does not repeat it. Caching, sharding and replication background is in the scalability and caching lesson."
+        }
+      ]
+    }
+  ],
+  "mistakes": [
+    {
+      "id": "m1",
+      "title": "Treating the location index as the source of truth",
+      "wrong": "Store driver availability only in the in-memory cell index and use it to decide assignment.",
+      "why": "The repo calls latest location and index approximate and eventual; entries expire on a heartbeat and are rebuilt from the stream. Assignment correctness depends on authoritative ride and driver rows.",
+      "fix": "Use the index only for candidate generation, then assign inside a strongly consistent city cell with versions and unique active-ride constraints."
+    },
+    {
+      "id": "m2",
+      "title": "Computing distance with raw latitude and longitude",
+      "wrong": "sqrt((lat1-lat2)^2 + (lng1-lng2)^2) is good enough for ranking and radius cutoffs.",
+      "why": "A degree of longitude shrinks with latitude, and planar math fails near poles, the antimeridian and for large polygons.",
+      "fix": "Use Haversine or an ellipsoidal geodesic for exact filters; use route ETA only for a small final set."
+    },
+    {
+      "id": "m3",
+      "title": "Believing the first ring with enough drivers holds the best one",
+      "wrong": "Stop ring expansion at the first ring that returns N candidates and pick the closest among them.",
+      "why": "A driver just across a cell edge sits in the next ring and can be closer; straight-line distance also ignores rivers and one-way roads.",
+      "fix": "Collect a bounded set (optionally one extra ring), sort by approximate ETA, then batch road ETAs and score."
+    },
+    {
+      "id": "m4",
+      "title": "Emitting enter and exit on every boundary crossing",
+      "wrong": "Compare each GPS point to the polygon and fire an action whenever the answer changes.",
+      "why": "GPS has an accuracy radius; a stationary device near the edge flips repeatedly, firing duplicate or harmful actions. In the lesson's track, a naive check fired 13 events from noise.",
+      "fix": "Use an accuracy-aware uncertain band, require dwell time, and write transitions with a stable occurrence key."
+    },
+    {
+      "id": "m5",
+      "title": "Treating a push offer as authoritative",
+      "wrong": "If the driver app shows the offer and the driver taps accept, the ride is theirs.",
+      "why": "Notifications can be late, duplicated or lost; the offer may have expired, been revoked, or belong to an older dispatch epoch.",
+      "fix": "Accept through an endpoint that locks offer, ride and driver and checks state, expiry and epoch under an idempotency key."
+    }
+  ],
+  "quiz": [
+    {
+      "id": "q1",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "In the repo's ride-hailing design, which data is allowed to be approximate and eventually consistent?",
+      "options": [
+        "Ride and driver assignment state",
+        "The latest driver location and the cell index",
+        "The accepted-offer record",
+        "The one-driver-one-active-ride invariant"
+      ],
+      "answer": 1,
+      "explain": "The notes state that latest location and index are approximate and eventual, while ride and driver assignment/state are strongly consistent.",
+      "wrong": {
+        "0": "Assignment must be strongly consistent to prevent double assignment.",
+        "2": "Acceptance is part of the authoritative assignment transaction.",
+        "3": "That invariant is exactly what the strongly consistent city cell enforces."
+      },
+      "hint": "Which data is rebuilt from a stream after a failure?"
+    },
+    {
+      "id": "q2",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "A geospatial cell cover for a search radius should be a superset of the true area, because extra boundary cells are removed by the exact filter.",
+      "answer": true,
+      "explain": "False positives are cheap because the exact distance or containment check removes them; a missing boundary cell silently loses valid results.",
+      "hint": "Which error can be fixed later: an extra cell or a missing one?"
+    },
+    {
+      "id": "q3",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "An offer push notification is authoritative: if the driver app displays the offer, the driver may still be assigned even after the offer has expired.",
+      "answer": false,
+      "explain": "The repo says a push is advisory; the accept endpoint checks authoritative rows, and expired or revoked offers cannot assign even if the notification arrives late.",
+      "hint": "Where does the repo put the final check?"
+    },
+    {
+      "id": "q4",
+      "type": "multi",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "Which statements about geofence hysteresis and dwell are correct?",
+      "options": [
+        "No transition is emitted while the relation is uncertain",
+        "Enter and exit use the same cell id, so no margin is needed",
+        "A candidate relation must persist for the required dwell time before it commits",
+        "It trades some responsiveness for stability near boundaries",
+        "It removes the need for a unique transition key"
+      ],
+      "answer": [
+        0,
+        2,
+        3
+      ],
+      "explain": "The repo emits nothing in the uncertain band, requires a dwell time before committing, and names responsiveness versus stability as the trade-off. Replay and retries still need a unique occurrence key.",
+      "wrong": {
+        "1": "Cells are only a candidate filter; the relation uses signed distance, margins and accuracy.",
+        "4": "At-least-once processing and replay make the unique occurrence key necessary regardless."
+      },
+      "hint": "Three of the five come straight from the state machine."
+    },
+    {
+      "id": "q5",
+      "type": "mcq",
+      "kind": "code",
+      "difficulty": 2,
+      "prompt": "What does this program print?",
+      "code": {
+        "lang": "python",
+        "code": "def ring(center, k):\n    r0, c0 = center\n    if k == 0:\n        return [center]\n    return [(r0 + dr, c0 + dc)\n            for dr in range(-k, k + 1) for dc in range(-k, k + 1)\n            if max(abs(dr), abs(dc)) == k]\n\nprint(len(ring((0, 0), 3)))"
+      },
+      "options": [
+        "8",
+        "16",
+        "24",
+        "49"
+      ],
+      "answer": 2,
+      "explain": "Ring k for k >= 1 on a square grid has 8k cells, so ring 3 has 24. The cumulative count through ring 3 is 49.",
+      "wrong": {
+        "0": "8 is ring 1.",
+        "1": "16 is ring 2.",
+        "3": "49 is the cumulative 7 x 7 block of rings 0 to 3, not ring 3 alone."
+      },
+      "hint": "Count the perimeter of a 7 x 7 square."
+    },
+    {
+      "id": "q6",
+      "type": "mcq",
+      "kind": "debug",
+      "difficulty": 3,
+      "prompt": "This accept function is used by the ride service. What is wrong with it?",
+      "code": {
+        "lang": "python",
+        "code": "def accept(offer, ride, driver):\n    if offer.state == \"PENDING\" and driver.active_ride is None:\n        offer.state = \"ACCEPTED\"\n        ride.state = \"ASSIGNED\"\n        ride.driver_id = driver.id\n        driver.active_ride = ride.id\n        return \"ASSIGNED\"\n    return \"REJECTED\""
+      },
+      "options": [
+        "It should compare Euclidean distance before assigning",
+        "It should return the offer to PENDING when it rejects",
+        "It correctly prevents double assignment because it checks the driver's active ride",
+        "It ignores offer expiry, ride state and dispatch epoch, and is not atomic across offer, ride and driver"
+      ],
+      "answer": 3,
+      "explain": "The repo's transaction also requires an unexpired offer, ride still DISPATCHING, matching dispatch epoch, and locks (or compare-and-set) on offer, ride and driver. Without them a late or revoked offer can assign and two concurrent accepts can both pass.",
+      "wrong": {
+        "0": "Distance is irrelevant to the commit step; it was used earlier for candidate selection.",
+        "1": "A rejected accept leaves the offer as is; the issue is missing checks.",
+        "2": "The driver check alone does not stop a second driver being assigned to the same ride, nor stale epochs."
+      },
+      "hint": "List what the repo's transaction requires and compare."
+    },
+    {
+      "id": "q7",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 2,
+      "prompt": "A nearby-search shard misses its deadline and the nearest-place query's covering cells include that shard. What should the service do?",
+      "options": [
+        "Retry or hedge a replica; if still unavailable return results with incomplete=true and coverage metadata",
+        "Return the remaining results and claim they are the complete nearest ten",
+        "Fail the whole request with an error even when the product allows partial results",
+        "Skip the exact distance filter to save time"
+      ],
+      "answer": 0,
+      "explain": "The repo retries or hedges sparingly and otherwise returns incomplete=true with coverage metadata; it never claims a complete nearest-K when a nearer covered cell is missing.",
+      "wrong": {
+        "1": "That would present a possibly wrong nearest set as complete.",
+        "2": "The repo allows degraded partial results when product permits, for nonessential shards.",
+        "3": "Skipping the exact filter would return places outside the requested geometry."
+      },
+      "hint": "What must you never claim?"
+    },
+    {
+      "id": "q8",
+      "type": "short",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "Why does the geofence processor evaluate a device's active memberships in addition to the fences returned by the cell index?",
+      "accept": [
+        "exit",
+        "lost",
+        "miss"
+      ],
+      "modelAnswer": "So an exit is not lost: if the cell lookup omits a fence (partial index update or stale cache) the device would otherwise remain INSIDE forever, because an exit can only be detected by evaluating that fence.",
+      "explain": "The repo unions cell candidates, active or candidate memberships and tenant-wide large fences so exits are not lost.",
+      "hint": "Think about leaving a fence while the index is mid-update."
+    },
+    {
+      "id": "q9",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "Under the repo's assumptions the geofence platform ingests 1,000,000 positions/s at 200 bytes each. About how much is that per day, before replication?",
+      "options": [
+        "1.73 TB",
+        "17.28 TB",
+        "172.8 TB",
+        "17.28 PB"
+      ],
+      "answer": 1,
+      "explain": "1,000,000 x 200 B = 200 MB/s; 200 MB/s x 86,400 s = 17,280,000 MB = 17.28 TB.",
+      "wrong": {
+        "0": "That is a factor of ten too small.",
+        "2": "A factor of ten too large.",
+        "3": "That would be a thousand times larger."
+      },
+      "hint": "200 MB/s times 86,400 seconds."
+    },
+    {
+      "id": "q10",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 3,
+      "prompt": "Why does the dispatch epoch exist, given that offers already have an expiry?",
+      "options": [
+        "To make offers expire faster than the wave deadline",
+        "To order driver location updates within a session",
+        "To stop an offer from an older dispatch attempt assigning a ride that is DISPATCHING again",
+        "To replace the idempotency key on the accept call"
+      ],
+      "answer": 2,
+      "explain": "Cancellation or redispatch increments the ride's epoch; an offer whose epoch differs fails the check even if it has not expired.",
+      "wrong": {
+        "0": "Expiry is a separate field; epoch is a version of the dispatch attempt.",
+        "1": "Location ordering uses session and sequence, not the dispatch epoch.",
+        "3": "Idempotency keys make retries safe; they do not detect stale attempts."
+      },
+      "hint": "Consider cancel followed by a new request."
+    }
+  ],
+  "exercises": [
+    {
+      "id": "e1",
+      "title": "Size a single city",
+      "difficulty": 1,
+      "kind": "concept",
+      "objective": "Apply the repo's estimation style to a smaller deployment and identify the real bottleneck.",
+      "concepts": [
+        "estimation",
+        "location ingest"
+      ],
+      "statement": "One city has 200,000 online drivers, each sending a location update every 5 seconds, and each update is 100 bytes. Latest records are 200 bytes. Compute (a) updates per second, (b) ingest bandwidth, (c) raw data per day if everything were kept, (d) the size of the latest-location table. Then say which of these drives the design.",
+      "hints": [
+        "Updates per second = drivers / interval.",
+        "Multiply by bytes, then by 86,400 for a day.",
+        "Compare the latest table with the per-day raw volume."
+      ],
+      "expected": "40,000 updates/s; 4 MB/s; 345.6 GB/day raw; 40 MB latest table. Churn and retention, not the latest table, drive the design.",
+      "checklist": [
+        "Divided drivers by the interval",
+        "Converted bytes correctly (100 B x 40,000 = 4,000,000 B/s)",
+        "Used 86,400 seconds per day",
+        "Concluded that sampling history matters more than latest-table size"
+      ],
+      "solution": [
+        {
+          "t": "md",
+          "text": "(a) 200,000 / 5 = **40,000 updates/s**. (b) 40,000 x 100 B = 4,000,000 B/s = **4 MB/s**. (c) 4 MB/s x 86,400 s = 345,600 MB = **345.6 GB/day**. (d) 200,000 x 200 B = 40,000,000 B = **40 MB**.\n\nThe latest table is trivial. Update rate and the durable history you choose to retain are the costs, which matches the repo's advice to keep latest in memory and sample or compress history by safety and privacy policy."
+        }
+      ],
+      "explanation": "Same arithmetic as the repo's 10M-driver case scaled down: the 2 GB latest-table figure there is also small relative to the 250 MB/s stream.",
+      "extra": "How many H3-style cells would you need if each city cell should hold about 50 drivers on average? (Answer: 200,000 / 50 = 4,000.)"
+    },
+    {
+      "id": "e2",
+      "title": "Stop the geofence from flapping",
+      "difficulty": 2,
+      "kind": "debug",
+      "objective": "Replace a naive boundary check with an accuracy-aware relation and a dwell requirement.",
+      "concepts": [
+        "hysteresis",
+        "accuracy",
+        "state machine"
+      ],
+      "statement": "The function below emits an event every time a point crosses a 100 m circular fence. A parked device with 15 m GPS accuracy at about 100 m from the center produces many events. Rewrite `step` so it (1) returns UNCERTAIN when the signed distance is within the accuracy radius of the boundary, (2) never emits while uncertain, and (3) emits only after the same new relation persists for `DWELL_S` seconds.",
+      "starter": {
+        "lang": "python",
+        "code": "import math\n\nDWELL_S = 10\n\ndef signed_distance(x, y, r=100.0):\n    return r - math.hypot(x, y)\n\nstate = \"OUTSIDE\"\n\ndef step(t, x, y, accuracy):\n    global state\n    new = \"INSIDE\" if signed_distance(x, y) >= 0 else \"OUTSIDE\"\n    if new != state:\n        state = new\n        return \"ENTER\" if new == \"INSIDE\" else \"EXIT\"\n    return None\n"
+      },
+      "hints": [
+        "Compare the signed distance with the accuracy: inside only if d >= accuracy, outside only if d <= -accuracy.",
+        "Track a candidate relation and the time it started.",
+        "Reset the candidate whenever the relation is uncertain or equals the current state."
+      ],
+      "expected": "Jittery points near the boundary produce no events; a device that moves clearly inside and stays for 10 s produces exactly one ENTER.",
+      "checklist": [
+        "Uncertain band uses the accuracy radius",
+        "No emission while uncertain",
+        "Candidate resets on uncertainty or when it equals the stable state",
+        "Emission requires t - since >= DWELL_S"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import math\n\nDWELL_S = 10\n\ndef signed_distance(x, y, r=100.0):\n    return r - math.hypot(x, y)\n\nclass Fence:\n    def __init__(self):\n        self.state = \"OUTSIDE\"\n        self.candidate = None\n        self.since = None\n\n    def step(self, t, x, y, accuracy):\n        d = signed_distance(x, y)\n        if d >= accuracy:\n            rel = \"INSIDE\"\n        elif d <= -accuracy:\n            rel = \"OUTSIDE\"\n        else:\n            self.candidate = None          # uncertain: hold the stable state\n            return None\n        if rel == self.state:\n            self.candidate = None\n            return None\n        if self.candidate != rel:\n            self.candidate, self.since = rel, t\n            return None\n        if t - self.since >= DWELL_S:\n            self.state, self.candidate = rel, None\n            return \"ENTER\" if rel == \"INSIDE\" else \"EXIT\"\n        return None\n\nf = Fence()\nevents = []\nfor t, x in [(0, 99), (5, 104), (10, 97), (15, 106), (20, 60), (25, 50), (30, 40)]:\n    e = f.step(t, x, 0, 15.0)\n    if e:\n        events.append((t, e))\nprint(events)",
+          "caption": "Fixed version (runnable)"
+        }
+      ],
+      "explanation": "The signed-distance band and dwell timer implement the repo's UNCERTAIN_BOUNDARY and candidate-since logic. Alternatives such as smoothing the coordinates help, but the repo warns not to move users across real boundaries by smoothing.",
+      "extra": "Add a separate DWELL event emitted once per entry generation while the device stays INSIDE."
+    },
+    {
+      "id": "e3",
+      "title": "Design cell-local matching with borders",
+      "difficulty": 3,
+      "kind": "design",
+      "objective": "Design a matcher that scales by city cell and handles border riders, rebalancing and failures without double assignment.",
+      "concepts": [
+        "partitioning",
+        "borders",
+        "consistency",
+        "failure modes"
+      ],
+      "statement": "You run ride hailing in a metro divided into zones with one matcher per zone. A rider stands 80 m from a zone border; the nearest available driver is across the border. Design (1) how candidates are found, (2) which component owns the assignment, (3) what happens when a zone worker restarts or is rebalanced, and (4) what happens if the city cell database is partitioned. State which data is approximate and which is authoritative.",
+      "hints": [
+        "The index may be sharded by zone but the assignment rows are owned by the city cell.",
+        "Rebuild the index from latest location plus stream offsets.",
+        "When you cannot be sure, reject the transition rather than guess."
+      ],
+      "expected": "Border queries read adjacent zones; assignment runs in one fenced city cell transaction; index rebuilds from stream; ambiguous transitions rejected during partition.",
+      "checklist": [
+        "Candidate search reads neighbour zones",
+        "Single owner and transaction for ride/driver assignment",
+        "Index treated as rebuildable and approximate",
+        "Epochs or fencing used during rebalance",
+        "Partition behaviour rejects ambiguous assignment"
+      ],
+      "solution": [
+        {
+          "t": "md",
+          "text": "1. **Candidates.** Matcher expands cell rings; near the border it also reads the adjacent zone's index. Filter stale, busy and ineligible drivers, sort by approximate ETA, batch road ETAs for a bounded set, score.\n2. **Ownership.** The city cell owns ride, driver and offer rows. Accept runs as one transaction or serialized compare-and-set with a unique active-ride constraint, checking offer state, expiry and dispatch epoch. A driver in a neighbouring zone is fine: only the index is zone-sharded, and the active ride stays with the city cell until terminal.\n3. **Restart or rebalance.** Latest locations rebuild zone indexes from the stream and store using stored offsets. The new worker runs under a new epoch; the old one is fenced so it cannot send offers or write.\n4. **Partition.** Keep map and tracking degraded, reject ambiguous assignment and state transitions, route new demand away or show unavailable. Never double-assign.\n\n**Approximate:** latest location and cell index. **Authoritative:** ride, driver and offer rows, trip events."
+        }
+      ],
+      "explanation": "This follows the repo's choice of city cells with fenced leaders and border reads. The alternative, a central global matcher, can optimize across the metro but adds latency and a single bottleneck.",
+      "extra": "How would you measure whether border handling hurts match quality? (Compare pickup ETA and acceptance for border versus interior requests.)"
+    }
+  ],
+  "interview": [
+    {
+      "id": "i1",
+      "level": 1,
+      "type": "conceptual",
+      "question": "How do you find the nearest available drivers to a rider at scale?",
+      "hint": "Index space into cells, then refine.",
+      "answer": "Index each driver's latest location by cell in memory. For a request, compute the rider's cell and expand rings of neighbour cells until enough candidates are found or a budget is hit. Filter stale or ineligible drivers, sort a bounded set by straight-line or cached ETA, ask routing for road pickup ETAs for that small set, then score. Do not rely on Euclidean distance alone.",
+      "keyPoints": [
+        "Cell index keyed by cell id",
+        "Ring expansion with a budget",
+        "Filter stale locations and eligibility",
+        "Approximate sort then road ETA for a bounded set",
+        "Not Euclidean-only"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Query a SQL table ordered by distance to the rider.",
+          "why": "It scans or uses a poor two-dimensional index and cannot absorb millions of location updates."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What if the first ring has enough drivers?",
+          "a": "Still not guaranteed best; a driver across the cell edge may be closer. Expand an extra ring or rely on ETA scoring."
+        },
+        {
+          "q": "What cell system would you choose?",
+          "a": "A hierarchical or hex system such as H3 or S2; H3 neighbours are equidistant which helps rings. State the access pattern first."
+        }
+      ]
+    },
+    {
+      "id": "i2",
+      "level": 2,
+      "type": "scenario",
+      "question": "Two drivers tap accept on the same ride at the same instant. How do you guarantee only one is assigned?",
+      "hint": "Where is the strongly consistent state?",
+      "answer": "Assignment is a single transaction (or compare-and-set) in the city cell: lock offer, ride and driver; require offer PENDING and unexpired, ride DISPATCHING, matching dispatch epoch and driver with no active ride; then flip ride and driver together and revoke other offers. A unique active-ride constraint is a backstop. Idempotency keys make retries return the same result; the loser gets a clear rejection.",
+      "keyPoints": [
+        "Single transactional domain for ride and driver",
+        "Check state, expiry and epoch",
+        "Unique active-ride constraint",
+        "Idempotency key",
+        "Revoke other offers"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Use the in-memory index to mark the driver busy first.",
+          "why": "The index is approximate and rebuildable; it cannot enforce the invariant."
+        },
+        {
+          "answer": "Send the offer to only one driver, so no race can happen.",
+          "why": "Offers can be late, retried or duplicated; the accept path must still be safe."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What if the accept times out after commit?",
+          "a": "The client retries with the same key and receives the stored assignment."
+        },
+        {
+          "q": "How do you handle a rider cancelling mid-wave?",
+          "a": "Increment the epoch and revoke offers so late accepts fail the epoch check."
+        }
+      ]
+    },
+    {
+      "id": "i3",
+      "level": 2,
+      "type": "conceptual",
+      "question": "Design nearby-place search: how do you return only places truly inside the radius while using an index that is only approximate?",
+      "hint": "Superset then exact.",
+      "answer": "Cover the circle with a conservative set of cells (superset), have shards filter and return local top K with oversampling, then in a broker compute exact geodesic distance and drop false positives. Missing boundary cells would lose results; extra ones cost a filter. Add a response-time overlay for closures and removals so eventual consistency does not leak closed or removed places.",
+      "keyPoints": [
+        "Superset cell cover",
+        "Shard-local filter and oversample",
+        "Exact geodesic distance in the broker",
+        "Overlay for closures and removals",
+        "Index and policy versions for stable pages"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Pick a cell size equal to the radius and take only the center cell.",
+          "why": "A circle spans neighbouring cells; you would lose valid results."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How do you page results stably?",
+          "a": "Pin index/policy versions; sort by quantized score, distance, id; cursor carries search-after state; restart on expiry."
+        },
+        {
+          "q": "A dense cell is overloaded.",
+          "a": "Subshard it, local top K, cache and coalesce, and bound query size."
+        }
+      ]
+    },
+    {
+      "id": "i4",
+      "level": 3,
+      "type": "scenario",
+      "question": "Design a geofencing service for 1M positions/s. How do you avoid flapping and duplicate actions?",
+      "hint": "Accuracy band, dwell, idempotent transitions.",
+      "answer": "Index fences by cells; partition positions by tenant and device so one processor sees ordered history. For each point union cell candidates with active memberships, compute signed distance with an accuracy-aware margin, and treat the uncertain band as no change. Require a dwell before committing ENTER or EXIT. Write transitions with a unique occurrence key and checkpoint state so replay is idempotent; deliver signed webhooks from durable intents with retries and a DLQ.",
+      "keyPoints": [
+        "Device-partitioned ordered state",
+        "Union cell candidates and memberships",
+        "Uncertain band plus dwell",
+        "Unique occurrence key and checkpoints",
+        "Actions decoupled from evaluation",
+        "Quotas per tenant"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Smooth the GPS coordinates with a moving average and fire on crossing.",
+          "why": "It still flaps near boundaries and can move users across real boundaries; the repo uses uncertainty bands and dwell."
+        }
+      ],
+      "followups": [
+        {
+          "q": "A tenant adds thousands of overlapping fences.",
+          "a": "Cost is positions x candidates x geometry complexity; enforce overlap and candidate quotas at write and serve time."
+        },
+        {
+          "q": "What changes if the fence polygon is enlarged?",
+          "a": "A new immutable version with effective time; label configuration-driven membership changes and only fire actions if the rule asks."
+        },
+        {
+          "q": "Late events arrive?",
+          "a": "Use a watermark; later data updates history or a correction version but never overwrites current state with an old point."
+        }
+      ]
+    },
+    {
+      "id": "i5",
+      "level": 1,
+      "type": "coding",
+      "question": "Write a function that returns the cells at ring k around a grid cell and say how many there are.",
+      "hint": "Chebyshev distance exactly k.",
+      "answer": "For k = 0 return the cell itself; otherwise return all (dr, dc) in [-k, k] x [-k, k] with max(|dr|, |dc|) == k. There are 8k cells for k >= 1, so rings 0 to 3 have 1, 8, 16 and 24 cells (49 cumulative).",
+      "keyPoints": [
+        "Special-case k = 0",
+        "Chebyshev distance equals k",
+        "8k cells for k >= 1",
+        "Cumulative (2k+1)^2"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Return all cells within distance k including the interior.",
+          "why": "That is cumulative coverage and repeats cells already searched in earlier rings."
+        }
+      ]
+    },
+    {
+      "id": "i6",
+      "level": 3,
+      "type": "debugging",
+      "question": "Drivers appear twice in different cells in the index and the rider sees ghost cars. What could cause it and how do you fix it?",
+      "hint": "Move between cells and reorder.",
+      "answer": "Likely a delayed or out-of-order update re-adding a driver to an old cell, or a move that adds to the new cell without removing from the old one. Fix: key the stream by driver, apply only when session is current and sequence is newer, remove from the old cell when the cell changes, expire entries by heartbeat TTL, and rebuild indexes from latest location if divergence is detected (monitor index divergence).",
+      "keyPoints": [
+        "Per-driver ordering",
+        "Session and sequence guard",
+        "Remove from old cell on move",
+        "Heartbeat TTL",
+        "Rebuild and monitor divergence"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Add a lock around the whole index.",
+          "why": "It throttles 2.5M updates/s and does not fix stale or reordered updates."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How would you detect it in production?",
+          "a": "Monitor index divergence, location age and impossible-jump or reorder counts."
+        }
+      ]
+    }
+  ],
+  "flashcards": [
+    {
+      "id": "f1",
+      "kind": "concept",
+      "front": "Why must a cell cover be a superset?",
+      "back": "Extra boundary cells are removed by the exact filter; a missing boundary cell silently loses valid results."
+    },
+    {
+      "id": "f2",
+      "kind": "concept",
+      "front": "What stays strongly consistent in ride hailing?",
+      "back": "Ride and driver assignment: one driver cannot hold two active rides and one ride cannot have two drivers. Latest location and the cell index are approximate."
+    },
+    {
+      "id": "f3",
+      "kind": "definition",
+      "front": "Dispatch epoch",
+      "back": "A counter on a ride incremented on each dispatch attempt (or cancel) so offers from an older attempt cannot assign it."
+    },
+    {
+      "id": "f4",
+      "kind": "concept",
+      "front": "Why are offers called advisory?",
+      "back": "The accept endpoint checks authoritative rows, so late, expired or revoked offers cannot assign even if the push arrives."
+    },
+    {
+      "id": "f5",
+      "kind": "concept",
+      "front": "Ring sizes on a square grid",
+      "back": "Ring k has 8k cells for k >= 1: rings 0 to 3 have 1, 8, 16 and 24 cells; 49 cells cumulatively."
+    },
+    {
+      "id": "f6",
+      "kind": "concept",
+      "front": "Ride-hailing ingest estimate",
+      "back": "10M drivers every 4 s = 2.5M updates/s; at 100 B that is 250 MB/s; the latest table is about 2 GB."
+    },
+    {
+      "id": "f7",
+      "kind": "definition",
+      "front": "Hysteresis in geofencing",
+      "back": "An uncertain band plus dwell time before ENTER or EXIT commits, trading responsiveness for stability."
+    },
+    {
+      "id": "f8",
+      "kind": "concept",
+      "front": "Why union active memberships with cell candidates?",
+      "back": "So exits are not lost when an index lookup omits a fence."
+    },
+    {
+      "id": "f9",
+      "kind": "concept",
+      "front": "How does nearby search avoid leaking closed places?",
+      "back": "A response-time overlay checks emergency closures and removals after index retrieval, and cached ids are re-filtered."
+    },
+    {
+      "id": "f10",
+      "kind": "concept",
+      "front": "Open now with unknown hours",
+      "back": "Unknown is not closed; open now excludes unknown unless the product offers include-unknown. Use IANA timezones and carry-over intervals."
+    },
+    {
+      "id": "f11",
+      "kind": "concept",
+      "front": "What makes geofence replay safe?",
+      "back": "Checkpointed state plus a unique transition occurrence key, so duplicates from replay are harmless."
+    }
+  ]
+}

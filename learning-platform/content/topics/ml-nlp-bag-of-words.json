@@ -1,0 +1,1153 @@
+{
+ "id": "ml-nlp-bag-of-words",
+ "summary": "Turn restaurant reviews into numbers: clean text with a regex, stopwords and stemming, count words into a bag-of-words matrix, then classify with naive Bayes and read the confusion matrix.",
+ "minutes": 35,
+ "tags": [
+  "nlp",
+  "bag of words",
+  "stemming",
+  "stopwords",
+  "naive bayes",
+  "countvectorizer"
+ ],
+ "sources": [
+  {
+   "path": "ML_Learnings/README.md",
+   "note": "Natural Language Processing section: bag of words, cleaning steps, CountVectorizer, split, GaussianNB, confusion matrix"
+  },
+  {
+   "path": "ML_Learnings/Natural_Language_Processing/Natural_language_processing.ipynb",
+   "note": "Main notebook with printed corpus, 1000 x 1566 matrix and confusion matrix"
+  },
+  {
+   "path": "ML_Learnings/Natural_Language_Processing/Datasets/natural_language_processing.ipynb",
+   "note": "Second notebook: max_features=1500, 20% test split"
+  },
+  {
+   "path": "ML_Learnings/Natural_Language_Processing/Datasets/natural_language_processing.py",
+   "note": "Script version of the same pipeline"
+  },
+  {
+   "path": "ML_Learnings/Natural_Language_Processing/Datasets/Restaurant_Reviews.tsv",
+   "note": "Header only: tab-separated Review and Liked columns"
+  }
+ ],
+ "recap": {
+  "summary": "The repo classifies 1,000 restaurant reviews as liked or not. Each review is cleaned (letters only, lowercase, stopwords except not removed, Porter stemming), counted into a word-count matrix with CountVectorizer, split into train and test, and fitted with GaussianNB. The notebooks report about 72 to 73 percent accuracy.",
+  "keyPoints": [
+   "A bag of words represents text as a fixed-length vector of word counts and ignores word order.",
+   "Cleaning in the repo: keep letters, lowercase, split, drop stopwords except not, Porter-stem, join.",
+   "The repo keeps not on purpose: not good and good would otherwise look identical.",
+   "Porter stemming chops suffixes (tasti, textur, servic); it does not produce dictionary words or convert tenses.",
+   "CountVectorizer() with no max_features keeps every word: 1,566 columns here; max_features=1500 keeps the 1,500 most frequent.",
+   "Rows of sklearn's confusion matrix are true classes and columns are predictions.",
+   "Main notebook: [[67, 50], [20, 113]], accuracy 0.72 on 250 test rows; Datasets notebook: [[55, 42], [12, 91]], accuracy 0.73 on 200.",
+   "The model over-predicts liked: 50 false positives versus 20 false negatives in the main notebook."
+  ],
+  "definitions": [
+   {
+    "term": "Corpus",
+    "meaning": "The collection of documents; here the list of 1,000 cleaned reviews."
+   },
+   {
+    "term": "Stopword",
+    "meaning": "A very common word such as the or and that is dropped because it adds little signal."
+   },
+   {
+    "term": "Stemming",
+    "meaning": "Cutting a word down to a root form by rules, for example loved to love or tasty to tasti."
+   },
+   {
+    "term": "Bag of words",
+    "meaning": "A vector with one count per vocabulary word; word order is discarded."
+   },
+   {
+    "term": "Vocabulary",
+    "meaning": "The set of distinct words (columns) the vectorizer learned."
+   },
+   {
+    "term": "Confusion matrix",
+    "meaning": "A table of true class versus predicted class counts."
+   }
+  ]
+ },
+ "sections": [
+  {
+   "id": "intro",
+   "kind": "intro",
+   "title": "From sentences to numbers",
+   "level": "beginner",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "A classifier needs numbers, but a review is text. The repo's *Natural Language Processing* section solves this with a **bag of words**. It starts from an intuition: English speakers know roughly 20,000 to 30,000 words, so imagine an array of 20,000 slots, one per word. Any sentence becomes a 20,000-long array that records which words it contains.\n\nThe task is simple: given a restaurant review, predict `Liked` (1) or not (0). The dataset is a tab-separated file whose header is `Review` and `Liked`."
+    },
+    {
+     "t": "callout",
+     "tone": "note",
+     "text": "Sections marked *repo* follow the NLP section of `ML_Learnings/README.md`, the two notebooks and the `.py` script. Sections marked *supplement* are added explanation. The repo prose here is short, so supplement sections are labelled clearly. Python snippets in this lesson are dependency-free models, because numpy, nltk and sklearn are not needed to see how the idea works.",
+     "title": "How to read this lesson"
+    }
+   ]
+  },
+  {
+   "id": "why",
+   "kind": "why",
+   "title": "Why counting words is useful, and what it loses",
+   "level": "beginner",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Counting words turns text into the fixed-width table that classifiers like naive Bayes expect: each row is a review, each column a word. Words such as `great` and `love` appear more in liked reviews and `not` or `damn` in the others, so counts carry signal.\n\nThe cost is that **order is thrown away**. `dog bites man` and `man bites dog` give identical counts. The repo partly works around this for one word by keeping `not`, so `crust not good` stays different from `crust good`."
+    },
+    {
+     "t": "reveal",
+     "prompt": "Without looking at the code: why would you keep the word not even though it is a very common English word?",
+     "hint": "Compare crust is good with crust is not good.",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "Removing `not` turns `Crust is not good.` into `crust good`, which looks positive. Negation flips the meaning, so it carries more sentiment signal than most stopwords. The repo explicitly does `all_stopwords.remove('not')` before filtering for that reason."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "pipeline",
+   "kind": "concepts",
+   "title": "The pipeline in the repo",
+   "level": "beginner",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "diagram",
+     "title": "Reviews to confusion matrix",
+     "direction": "LR",
+     "nodes": [
+      {
+       "id": "tsv",
+       "label": "Restaurant_Reviews.tsv",
+       "detail": "Tab-separated file with Review and Liked columns, read with delimiter tab and quoting=3.",
+       "group": "data"
+      },
+      {
+       "id": "clean",
+       "label": "Clean each review",
+       "detail": "Letters only, lowercase, split, drop stopwords except not, Porter-stem, join with spaces.",
+       "group": "prep"
+      },
+      {
+       "id": "corpus",
+       "label": "Corpus",
+       "detail": "A list of 1,000 cleaned strings such as wow love place.",
+       "group": "prep"
+      },
+      {
+       "id": "cv",
+       "label": "CountVectorizer",
+       "detail": "Builds the vocabulary and counts words per review into a matrix.",
+       "group": "feat"
+      },
+      {
+       "id": "split",
+       "label": "train_test_split",
+       "detail": "random_state=0 so the split is reproducible.",
+       "group": "model"
+      },
+      {
+       "id": "nb",
+       "label": "GaussianNB",
+       "detail": "The classifier the repo fits on the word counts.",
+       "group": "model"
+      },
+      {
+       "id": "eval",
+       "label": "Confusion matrix",
+       "detail": "Compares predictions with true labels and reports accuracy.",
+       "group": "eval"
+      }
+     ],
+     "edges": [
+      [
+       "tsv",
+       "clean"
+      ],
+      [
+       "clean",
+       "corpus"
+      ],
+      [
+       "corpus",
+       "cv"
+      ],
+      [
+       "cv",
+       "split"
+      ],
+      [
+       "split",
+       "nb"
+      ],
+      [
+       "nb",
+       "eval"
+      ]
+     ],
+     "caption": "The same pipeline appears in the README, both notebooks and the .py script."
+    },
+    {
+     "t": "compare",
+     "title": "The three versions of the pipeline",
+     "columns": [
+      "Main notebook (and README)",
+      "Datasets notebook",
+      "natural_language_processing.py"
+     ],
+     "rows": [
+      {
+       "label": "Data path",
+       "cells": [
+        "./Datasets/Restaurant_Reviews.tsv",
+        "Restaurant_Reviews.tsv",
+        "Restaurant_Reviews.tsv"
+       ]
+      },
+      {
+       "label": "Loop over reviews",
+       "cells": [
+        "range(N) from dataset.shape",
+        "range(0, 1000)",
+        "range(0, 1000)"
+       ]
+      },
+      {
+       "label": "CountVectorizer",
+       "cells": [
+        "CountVectorizer() with no limit",
+        "CountVectorizer(max_features = 1500)",
+        "CountVectorizer(max_features = 1500)"
+       ]
+      },
+      {
+       "label": "Test size",
+       "cells": [
+        "0.25 (250 rows)",
+        "0.20 (200 rows)",
+        "0.20"
+       ]
+      },
+      {
+       "label": "Printed result",
+       "cells": [
+        "[[67, 50], [20, 113]], accuracy 0.72",
+        "[[55, 42], [12, 91]], accuracy 0.73",
+        "Same code as the Datasets notebook; the script prints the matrix but only evaluates the accuracy"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "callout",
+     "tone": "note",
+     "text": "The two accuracy numbers are not directly comparable: the vocabulary size and the test set differ, and both use random_state=0 on different split sizes.",
+     "title": "Reading the numbers"
+    }
+   ]
+  },
+  {
+   "id": "cleaning",
+   "kind": "how",
+   "title": "Cleaning a review, step by step",
+   "level": "beginner",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "The README lists six cleaning steps. Here is each one on `Not tasty and the texture was just nasty.`:"
+    },
+    {
+     "t": "stepper",
+     "title": "Cleaning one review",
+     "steps": [
+      {
+       "title": "Remove punctuation",
+       "text": "`re.sub(\"[^a-zA-Z]\", \" \", review)` replaces every non-letter with a space. Digits and punctuation vanish.",
+       "highlight": [
+        "raw"
+       ]
+      },
+      {
+       "title": "Lowercase and split",
+       "text": "`review.lower().split()` gives `['not', 'tasty', 'and', 'the', 'texture', 'was', 'just', 'nasty']`.",
+       "highlight": [
+        "split"
+       ]
+      },
+      {
+       "title": "Drop stopwords",
+       "text": "Words in NLTK's English stopword list are removed, except `not`, which the code removes from the list first. Left: `not tasty texture nasty`.",
+       "highlight": [
+        "stop"
+       ]
+      },
+      {
+       "title": "Stem",
+       "text": "`PorterStemmer().stem(word)` chops suffixes: `tasty` becomes `tasti`, `texture` becomes `textur`, `nasty` becomes `nasti`.",
+       "highlight": [
+        "stem"
+       ]
+      },
+      {
+       "title": "Join",
+       "text": "`' '.join(...)` gives the cleaned review `not tasti textur nasti`, which the notebook prints as an element of the corpus.",
+       "highlight": [
+        "join"
+       ]
+      }
+     ],
+     "diagram": {
+      "direction": "LR",
+      "nodes": [
+       {
+        "id": "raw",
+        "label": "Raw text",
+        "detail": "Original review.",
+        "group": "prep"
+       },
+       {
+        "id": "split",
+        "label": "Tokens",
+        "detail": "Lowercase words.",
+        "group": "prep"
+       },
+       {
+        "id": "stop",
+        "label": "Filtered",
+        "detail": "Stopwords removed, not kept.",
+        "group": "prep"
+       },
+       {
+        "id": "stem",
+        "label": "Stemmed",
+        "detail": "Suffixes chopped.",
+        "group": "prep"
+       },
+       {
+        "id": "join",
+        "label": "Cleaned string",
+        "detail": "One space-separated string.",
+        "group": "prep"
+       }
+      ],
+      "edges": [
+       [
+        "raw",
+        "split"
+       ],
+       [
+        "split",
+        "stop"
+       ],
+       [
+        "stop",
+        "stem"
+       ],
+       [
+        "stem",
+        "join"
+       ]
+      ]
+     }
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "import re\n\n# A small subset of an English stopword list (this lesson's own list, not NLTK's full one).\n# \"not\" is deliberately absent, mirroring the repo's all_stopwords.remove(\"not\").\nSTOP = {\"a\", \"the\", \"is\", \"was\", \"were\", \"and\", \"on\", \"so\", \"this\", \"i\", \"am\", \"my\",\n        \"now\", \"just\", \"too\", \"very\", \"by\", \"it\"}\n\n# Stems copied from the corpus printed in the repo notebook (real Porter output). A real\n# PorterStemmer computes these; here a lookup keeps the demo dependency-free.\nSTEMS = {\"loved\": \"love\", \"tasty\": \"tasti\", \"texture\": \"textur\", \"nasty\": \"nasti\",\n         \"selection\": \"select\", \"prices\": \"price\", \"getting\": \"get\", \"angry\": \"angri\",\n         \"fries\": \"fri\", \"service\": \"servic\"}\n\n\ndef clean(review, stop=STOP):\n    words = re.sub(\"[^a-zA-Z]\", \" \", review).lower().split()       # keep letters only, lowercase, split\n    return \" \".join(STEMS.get(w, w) for w in words if w not in stop)\n\n\nSAMPLES = [  # review text and label as shown in the first rows of the dataset, with the notebook's cleaned output\n    (\"Wow... Loved this place.\", 1, \"wow love place\"),\n    (\"Crust is not good.\", 0, \"crust not good\"),\n    (\"Not tasty and the texture was just nasty.\", 0, \"not tasti textur nasti\"),\n    (\"The selection on the menu was great and so were the prices.\", 1, \"select menu great price\"),\n    (\"Now I am getting angry and I want my damn pho.\", 0, \"get angri want damn pho\"),\n    (\"The fries were great too.\", 1, \"fri great\"),\n    (\"A great touch.\", 1, \"great touch\"),\n    (\"Service was very prompt.\", 1, \"servic prompt\"),\n    (\"Would not go back.\", 0, \"would not go back\"),\n]\nfor review, label, expected in SAMPLES:\n    assert clean(review) == expected, (review, clean(review))\n    print(label, \"|\", review, \"->\", clean(review))\n\n# What happens if \"not\" is treated like any other stopword:\nprint(clean(\"Crust is not good.\", STOP | {\"not\"}))    # crust good  (the sentiment has flipped)\n",
+     "caption": "Runnable model of the cleaning loop. Every expected string below comes from the corpus printed in the repo notebook."
+    },
+    {
+     "t": "callout",
+     "tone": "warn",
+     "text": "Verified in the notebook output: the README and notebook list step 4 as \"Converting the tenses to present tense\". Stemming does not do that. It cuts suffixes by rule, producing non-words such as `tasti`, `textur`, `servic` and `angri` (all visible in the printed corpus). Converting to a dictionary form such as `be` or `go` is lemmatization, which this code does not use.",
+     "title": "Stemming is not tense conversion"
+    }
+   ]
+  },
+  {
+   "id": "bow",
+   "kind": "how",
+   "title": "Counting words into a matrix",
+   "level": "beginner",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "`CountVectorizer` learns a **vocabulary** from the corpus (`fit`) and then counts, for each review, how often each vocabulary word occurs (`transform`). `fit_transform(corpus).toarray()` returns a dense array: one row per review, one column per word. The labels `y` come from the last column of the dataset, `dataset.iloc[:, -1].values`.\n\nThe main notebook prints the shape `1000 1566`: 1,000 reviews and 1,566 distinct cleaned words. The mini-version below does the same on nine reviews."
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "import re\nfrom collections import Counter\n\nSTOP = {\"a\", \"the\", \"is\", \"was\", \"were\", \"and\", \"on\", \"so\", \"this\", \"i\", \"am\", \"my\",\n        \"now\", \"just\", \"too\", \"very\", \"by\", \"it\"}\nSTEMS = {\"loved\": \"love\", \"tasty\": \"tasti\", \"texture\": \"textur\", \"nasty\": \"nasti\",\n         \"selection\": \"select\", \"prices\": \"price\", \"getting\": \"get\", \"angry\": \"angri\",\n         \"fries\": \"fri\", \"service\": \"servic\"}\n\n\ndef clean(review):\n    words = re.sub(\"[^a-zA-Z]\", \" \", review).lower().split()\n    return \" \".join(STEMS.get(w, w) for w in words if w not in STOP)\n\n\ndef bag_of_words(corpus, max_features=None):\n    \"\"\"Count matrix: one row per document, one column per vocabulary word (sorted alphabetically).\"\"\"\n    totals = Counter(w for doc in corpus for w in doc.split())\n    vocab = sorted(w for w, _ in totals.most_common(max_features))   # keep the most frequent words\n    index = {w: i for i, w in enumerate(vocab)}\n    matrix = []\n    for doc in corpus:\n        row = [0] * len(vocab)\n        for w in doc.split():\n            if w in index:\n                row[index[w]] += 1\n        matrix.append(row)\n    return vocab, matrix\n\n\nreviews = [\"Wow... Loved this place.\", \"Crust is not good.\", \"Not tasty and the texture was just nasty.\",\n           \"The selection on the menu was great and so were the prices.\",\n           \"Now I am getting angry and I want my damn pho.\", \"The fries were great too.\",\n           \"A great touch.\", \"Service was very prompt.\", \"Would not go back.\"]\ncorpus = [clean(r) for r in reviews]\nvocab, X = bag_of_words(corpus)\nprint(len(corpus), \"documents x\", len(vocab), \"columns\")\nprint(vocab)\nprint(\"row for 'crust not good':\", X[1])\nassert (len(X), len(X[0])) == (9, 25)\nassert sum(X[2]) == 4 and X[2][vocab.index(\"not\")] == 1\n\ntop2_vocab, top2 = bag_of_words(corpus, max_features=2)\nprint(\"two most frequent:\", top2_vocab)\nassert top2_vocab == [\"great\", \"not\"] and len(top2[0]) == 2\n",
+     "caption": "A dependency-free bag of words with an optional max_features cut, on nine real review rows"
+    },
+    {
+     "t": "callout",
+     "tone": "warn",
+     "text": "Verified error in the README and in the main notebook's markdown: it says CountVectorizer \"will take only the frequent words ... and create an array of size (N=20,000)\". In that notebook the call is `CountVectorizer()` with no limit, and its own output is `1000 1566`: every distinct word is kept and the width is 1,566, not 20,000. The 20,000 figure is only the intuition about English vocabulary size. Only the Datasets notebook and the .py script cap the width, with `max_features = 1500`.",
+     "title": "Vocabulary size claim does not match the output"
+    },
+    {
+     "t": "reveal",
+     "prompt": "Why does max_features = 1500 on a corpus that only has 1,566 distinct words barely change anything here, and when would it matter?",
+     "hint": "Compare 1,500 with 1,566.",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "It drops only the 66 rarest words. It matters on larger corpora, where the vocabulary can reach tens of thousands of words: capping the columns bounds memory (the dense `.toarray()` matrix is rows x columns) and removes very rare words that are mostly noise."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "repo-code",
+   "kind": "example",
+   "title": "The repo's full script",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "This is the repository's script, unchanged. It needs `numpy`, `pandas`, `nltk` and `scikit-learn`, plus a one-off `nltk.download('stopwords')`, so it is shown but not executed here."
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "# Natural Language Processing\n\n# Importing the libraries\nimport numpy as np\nimport matplotlib.pyplot as plt\nimport pandas as pd\n\n# Importing the dataset\ndataset = pd.read_csv('Restaurant_Reviews.tsv', delimiter = '\\t', quoting = 3)\n\n# Cleaning the texts\nimport re\nimport nltk\nnltk.download('stopwords')\nfrom nltk.corpus import stopwords\nfrom nltk.stem.porter import PorterStemmer\ncorpus = []\nfor i in range(0, 1000):\n  review = re.sub('[^a-zA-Z]', ' ', dataset['Review'][i])\n  review = review.lower()\n  review = review.split()\n  ps = PorterStemmer()\n  all_stopwords = stopwords.words('english')\n  all_stopwords.remove('not')\n  review = [ps.stem(word) for word in review if not word in set(all_stopwords)]\n  review = ' '.join(review)\n  corpus.append(review)\nprint(corpus)\n\n# Creating the Bag of Words model\nfrom sklearn.feature_extraction.text import CountVectorizer\ncv = CountVectorizer(max_features = 1500)\nX = cv.fit_transform(corpus).toarray()\ny = dataset.iloc[:, -1].values\n\n# Splitting the dataset into the Training set and Test set\nfrom sklearn.model_selection import train_test_split\nX_train, X_test, y_train, y_test = train_test_split(X, y, test_size = 0.20, random_state = 0)\n\n# Training the Naive Bayes model on the Training set\nfrom sklearn.naive_bayes import GaussianNB\nclassifier = GaussianNB()\nclassifier.fit(X_train, y_train)\n\n# Predicting the Test set results\ny_pred = classifier.predict(X_test)\nprint(np.concatenate((y_pred.reshape(len(y_pred),1), y_test.reshape(len(y_test),1)),1))\n\n# Making the Confusion Matrix\nfrom sklearn.metrics import confusion_matrix, accuracy_score\ncm = confusion_matrix(y_test, y_pred)\nprint(cm)\naccuracy_score(y_test, y_pred)",
+     "caption": "ML_Learnings/Natural_Language_Processing/Datasets/natural_language_processing.py",
+     "file": "ML_Learnings/Natural_Language_Processing/Datasets/natural_language_processing.py",
+     "run": false
+    },
+    {
+     "t": "expand",
+     "title": "What GaussianNB does with counts",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "`GaussianNB` models each feature as a normal distribution within each class. Word counts are small non-negative integers, so that assumption is rough. The usual match for counts is `MultinomialNB`, which models word frequencies directly. The repo uses GaussianNB and gets about 72 to 73 percent accuracy; whether MultinomialNB would beat it on this data is something to test, not assume. Note also that `.toarray()` makes the matrix dense: fine for 1,000 x 1,500, wasteful for large corpora."
+      }
+     ]
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "import math\nimport re\nfrom collections import Counter\n\nSTOP = {\"a\", \"the\", \"is\", \"was\", \"were\", \"and\", \"on\", \"so\", \"this\", \"i\", \"am\", \"my\",\n        \"now\", \"just\", \"too\", \"very\", \"by\", \"it\"}\nSTEMS = {\"loved\": \"love\", \"tasty\": \"tasti\", \"texture\": \"textur\", \"nasty\": \"nasti\",\n         \"selection\": \"select\", \"prices\": \"price\", \"getting\": \"get\", \"angry\": \"angri\",\n         \"fries\": \"fri\", \"service\": \"servic\"}\n\n\ndef clean(review):\n    words = re.sub(\"[^a-zA-Z]\", \" \", review).lower().split()\n    return \" \".join(STEMS.get(w, w) for w in words if w not in STOP)\n\n\ndata = [(\"Wow... Loved this place.\", 1), (\"Crust is not good.\", 0),\n        (\"Not tasty and the texture was just nasty.\", 0),\n        (\"The selection on the menu was great and so were the prices.\", 1),\n        (\"Now I am getting angry and I want my damn pho.\", 0), (\"The fries were great too.\", 1),\n        (\"A great touch.\", 1), (\"Service was very prompt.\", 1), (\"Would not go back.\", 0)]\ndocs = [clean(r).split() for r, _ in data]\nlabels = [l for _, l in data]\nvocab = sorted({w for d in docs for w in d})\n\n\ndef vectorize(words):\n    c = Counter(words)\n    return [c[w] for w in vocab]\n\n\nX = [vectorize(d) for d in docs]\n\n\ndef train(X, y, alpha=1.0):\n    \"\"\"Multinomial naive Bayes with Laplace smoothing (a supplement; the repo uses GaussianNB).\"\"\"\n    prior, like = {}, {}\n    for c in sorted(set(y)):\n        rows = [r for r, l in zip(X, y) if l == c]\n        prior[c] = math.log(len(rows) / len(y))\n        totals = [sum(col) for col in zip(*rows)]\n        denom = sum(totals) + alpha * len(totals)\n        like[c] = [math.log((t + alpha) / denom) for t in totals]\n    return prior, like\n\n\ndef predict(model, text):\n    prior, like = model\n    row = vectorize(clean(text).split())          # words outside the vocabulary are ignored\n    score = {c: prior[c] + sum(k * lp for k, lp in zip(row, like[c])) for c in prior}\n    return max(score, key=score.get)\n\n\nmodel = train(X, labels)\nfor text in [\"not good\", \"great love\", \"Service was great\", \"would not go back\", \"not great\"]:\n    print(repr(text), \"->\", predict(model, text))\nassert predict(model, \"not good\") == 0 and predict(model, \"great love\") == 1\nassert predict(model, \"would not go back\") == 0\n# With only nine training sentences, \"great\" (seen in 3 positive reviews, never in a negative one)\n# outweighs \"not\" in this toy model, so even \"not great\" comes out positive.\nassert predict(model, \"not great\") == 1\n",
+     "caption": "Supplement: multinomial naive Bayes from scratch on nine reviews, to show how word counts drive the prediction"
+    }
+   ]
+  },
+  {
+   "id": "evaluation",
+   "kind": "how",
+   "title": "Reading the confusion matrix",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "`confusion_matrix(y_test, y_pred)` returns `[[TN, FP], [FN, TP]]`: **rows are true labels, columns are predictions**. The main notebook prints `[[67, 50], [20, 113]]` for 250 test reviews and `accuracy_score` gives 0.72. The Datasets notebook prints `[[55, 42], [12, 91]]` for 200 reviews and 0.73."
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "def metrics(cm):\n    \"\"\"cm = [[TN, FP], [FN, TP]], rows are true labels, columns are predictions (sklearn convention).\"\"\"\n    (tn, fp), (fn, tp) = cm\n    total = tn + fp + fn + tp\n    return {\n        \"n\": total,\n        \"accuracy\": (tn + tp) / total,\n        \"precision_liked\": tp / (tp + fp),\n        \"recall_liked\": tp / (tp + fn),\n        \"recall_not_liked\": tn / (tn + fp),\n    }\n\n\nmain_nb = metrics([[67, 50], [20, 113]])     # printed by the main notebook (test_size=0.25)\ndatasets_nb = metrics([[55, 42], [12, 91]])  # printed by the Datasets notebook (test_size=0.20)\nfor name, m in ((\"main notebook\", main_nb), (\"Datasets notebook\", datasets_nb)):\n    print(name, {k: round(v, 4) if isinstance(v, float) else v for k, v in m.items()})\n\nassert main_nb[\"n\"] == 250 and round(main_nb[\"accuracy\"], 2) == 0.72\nassert datasets_nb[\"n\"] == 200 and round(datasets_nb[\"accuracy\"], 2) == 0.73\nassert round(main_nb[\"precision_liked\"], 4) == 0.6933\nassert round(main_nb[\"recall_not_liked\"], 4) == 0.5726\nf1 = 2 * main_nb[\"precision_liked\"] * main_nb[\"recall_liked\"] / (main_nb[\"precision_liked\"] + main_nb[\"recall_liked\"])\nprint(\"F1 for the liked class (main notebook):\", round(f1, 4))\n",
+     "caption": "Accuracy, precision and recall computed from the printed matrices"
+    },
+    {
+     "t": "callout",
+     "tone": "warn",
+     "text": "Verified: the comment under the confusion matrix in the README and main notebook reads `[Correct-0, Incorrect-1]` then `[Incorrect-0, Correct-0]`. The bottom-right cell is the count of reviews that are truly 1 and predicted 1, so it should be `Correct-1`. The printed numbers are consistent with the standard layout (67+50+20+113 = 250).",
+     "title": "Typo in the matrix comment"
+    },
+    {
+     "t": "md",
+     "text": "Reading the main matrix: the model catches 113 of 133 liked reviews (recall about 0.85) but only 67 of 117 disliked ones (about 0.57). It says *liked* too often, which a restaurant owner hunting for complaints would care about."
+    }
+   ]
+  },
+  {
+   "id": "advanced",
+   "kind": "advanced",
+   "title": "Limits and improvements",
+   "level": "advanced",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "- **Order and negation:** counts cannot see `not very good` as a unit. Bigrams (`ngram_range=(1, 2)`) add pairs of words as features.\n- **Common words dominate counts:** TF-IDF down-weights words that appear in most documents.\n- **Vocabulary leakage:** the repo calls `cv.fit_transform(corpus)` on all 1,000 reviews *before* `train_test_split`, so the vocabulary is built using test reviews too. The effect is usually small, but best practice is to fit on the training set only.\n- **Sparsity:** most cells are zero, so sparse matrices are cheaper than `.toarray()`.\n- **Beyond counts:** word embeddings and language models represent meaning rather than counts; see the generative AI topic."
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "# Supplement (not in the repo). Fit the vectorizer on the training reviews only,\n# so test-set words never influence the vocabulary, and use a count-friendly classifier.\nfrom sklearn.feature_extraction.text import CountVectorizer\nfrom sklearn.model_selection import train_test_split\nfrom sklearn.naive_bayes import MultinomialNB\nfrom sklearn.pipeline import make_pipeline\nfrom sklearn.metrics import confusion_matrix, accuracy_score\n\nX_train, X_test, y_train, y_test = train_test_split(corpus, y, test_size=0.20, random_state=0)\nmodel = make_pipeline(CountVectorizer(max_features=1500, ngram_range=(1, 2)), MultinomialNB())\nmodel.fit(X_train, y_train)                # vocabulary learned from X_train only\ny_pred = model.predict(X_test)\nprint(confusion_matrix(y_test, y_pred))\nprint(accuracy_score(y_test, y_pred))",
+     "caption": "Supplement: leak-free pipeline sketch (not executed; needs scikit-learn)",
+     "run": false
+    }
+   ]
+  },
+  {
+   "id": "mistakes",
+   "kind": "mistakes",
+   "title": "Common mistakes",
+   "level": "intermediate",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Most bag-of-words bugs come from cleaning too aggressively or evaluating carelessly. The interactive list covers the usual four."
+    }
+   ]
+  },
+  {
+   "id": "best",
+   "kind": "best-practices",
+   "title": "Best practices",
+   "level": "intermediate",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "- Keep negation words when sentiment matters.\n- Clean once, in a function, and apply the same function at prediction time.\n- Cap the vocabulary with `max_features` and fit the vectorizer on training data only.\n- Check the matrix shape (`len(X)`, `len(X[0])`) and a few cleaned rows by eye.\n- Report the confusion matrix, not only accuracy, and say which error is costly.\n- Fix `random_state` so results are reproducible."
+    }
+   ]
+  },
+  {
+   "id": "related",
+   "kind": "related",
+   "title": "Related topics",
+   "level": "beginner",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "This lesson builds on *Classification* (naive Bayes and the confusion matrix). Bag of words is the ancestor of the embeddings and language models in *Generative AI Concepts*."
+    }
+   ]
+  }
+ ],
+ "mistakes": [
+  {
+   "id": "m1",
+   "title": "Removing every stopword, including not",
+   "wrong": "Use the full NLTK stopword list as is.",
+   "why": "The list contains not, so crust is not good becomes crust good and the sentiment flips.",
+   "fix": "Remove not from the list first, as the repo does with all_stopwords.remove('not')."
+  },
+  {
+   "id": "m2",
+   "title": "Believing stemming gives real words",
+   "wrong": "Stemming converts tasty to a clean base word and tenses to present.",
+   "why": "Porter stemming chops suffixes by rule: tasti, textur, servic, angri. Two different words can share a stem.",
+   "fix": "Treat stems as feature keys; use lemmatization if you need dictionary forms."
+  },
+  {
+   "id": "m3",
+   "title": "Fitting the vectorizer before splitting",
+   "wrong": "cv.fit_transform(corpus) on all reviews, then train_test_split.",
+   "why": "The vocabulary is built from test reviews as well, a mild form of leakage.",
+   "fix": "Split first (or use a Pipeline) and fit the vectorizer on the training set only."
+  },
+  {
+   "id": "m4",
+   "title": "Reading rows and columns the wrong way round",
+   "wrong": "In sklearn's confusion matrix, rows are predictions.",
+   "why": "Rows are true labels, columns are predictions, so [[67, 50], [20, 113]] has 50 false positives and 20 false negatives.",
+   "fix": "Remember rows = actual, columns = predicted, and label cells before interpreting."
+  },
+  {
+   "id": "m5",
+   "title": "Trusting accuracy alone",
+   "wrong": "72 percent accuracy means the model is fine for any purpose.",
+   "why": "It hides the error balance: here disliked reviews are caught only about 57 percent of the time.",
+   "fix": "Report per-class precision and recall alongside accuracy."
+  }
+ ],
+ "quiz": [
+  {
+   "id": "q1",
+   "type": "tf",
+   "kind": "concept",
+   "difficulty": 1,
+   "prompt": "The repo's cleaning code removes the word not along with the other stopwords.",
+   "answer": false,
+   "explain": "It calls all_stopwords.remove('not') first, so not is kept; negation carries sentiment.",
+   "hint": "Look for the line before the list comprehension."
+  },
+  {
+   "id": "q2",
+   "type": "mcq",
+   "kind": "concept",
+   "difficulty": 1,
+   "prompt": "The main notebook prints 1000 1566 for len(X), len(X[0]). What does one row of X represent?",
+   "options": [
+    "One distinct word and its frequency across reviews",
+    "One review and its stem",
+    "One review as a vector of word counts over the 1,566-word vocabulary",
+    "One review's predicted label"
+   ],
+   "answer": 2,
+   "explain": "X has one row per review and one column per vocabulary word, so each row is a review's count vector.",
+   "wrong": {
+    "0": "That describes one column summed over rows, not a row.",
+    "1": "Stems are columns, not rows.",
+    "3": "Labels are in y, not X."
+   },
+   "hint": "1,000 is the number of reviews."
+  },
+  {
+   "id": "q3",
+   "type": "mcq",
+   "kind": "code",
+   "difficulty": 2,
+   "prompt": "Using the lesson's bag_of_words on ['not good', 'good good'], what is the returned matrix? (The vocabulary is sorted alphabetically.)",
+   "code": {
+    "lang": "python",
+    "code": "vocab, X = bag_of_words(['not good', 'good good'])\nprint(vocab)\nprint(X)"
+   },
+   "options": [
+    "['good', 'not'] and [[0, 1], [0, 2]]",
+    "['good', 'not'] and [[1, 1], [2, 0]]",
+    "['not', 'good'] and [[1, 1], [0, 2]]",
+    "['good', 'not'] and [[1, 1], [1, 0]]"
+   ],
+   "answer": 1,
+   "explain": "Sorted vocabulary is good, not. First row has one good and one not; second row has two good and no not.",
+   "wrong": {
+    "0": "The first review contains good once, not zero times.",
+    "2": "The vocabulary is sorted alphabetically, so good comes first.",
+    "3": "The second review contains good twice."
+   },
+   "hint": "Count each word per document."
+  },
+  {
+   "id": "q4",
+   "type": "mcq",
+   "kind": "debug",
+   "difficulty": 3,
+   "prompt": "The model labels Would not go back as positive. What is the most likely bug in this cleaning code?",
+   "code": {
+    "lang": "python",
+    "code": "all_stopwords = stopwords.words('english')\nreview = [ps.stem(w) for w in review if w not in set(all_stopwords)]"
+   },
+   "options": [
+    "PorterStemmer should be created inside the loop",
+    "The regular expression keeps digits",
+    "The stopword list should be a list, not a set",
+    "not is still in the stopword list, so it is dropped before counting"
+   ],
+   "answer": 3,
+   "explain": "The repo removes not from the list first. Without that line, not disappears and the review loses its negative signal.",
+   "wrong": {
+    "0": "Creating the stemmer once or per review has no effect on the result.",
+    "1": "The regex [^a-zA-Z] removes digits.",
+    "2": "A set makes membership checks faster; the type is not the bug."
+   },
+   "hint": "What did the repo do to the stopword list?"
+  },
+  {
+   "id": "q5",
+   "type": "multi",
+   "kind": "concept",
+   "difficulty": 2,
+   "prompt": "Which statements about the repo's cleaning are true? Select all that apply.",
+   "options": [
+    "The regular expression keeps only letters",
+    "Reviews are lowercased",
+    "Stemming converts every word to a dictionary form",
+    "Stopwords are removed, except not"
+   ],
+   "answer": [
+    0,
+    1,
+    3
+   ],
+   "explain": "re.sub('[^a-zA-Z]', ' ', ...), .lower() and the stopword filter with not preserved are all in the code.",
+   "wrong": {
+    "2": "Porter stemming produces stems like tasti and textur, which are not dictionary words."
+   },
+   "hint": "One option confuses stemming with lemmatization."
+  },
+  {
+   "id": "q6",
+   "type": "short",
+   "kind": "concept",
+   "difficulty": 2,
+   "prompt": "Which scikit-learn class does the repo use to turn the corpus into a word-count matrix? (class name)",
+   "accept": [
+    "countvectorizer"
+   ],
+   "modelAnswer": "CountVectorizer (sklearn.feature_extraction.text).",
+   "explain": "fit_transform(corpus).toarray() produces the dense count matrix.",
+   "hint": "The name says what it does."
+  },
+  {
+   "id": "q7",
+   "type": "mcq",
+   "kind": "scenario",
+   "difficulty": 2,
+   "prompt": "The main notebook prints [[67, 50], [20, 113]]. What does the model do wrong more often?",
+   "options": [
+    "It predicts liked for reviews that were not liked (50 false positives versus 20 false negatives)",
+    "It predicts not liked for reviews that were liked",
+    "Both errors are equally frequent",
+    "It cannot be judged without the accuracy"
+   ],
+   "answer": 0,
+   "explain": "Rows are true labels. The top-right cell (true 0, predicted 1) is 50; the bottom-left (true 1, predicted 0) is 20.",
+   "wrong": {
+    "1": "That is the 20 in the bottom-left cell, the smaller error.",
+    "2": "50 and 20 are not equal.",
+    "3": "The matrix itself shows the error split."
+   },
+   "hint": "Rows are actual, columns are predicted."
+  },
+  {
+   "id": "q8",
+   "type": "mcq",
+   "kind": "scenario",
+   "difficulty": 2,
+   "prompt": "The Datasets notebook prints [[55, 42], [12, 91]]. What is the accuracy?",
+   "options": [
+    "0.68",
+    "0.88",
+    "0.73",
+    "0.58"
+   ],
+   "answer": 2,
+   "explain": "Correct predictions are 55 + 91 = 146 out of 200, which is 0.73.",
+   "wrong": {
+    "0": "That is the precision of the liked class, 91 / 133.",
+    "1": "That is the recall of the liked class, 91 / 103.",
+    "3": "That is not a meaningful ratio of these counts; accuracy needs the whole diagonal."
+   },
+   "hint": "Add the diagonal and divide by the total."
+  },
+  {
+   "id": "q9",
+   "type": "tf",
+   "kind": "concept",
+   "difficulty": 3,
+   "prompt": "A bag-of-words model can distinguish dog bites man from man bites dog.",
+   "answer": false,
+   "explain": "Both sentences contain the same words with the same counts, so their count vectors are identical; word order is discarded.",
+   "hint": "What does a count vector remember?"
+  },
+  {
+   "id": "q10",
+   "type": "mcq",
+   "kind": "scenario",
+   "difficulty": 3,
+   "prompt": "The main notebook has CountVectorizer() and prints 1000 1566, while the .py script has max_features = 1500. What is the effect of max_features = 1500?",
+   "options": [
+    "It limits the number of reviews to 1,500",
+    "It makes the matrix 1,500 x 1,000",
+    "It rounds counts to 1,500 levels",
+    "It keeps only the 1,500 most frequent words as columns"
+   ],
+   "answer": 3,
+   "explain": "max_features caps the vocabulary to the most frequent words across the corpus, so the matrix has at most 1,500 columns.",
+   "wrong": {
+    "0": "The dataset has only 1,000 reviews.",
+    "1": "Rows are reviews and columns are words, not the other way round.",
+    "2": "Counts are unchanged; only the set of columns changes."
+   },
+   "hint": "Features means columns."
+  }
+ ],
+ "exercises": [
+  {
+   "id": "e1",
+   "title": "Clean and count by hand",
+   "difficulty": 1,
+   "kind": "concept",
+   "objective": "Apply the cleaning rules and build a small count matrix.",
+   "concepts": [
+    "cleaning",
+    "bag of words"
+   ],
+   "statement": "Using the lesson's STOP set and STEMS table, clean `Service was very prompt.` and `Would not go back.`, then write the count matrix for the combined vocabulary (sorted alphabetically).",
+   "hints": [
+    "Clean each sentence first.",
+    "The vocabulary is the union of the cleaned words, sorted."
+   ],
+   "expected": "Vocabulary back, go, not, prompt, servic, would; rows [0,0,0,1,1,0] and [1,1,1,0,0,1].",
+   "checklist": [
+    "Applied the stopword filter",
+    "Applied the stem table",
+    "Sorted the vocabulary"
+   ],
+   "solution": [
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "import re\n\nSTOP = {\"a\", \"the\", \"is\", \"was\", \"were\", \"and\", \"on\", \"so\", \"this\", \"i\", \"am\", \"my\", \"now\", \"just\", \"too\", \"very\", \"by\", \"it\"}\nSTEMS = {\"service\": \"servic\"}\n\n\ndef clean(review):\n    words = re.sub(\"[^a-zA-Z]\", \" \", review).lower().split()\n    return [STEMS.get(w, w) for w in words if w not in STOP]\n\n\ndocs = [clean(\"Service was very prompt.\"), clean(\"Would not go back.\")]\nvocab = sorted({w for d in docs for w in d})\nrows = [[d.count(w) for w in vocab] for d in docs]\nprint(vocab)\nprint(rows)\nassert vocab == [\"back\", \"go\", \"not\", \"prompt\", \"servic\", \"would\"]\nassert rows == [[0, 0, 0, 1, 1, 0], [1, 1, 1, 0, 0, 1]]"
+    }
+   ],
+   "explanation": "Cleaning gives `servic prompt` and `would not go back`. The two reviews share no words, so their rows are disjoint.",
+   "extra": "Add `Crust is not good.` and say which column totals increase."
+  },
+  {
+   "id": "e2",
+   "title": "Build max_features",
+   "difficulty": 2,
+   "kind": "implementation",
+   "objective": "Implement a vocabulary cap by frequency.",
+   "concepts": [
+    "CountVectorizer",
+    "max_features"
+   ],
+   "statement": "Write `top_k_vocab(corpus, k)` that returns the `k` most frequent words in a list of cleaned strings, sorted alphabetically. Test it on `['not good', 'not bad', 'good food', 'not nice']` with `k = 2`.",
+   "starter": {
+    "lang": "python",
+    "code": "from collections import Counter\n\ndef top_k_vocab(corpus, k):\n    # your code here\n    pass"
+   },
+   "hints": [
+    "Counter.most_common(k) gives the top k.",
+    "Sort the words afterwards."
+   ],
+   "expected": "['good', 'not'].",
+   "checklist": [
+    "Counts across all documents",
+    "No tie at the cutoff in the test",
+    "Output sorted"
+   ],
+   "solution": [
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "from collections import Counter\n\n\ndef top_k_vocab(corpus, k):\n    totals = Counter(w for doc in corpus for w in doc.split())\n    return sorted(w for w, _ in totals.most_common(k))\n\n\nresult = top_k_vocab([\"not good\", \"not bad\", \"good food\", \"not nice\"], 2)\nprint(result)\nassert result == [\"good\", \"not\"]"
+    }
+   ],
+   "explanation": "`not` appears 3 times and `good` twice; everything else once, so the cutoff has no tie. When counts tie at the cutoff, which word survives is an implementation detail you should not rely on.",
+   "extra": "What goes wrong if you apply max_features before removing stopwords?"
+  },
+  {
+   "id": "e3",
+   "title": "The positive reviews that are not",
+   "difficulty": 2,
+   "kind": "debug",
+   "objective": "Spot the stopword bug and fix it.",
+   "concepts": [
+    "stopwords",
+    "negation"
+   ],
+   "statement": "A teammate's cleaning function turns `Would not go back.` into `would go back`, and the classifier rates it positive. Find the bug and fix it so `not` survives while the other listed stopwords are still removed.",
+   "starter": {
+    "lang": "python",
+    "code": "STOPWORDS = {\"the\", \"was\", \"and\", \"not\", \"is\"}\n\ndef clean(review):\n    words = review.lower().replace(\".\", \"\").split()\n    return \" \".join(w for w in words if w not in STOPWORDS)"
+   },
+   "hints": [
+    "Which stopword changes the sentiment?",
+    "Remove it from the set before filtering."
+   ],
+   "expected": "`would not go back` is preserved.",
+   "checklist": [
+    "not is removed from the stopword set",
+    "Other stopwords still filtered",
+    "Tested a sentence with and without not"
+   ],
+   "solution": [
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "STOPWORDS = {\"the\", \"was\", \"and\", \"not\", \"is\"}\nSTOPWORDS.discard(\"not\")          # keep negation, like all_stopwords.remove(\"not\") in the repo\n\n\ndef clean(review):\n    words = review.lower().replace(\".\", \"\").split()\n    return \" \".join(w for w in words if w not in STOPWORDS)\n\n\nassert clean(\"Would not go back.\") == \"would not go back\"\nassert clean(\"The food was good and the staff is nice.\") == \"food good staff nice\"\nprint(\"ok\")"
+    }
+   ],
+   "explanation": "The stopword list contained not, so negation was thrown away. The repo removes it from NLTK's list for the same reason.",
+   "extra": "Which other words flip sentiment and might deserve the same treatment?"
+  },
+  {
+   "id": "e4",
+   "title": "Judge the classifier",
+   "difficulty": 3,
+   "kind": "scenario",
+   "objective": "Compute precision, recall and F1 and make a recommendation.",
+   "concepts": [
+    "confusion matrix",
+    "precision",
+    "recall"
+   ],
+   "statement": "A restaurant owner wants to find unhappy customers. The Datasets notebook gave `[[55, 42], [12, 91]]`. Treat class 0 (not liked) as the class of interest. Compute its precision, recall and F1, and say whether the model is good for this purpose.",
+   "hints": [
+    "Rows are true labels; class 0 is the first row and first column.",
+    "Precision = TN / (TN + FN) for class 0.",
+    "Recall = TN / (TN + FP) for class 0."
+   ],
+   "expected": "Precision about 0.82, recall about 0.57, F1 about 0.67.",
+   "checklist": [
+    "Used rows as true labels",
+    "Computed for class 0 not class 1",
+    "Gave a recommendation"
+   ],
+   "solution": [
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "cm = [[55, 42], [12, 91]]\n(tn, fp), (fn, tp) = cm\nprecision0 = tn / (tn + fn)      # predicted not-liked that really were\nrecall0 = tn / (tn + fp)         # not-liked reviews that were found\nf1 = 2 * precision0 * recall0 / (precision0 + recall0)\nprint(round(precision0, 4), round(recall0, 4), round(f1, 4))\nassert (round(precision0, 2), round(recall0, 2), round(f1, 2)) == (0.82, 0.57, 0.67)"
+    },
+    {
+     "t": "md",
+     "text": "Precision is high (when it flags a review as unhappy it is usually right) but recall is only about 0.57: it misses 42 of 97 unhappy reviews. For hunting complaints that is weak. Options: try class weights or a different classifier, add bigrams, and compare on cross-validation rather than one split."
+    }
+   ],
+   "explanation": "Accuracy 0.73 hides the asymmetry between the classes. Precision and recall for the class you care about tell you what you actually get.",
+   "extra": "How would changing the decision threshold move precision and recall?"
+  },
+  {
+   "id": "e5",
+   "title": "Design a leak-free evaluation",
+   "difficulty": 3,
+   "kind": "design",
+   "objective": "Redesign the pipeline so the vectorizer sees only training data and results are trustworthy.",
+   "concepts": [
+    "leakage",
+    "pipeline",
+    "cross-validation"
+   ],
+   "statement": "The repo fits CountVectorizer on all 1,000 reviews before splitting. Describe a better evaluation: what is fitted on what, how you would compare GaussianNB with another classifier, and which metrics you would report.",
+   "hints": [
+    "Where does the vocabulary come from?",
+    "Use the same preprocessing at predict time.",
+    "Cross-validation repeats the fit on each fold."
+   ],
+   "expected": "Split first; fit vectorizer and classifier on training folds only; compare by cross-validation; report per-class metrics.",
+   "checklist": [
+    "Vectorizer fitted on training data only",
+    "Same cleaning at predict time",
+    "Cross-validation or repeated splits",
+    "Per-class precision and recall"
+   ],
+   "solution": [
+    {
+     "t": "md",
+     "text": "1. Clean all reviews with one function (cleaning does not learn from data, so it cannot leak).\n2. Split first with a fixed `random_state`; fit `CountVectorizer(max_features=...)` on the training reviews only, then `transform` the test reviews.\n3. Wrap vectorizer and classifier in a pipeline so each cross-validation fold refits both.\n4. Compare candidates (GaussianNB on dense counts, MultinomialNB on counts, a bigram variant) on the same folds.\n5. Report the confusion matrix and per-class precision and recall, not only accuracy."
+    }
+   ],
+   "explanation": "Anything learned from data (vocabulary, counts) must be learned from training data only; the pipeline makes that automatic.",
+   "extra": "How would a very rare test-only word be handled by the training-only vocabulary?"
+  }
+ ],
+ "interview": [
+  {
+   "id": "i1",
+   "level": 1,
+   "type": "conceptual",
+   "question": "What is a bag-of-words model and what is its main limitation?",
+   "hint": "Think vector of counts and order.",
+   "answer": "It represents each document as a vector with one count per vocabulary word, so a classifier can work on a fixed-width table. In the repo each of 1,000 reviews becomes a row of counts over about 1,500 words. The main limitation is that word order and context are lost, so `dog bites man` equals `man bites dog`, and negation needs special handling.",
+   "keyPoints": [
+    "Fixed-length count vector",
+    "Vocabulary learned from the corpus",
+    "Order is discarded",
+    "Negation is a known weakness"
+   ],
+   "commonWrong": [
+    {
+     "answer": "It keeps the sequence of words.",
+     "why": "That is what sequence models do; counts discard order."
+    }
+   ],
+   "followups": [
+    {
+     "q": "How would you capture some order?",
+     "a": "Use n-grams such as bigrams, or move to sequence models and embeddings."
+    }
+   ]
+  },
+  {
+   "id": "i2",
+   "level": 1,
+   "type": "conceptual",
+   "question": "Why does the notebook remove not from the stopword list?",
+   "hint": "Compare two reviews.",
+   "answer": "Because negation carries sentiment. If `not` were removed, `Crust is not good.` would become `crust good` and look positive. Keeping it lets the model learn that `not` correlates with disliked reviews.",
+   "keyPoints": [
+    "Negation flips meaning",
+    "Default stopword list contains not",
+    "Example: crust not good versus crust good"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Stopwords never matter, so remove all of them.",
+     "why": "Some stopwords, especially negations, carry the key signal in sentiment tasks."
+    }
+   ],
+   "followups": []
+  },
+  {
+   "id": "i3",
+   "level": 2,
+   "type": "conceptual",
+   "question": "What is the difference between stemming and lemmatization? Which does the repo use?",
+   "hint": "Look at tasti and textur.",
+   "answer": "Stemming cuts suffixes by rules and can produce non-words: the repo's Porter stemmer gives `tasti`, `textur`, `servic`. Lemmatization uses a dictionary and part of speech to return real base forms like `be` or `go`. The repo uses Porter stemming, not tense conversion.",
+   "keyPoints": [
+    "Rule-based suffix chopping",
+    "Non-words possible",
+    "Lemmatization is dictionary based",
+    "Repo uses PorterStemmer"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Stemming converts tenses to present tense.",
+     "why": "It only trims suffixes; loved becomes love but tasty becomes tasti."
+    }
+   ],
+   "followups": [
+    {
+     "q": "Why use stemming for classification at all?",
+     "a": "It merges variants of a word into one feature, shrinking the vocabulary."
+    }
+   ]
+  },
+  {
+   "id": "i4",
+   "level": 2,
+   "type": "coding",
+   "question": "Implement a bag-of-words vectorizer without sklearn.",
+   "hint": "Vocabulary first, then counts.",
+   "answer": "```python\nfrom collections import Counter\n\ndef bag_of_words(corpus, max_features=None):\n    totals = Counter(w for d in corpus for w in d.split())\n    vocab = sorted(w for w, _ in totals.most_common(max_features))\n    idx = {w: i for i, w in enumerate(vocab)}\n    rows = []\n    for d in corpus:\n        row = [0] * len(vocab)\n        for w in d.split():\n            if w in idx:\n                row[idx[w]] += 1\n        rows.append(row)\n    return vocab, rows\n```\nUse the same vocabulary to transform new documents, ignoring unseen words.",
+   "keyPoints": [
+    "Build vocabulary from training text",
+    "Index words to columns",
+    "Count per document",
+    "Ignore out-of-vocabulary words at predict time"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Rebuild the vocabulary from each new document.",
+     "why": "Columns would not line up with the trained model."
+    }
+   ],
+   "followups": [
+    {
+     "q": "What does max_features do?",
+     "a": "Keeps only the most frequent words, bounding the number of columns."
+    }
+   ]
+  },
+  {
+   "id": "i5",
+   "level": 3,
+   "type": "scenario",
+   "question": "Your sentiment classifier scores 72 percent. How do you decide whether to trust and improve it?",
+   "hint": "Confusion matrix, leakage, comparison.",
+   "answer": "Look at the confusion matrix, not only accuracy: the main notebook has 50 false positives against 20 false negatives, so it over-predicts liked and misses many disliked reviews. Check for leakage (the vocabulary is fit on all data before the split), evaluate by cross-validation, and compare alternatives such as MultinomialNB, bigrams, TF-IDF or a larger model. Decide using the metric that matches the business cost.",
+   "keyPoints": [
+    "Per-class precision and recall",
+    "Leakage check",
+    "Cross-validation",
+    "Candidate improvements",
+    "Cost-driven metric"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Just try a bigger model.",
+     "why": "Without diagnosing errors and leakage you cannot tell whether complexity helps."
+    }
+   ],
+   "followups": [
+    {
+     "q": "Why can GaussianNB be a questionable match for counts?",
+     "a": "It assumes continuous normal features; MultinomialNB models counts directly, but test it rather than assume."
+    }
+   ]
+  },
+  {
+   "id": "i6",
+   "level": 2,
+   "type": "debugging",
+   "question": "After deploying your sentiment model, new reviews with unseen words are scored strangely. What do you check?",
+   "hint": "Vocabulary alignment.",
+   "answer": "Check that prediction uses the exact cleaning function and the vectorizer fitted at training time (`transform`, never `fit_transform`), so columns line up. Unseen words are simply ignored by a fixed vocabulary; if too many reviews are mostly unseen words, the vocabulary is too small or the domain has shifted.",
+   "keyPoints": [
+    "Same cleaning at predict time",
+    "transform not fit_transform",
+    "Out-of-vocabulary words ignored",
+    "Domain shift signal"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Refit the vectorizer on each batch of new reviews.",
+     "why": "It changes the columns and breaks the trained classifier."
+    }
+   ],
+   "followups": []
+  }
+ ],
+ "flashcards": [
+  {
+   "id": "f1",
+   "kind": "definition",
+   "front": "Bag of words",
+   "back": "A vector of word counts over a vocabulary; word order is discarded."
+  },
+  {
+   "id": "f2",
+   "kind": "concept",
+   "front": "Repo's cleaning steps?",
+   "back": "Letters only, lowercase, split, drop stopwords except not, Porter-stem, join."
+  },
+  {
+   "id": "f3",
+   "kind": "concept",
+   "front": "Why keep the word not?",
+   "back": "Negation carries sentiment: crust is not good must differ from crust is good."
+  },
+  {
+   "id": "f4",
+   "kind": "definition",
+   "front": "Stemming",
+   "back": "Rule-based suffix chopping: tasty becomes tasti. It yields stems, not dictionary words, and is not tense conversion."
+  },
+  {
+   "id": "f5",
+   "kind": "concept",
+   "front": "What does the main notebook print for len(X), len(X[0])?",
+   "back": "1000 1566: 1,000 reviews and 1,566 distinct cleaned words, because CountVectorizer() has no limit."
+  },
+  {
+   "id": "f6",
+   "kind": "concept",
+   "front": "max_features = 1500",
+   "back": "Keeps only the 1,500 most frequent words as columns (used in the Datasets notebook and the .py script)."
+  },
+  {
+   "id": "f7",
+   "kind": "concept",
+   "front": "Confusion matrix layout in sklearn",
+   "back": "[[TN, FP], [FN, TP]]: rows are true labels, columns are predictions."
+  },
+  {
+   "id": "f8",
+   "kind": "concept",
+   "front": "Main notebook result",
+   "back": "[[67, 50], [20, 113]], accuracy 0.72 on 250 test reviews (test_size 0.25)."
+  },
+  {
+   "id": "f9",
+   "kind": "concept",
+   "front": "Datasets notebook result",
+   "back": "[[55, 42], [12, 91]], accuracy 0.73 on 200 test reviews (test_size 0.20)."
+  },
+  {
+   "id": "f10",
+   "kind": "concept",
+   "front": "Leakage in the repo's pipeline?",
+   "back": "CountVectorizer is fit on all reviews before the split, so the vocabulary includes test words."
+  }
+ ]
+}

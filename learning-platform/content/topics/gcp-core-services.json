@@ -1,0 +1,1335 @@
+{
+ "id": "gcp-core-services",
+ "summary": "Projects and billing, IAM and service accounts, VPC and firewall rules, Compute Engine and MIGs, and Cloud Storage: the GCP foundations.",
+ "minutes": 45,
+ "tags": [
+  "gcp",
+  "iam",
+  "vpc",
+  "firewall",
+  "compute engine",
+  "cloud storage"
+ ],
+ "sources": [
+  {
+   "path": "Cloud-Learnings/07-gcp/README.md",
+   "note": "GCP overview and AWS/Azure equivalents"
+  },
+  {
+   "path": "Cloud-Learnings/07-gcp/01-account-setup/projects.md",
+   "note": "Hierarchy, APIs, labels"
+  },
+  {
+   "path": "Cloud-Learnings/07-gcp/01-account-setup/billing.md",
+   "note": "Billing, budgets, free tier"
+  },
+  {
+   "path": "Cloud-Learnings/07-gcp/01-account-setup/gcloud.md",
+   "note": "gcloud CLI"
+  },
+  {
+   "path": "Cloud-Learnings/07-gcp/02-iam/iam-basics.md",
+   "note": "IAM concepts"
+  },
+  {
+   "path": "Cloud-Learnings/07-gcp/02-iam/service-accounts.md",
+   "note": "Service accounts"
+  },
+  {
+   "path": "Cloud-Learnings/07-gcp/03-networking/vpc.md",
+   "note": "VPC"
+  },
+  {
+   "path": "Cloud-Learnings/07-gcp/03-networking/firewall-rules.md",
+   "note": "Firewall rules"
+  },
+  {
+   "path": "Cloud-Learnings/07-gcp/04-compute/compute-engine.md",
+   "note": "Compute Engine"
+  },
+  {
+   "path": "Cloud-Learnings/07-gcp/04-compute/managed-instance-groups.md",
+   "note": "MIGs"
+  },
+  {
+   "path": "Cloud-Learnings/07-gcp/05-storage/cloud-storage.md",
+   "note": "Cloud Storage"
+  },
+  {
+   "path": "Cloud-Learnings/07-gcp/05-storage/filestore.md",
+   "note": "Filestore"
+  }
+ ],
+ "recap": {
+  "summary": "A project is the isolation unit; IAM grants roles on scopes; a global VPC with regional subnets and priority-based firewall rules carries traffic; VMs run in MIGs; Cloud Storage holds objects.",
+  "keyPoints": [
+   "Hierarchy: org, folders, projects, resources",
+   "APIs and billing are per project",
+   "Predefined roles at narrow scope",
+   "Attached service accounts beat keys",
+   "VPC global, subnets regional",
+   "Lower firewall priority number wins",
+   "Regional MIGs for production",
+   "Uniform access and public access prevention on buckets"
+  ],
+  "definitions": [
+   {
+    "term": "Project",
+    "meaning": "The isolation unit for billing, quota, IAM and APIs."
+   },
+   {
+    "term": "Binding",
+    "meaning": "A role attached to a principal on a resource."
+   },
+   {
+    "term": "Instance template",
+    "meaning": "A VM definition used by a MIG."
+   },
+   {
+    "term": "Autoclass",
+    "meaning": "Cloud Storage feature that moves objects between classes automatically."
+   }
+  ]
+ },
+ "sections": [
+  {
+   "id": "intro",
+   "kind": "intro",
+   "title": "GCP in one picture",
+   "level": "beginner",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Google Cloud Platform (GCP) is Google's public cloud. The repo's overview highlights its global private network, BigQuery, GKE (Kubernetes began at Google) and AI tooling. This lesson covers the **foundation** services every other GCP service sits on: projects and billing, IAM, networking, compute and storage.\n\nIf you know AWS, most ideas map across, but a few defaults differ in ways that matter (a VPC is global, firewall rules attach to the network, a *project* is the unit of isolation)."
+    },
+    {
+     "t": "diagram",
+     "title": "Resource hierarchy",
+     "direction": "TB",
+     "nodes": [
+      {
+       "id": "org",
+       "label": "Organization",
+       "detail": "Top node (e.g. example.com). Policies and IAM bindings set here flow down to everything below.",
+       "group": "hier"
+      },
+      {
+       "id": "fold",
+       "label": "Folders",
+       "detail": "Group projects by team or environment (Production, Development). Folders can nest.",
+       "group": "hier"
+      },
+      {
+       "id": "proj",
+       "label": "Project",
+       "detail": "The unit of isolation: billing link, quotas, IAM and API enablement are all per project.",
+       "group": "hier"
+      },
+      {
+       "id": "res",
+       "label": "Resources",
+       "detail": "VMs, buckets, databases, VPC networks. Every resource lives in exactly one project.",
+       "group": "res"
+      },
+      {
+       "id": "bill",
+       "label": "Billing account",
+       "detail": "Pays for usage. One billing account can be linked to many projects.",
+       "group": "bill"
+      },
+      {
+       "id": "iam",
+       "label": "IAM policy",
+       "detail": "Who (principal) has which role on which resource. Inherited downward.",
+       "group": "iam"
+      }
+     ],
+     "edges": [
+      [
+       "org",
+       "fold"
+      ],
+      [
+       "fold",
+       "proj"
+      ],
+      [
+       "proj",
+       "res"
+      ],
+      [
+       "bill",
+       "proj",
+       "pays for"
+      ],
+      [
+       "iam",
+       "org",
+       "inherits down"
+      ]
+     ],
+     "caption": "Policies set higher in the tree cascade to lower nodes (per the repo's projects note)."
+    },
+    {
+     "t": "compare",
+     "title": "AWS vs GCP at a glance",
+     "columns": [
+      "GCP",
+      "AWS"
+     ],
+     "rows": [
+      {
+       "label": "VPC scope",
+       "cells": [
+        "Global network, regional subnets",
+        "Regional VPC, subnets per AZ"
+       ]
+      },
+      {
+       "label": "Firewall",
+       "cells": [
+        "Rules on the network, targeted by tag or service account",
+        "Security groups per instance"
+       ]
+      },
+      {
+       "label": "Object storage",
+       "cells": [
+        "Cloud Storage (buckets)",
+        "S3"
+       ]
+      },
+      {
+       "label": "Block / file",
+       "cells": [
+        "Persistent Disk / Filestore",
+        "EBS / EFS"
+       ]
+      },
+      {
+       "label": "Autoscaled VMs",
+       "cells": [
+        "Managed Instance Group",
+        "Auto Scaling Group"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "why",
+   "kind": "why",
+   "title": "Why learn the foundations first",
+   "level": "beginner",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Every managed service you use later (GKE, Cloud Run, BigQuery) quietly depends on four things: a **project** to live in, **billing** enabled on it, an **identity** with the right role, and a **network** path. Most first-day GCP errors are one of these: an API not enabled, billing not linked, a missing role, or a firewall rule that blocks traffic.\n\nLearning them once in the right order makes every later service easier to debug."
+    },
+    {
+     "t": "callout",
+     "tone": "note",
+     "title": "How this lesson is labelled",
+     "text": "Sections marked *repo* come from the notes under `Cloud-Learnings/07-gcp/`. Sections marked *supplement* add background the notes do not cover. Prices, limits, discounts and free tiers change: always check current docs."
+    }
+   ]
+  },
+  {
+   "id": "projects-billing",
+   "kind": "concepts",
+   "title": "Projects, APIs, labels and billing",
+   "level": "beginner",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "A **project** has a human name, a globally unique **project ID** (6-30 lowercase characters per the repo) and a numeric **project number**. Services are *off* until you enable their API in that project. Billing must be linked or most paid services will refuse to start."
+    },
+    {
+     "t": "code",
+     "lang": "bash",
+     "code": "PROJECT=\"my-app-prod-123456\"\n\ngcloud projects create $PROJECT --name=\"My App Production\" --folder=FOLDER_ID\ngcloud config set project $PROJECT\n\n# every service API is enabled per project\ngcloud services enable compute.googleapis.com container.googleapis.com --project $PROJECT\ngcloud services list --enabled --project $PROJECT\n\n# link billing\ngcloud billing accounts list\ngcloud billing projects link $PROJECT --billing-account=BILLING_ACCOUNT_ID",
+     "caption": "Commands taken from 01-account-setup/projects.md and billing.md (placeholders are uppercase).",
+     "file": "Cloud-Learnings/07-gcp/01-account-setup/projects.md"
+    },
+    {
+     "t": "compare",
+     "title": "Labels vs network tags vs resource tags",
+     "columns": [
+      "Labels",
+      "Network tags",
+      "Resource tags"
+     ],
+     "rows": [
+      {
+       "label": "Purpose",
+       "cells": [
+        "Cost tracking, organisation, filtering",
+        "Target firewall rules (`--tags=web-server`)",
+        "IAM and org-policy conditions"
+       ]
+      },
+      {
+       "label": "Example",
+       "cells": [
+        "`environment=production`",
+        "`allow-iap`",
+        "key `environment`, value `production`"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "callout",
+     "tone": "warn",
+     "title": "Repo note out of date: free tier",
+     "text": "`01-account-setup/billing.md` lists the free tier as \"1 f1-micro VM, 5 GB Cloud Storage, 10 GB BigQuery queries/month\". Google's Free Tier page (checked 2026-11-30) lists one **e2-micro** VM in selected US regions, 5 GB-months of regional Cloud Storage in US regions, and BigQuery **1 TiB of querying and 10 GiB of storage** per month. The note's BigQuery figure and f1-micro are wrong or outdated. Free-tier limits can change, so check current docs."
+    },
+    {
+     "t": "reveal",
+     "prompt": "A teammate says billing is enabled but a new project's `gcloud compute instances create` fails with an API error. What do you check first?",
+     "hint": "Think about what is per project.",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "Check whether `compute.googleapis.com` is **enabled in that project** (`gcloud services list --enabled`). Billing and API enablement are separate per-project settings; enabling one does not enable the other."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "iam",
+   "kind": "concepts",
+   "title": "IAM: who can do what, where",
+   "level": "beginner",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "IAM answers: **which principal** has **which role** on **which resource**. A *role* is a bundle of *permissions* (like `compute.instances.create`). A *binding* attaches a role to a principal; the set of bindings on a resource is its *policy*."
+    },
+    {
+     "t": "compare",
+     "title": "Role types",
+     "columns": [
+      "Basic",
+      "Predefined",
+      "Custom"
+     ],
+     "rows": [
+      {
+       "label": "Granularity",
+       "cells": [
+        "Very coarse (`roles/viewer`, `editor`, `owner`)",
+        "Per service, maintained by Google",
+        "Exactly the permissions you list"
+       ]
+      },
+      {
+       "label": "Repo advice",
+       "cells": [
+        "Avoid in production",
+        "Preferred default",
+        "Use when no predefined role fits"
+       ]
+      },
+      {
+       "label": "Example",
+       "cells": [
+        "`roles/editor`",
+        "`roles/storage.objectViewer`",
+        "`AppDeployer` (project custom role)"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "code",
+     "lang": "bash",
+     "code": "# project-wide role for a group\ngcloud projects add-iam-policy-binding $PROJECT \\\n    --member=\"group:platform-team@example.com\" \\\n    --role=\"roles/container.developer\"\n\n# narrower: only one bucket\ngcloud storage buckets add-iam-policy-binding gs://my-bucket \\\n    --member=\"serviceAccount:my-app@$PROJECT.iam.gserviceaccount.com\" \\\n    --role=\"roles/storage.objectAdmin\"",
+     "caption": "Project-level vs resource-level binding (02-iam/iam-basics.md).",
+     "file": "Cloud-Learnings/07-gcp/02-iam/iam-basics.md"
+    },
+    {
+     "t": "reveal",
+     "prompt": "An app only needs to read objects in one bucket. Which scope and role would you grant?",
+     "hint": "Narrowest scope, narrowest predefined role.",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "Bind `roles/storage.objectViewer` to the app's service account **on that bucket** (not the project). This follows the repo's least-privilege rule: minimum role at the narrowest scope."
+      }
+     ]
+    },
+    {
+     "t": "md",
+     "text": "**Service accounts** are non-human principals for apps and VMs. The repo's order of preference: attach a service account to the resource (VM, Cloud Run) and let Application Default Credentials find it; use *impersonation* for humans and CI; use downloadable key files only from outside GCP."
+    },
+    {
+     "t": "expand",
+     "title": "Service account keys, impersonation and ADC",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "A key file is a long-lived secret. The repo recommends disabling unused service accounts, one service account per application, and an org policy `iam.disableServiceAccountKeyCreation` to block keys.\n\nImpersonation: grant `roles/iam.serviceAccountTokenCreator` on the target service account to the caller, then use `--impersonate-service-account`. Application Default Credentials (ADC) tries, in the repo's order: the `GOOGLE_APPLICATION_CREDENTIALS` file, local `gcloud auth application-default login`, then the attached service account."
+      }
+     ]
+    },
+    {
+     "t": "callout",
+     "tone": "warn",
+     "title": "Verified error in the repo: comment after a line continuation",
+     "text": "In `02-iam/service-accounts.md` (and several other notes, e.g. `03-networking/firewall-rules.md`, `04-compute/compute-engine.md`) commands contain `--scopes=cloud-platform \\  # comment`. In bash a backslash followed by spaces escapes the *space*, not the newline, so the command ends there and the next line runs as a separate command. We ran a small bash script with this pattern and the next line failed with `command not found`. Put comments on their own line, or remove them, before pasting."
+    }
+   ]
+  },
+  {
+   "id": "networking",
+   "kind": "how",
+   "title": "VPC networking",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "A GCP **VPC network** is a *global* resource; its **subnets** are *regional*. In **custom mode** you define every subnet (the repo says to use this in production); **auto mode** creates one subnet per region from `10.128.0.0/9`.\n\nVMs without external IPs can reach Google APIs if the subnet has **Private Google Access**. Two VPCs connect with **VPC peering** (non-transitive, must be created from both sides) or share a network through **Shared VPC** (a host project owns the subnets, service projects use them)."
+    },
+    {
+     "t": "diagram",
+     "title": "Network layout from the repo",
+     "direction": "LR",
+     "nodes": [
+      {
+       "id": "vpc",
+       "label": "VPC (global)",
+       "detail": "One custom-mode network spans all regions.",
+       "group": "net"
+      },
+      {
+       "id": "app",
+       "label": "App subnet 10.0.10.0/24",
+       "detail": "Regional subnet with Private Google Access and flow logs enabled.",
+       "group": "net"
+      },
+      {
+       "id": "data",
+       "label": "Data subnet 10.0.20.0/28",
+       "detail": "Regional subnet for databases.",
+       "group": "net"
+      },
+      {
+       "id": "gke",
+       "label": "GKE subnet + secondary ranges",
+       "detail": "Primary 10.0.100.0/24 plus secondary ranges for pods and services.",
+       "group": "net"
+      },
+      {
+       "id": "fw",
+       "label": "Firewall rules",
+       "detail": "Network-level rules; targeted by tag or service account.",
+       "group": "sec"
+      },
+      {
+       "id": "peer",
+       "label": "Peered VPC / Shared VPC host",
+       "detail": "Another network reached by peering (both directions) or shared via host/service projects.",
+       "group": "ext"
+      }
+     ],
+     "edges": [
+      [
+       "vpc",
+       "app"
+      ],
+      [
+       "vpc",
+       "data"
+      ],
+      [
+       "vpc",
+       "gke"
+      ],
+      [
+       "fw",
+       "vpc",
+       "filters traffic"
+      ],
+      [
+       "vpc",
+       "peer",
+       "peering"
+      ]
+     ]
+    },
+    {
+     "t": "code",
+     "lang": "bash",
+     "code": "gcloud compute networks create vpc-my-app-prod --subnet-mode=custom --bgp-routing-mode=global\n\ngcloud compute networks subnets create subnet-app-us-central1 \\\n    --network=vpc-my-app-prod \\\n    --region=us-central1 \\\n    --range=10.0.10.0/24 \\\n    --enable-private-ip-google-access",
+     "caption": "Custom-mode VPC and a regional subnet (03-networking/vpc.md).",
+     "file": "Cloud-Learnings/07-gcp/03-networking/vpc.md"
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "import ipaddress\n\ndef overlaps(ranges):\n    \"\"\"Return pairs of CIDR ranges that overlap (peered VPCs must not overlap).\"\"\"\n    nets = [(r, ipaddress.ip_network(r)) for r in ranges]\n    bad = []\n    for i in range(len(nets)):\n        for j in range(i + 1, len(nets)):\n            if nets[i][1].overlaps(nets[j][1]):\n                bad.append((nets[i][0], nets[j][0]))\n    return bad\n\nprint(overlaps([\"10.0.10.0/24\", \"10.0.20.0/28\", \"10.0.100.0/24\", \"10.1.0.0/16\", \"10.2.0.0/20\"]))\nprint(overlaps([\"10.0.10.0/24\", \"10.0.10.128/25\"]))",
+     "caption": "Plan CIDRs before you create subnets (supplement: peering needs non-overlapping subnet ranges, check current docs for details)."
+    },
+    {
+     "t": "reveal",
+     "prompt": "Why does the repo's GKE subnet add `--secondary-range=pods=10.1.0.0/16,services=10.2.0.0/20`?",
+     "hint": "Pods need their own IPs.",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "Secondary ranges give pods and services IPs from ranges separate from the node range. Planning them up front avoids running out of addresses or overlapping with other networks."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "firewall",
+   "kind": "how",
+   "title": "Firewall rules and priority",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "GCP firewall rules are **stateful** and apply at the network, filtered by *target* (network tags or service accounts). **Lower priority number wins.** User rules default to 1000. The implied rules at 65535 deny all ingress and allow all egress and cannot be deleted."
+    },
+    {
+     "t": "stepper",
+     "title": "Evaluating an incoming connection",
+     "steps": [
+      {
+       "title": "Packet arrives",
+       "text": "The connection targets a VM in the VPC.",
+       "highlight": [
+        "pkt"
+       ]
+      },
+      {
+       "title": "Find matching rules",
+       "text": "Rules whose direction, target, source and port match are candidates.",
+       "highlight": [
+        "match"
+       ]
+      },
+      {
+       "title": "Lowest number wins",
+       "text": "The matching rule with the smallest priority number decides (supplement: at equal priority a deny beats an allow).",
+       "highlight": [
+        "win"
+       ]
+      },
+      {
+       "title": "Nothing matched",
+       "text": "The implied ingress deny (priority 65535) applies. Return traffic of allowed connections is allowed automatically because rules are stateful.",
+       "highlight": [
+        "implied"
+       ]
+      }
+     ],
+     "diagram": {
+      "direction": "LR",
+      "nodes": [
+       {
+        "id": "pkt",
+        "label": "Incoming packet",
+        "detail": "A new connection to a target VM.",
+        "group": "req"
+       },
+       {
+        "id": "match",
+        "label": "Matching rules",
+        "detail": "Filter by direction, target tag/SA, source and port.",
+        "group": "check"
+       },
+       {
+        "id": "win",
+        "label": "Lowest priority number",
+        "detail": "First decision wins.",
+        "group": "check"
+       },
+       {
+        "id": "implied",
+        "label": "Implied deny / allow",
+        "detail": "Ingress denied, egress allowed at 65535.",
+        "group": "result"
+       }
+      ],
+      "edges": [
+       [
+        "pkt",
+        "match"
+       ],
+       [
+        "match",
+        "win"
+       ],
+       [
+        "win",
+        "implied",
+        "no match"
+       ]
+      ]
+     }
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "RULES = [\n    {\"name\": \"allow-https-inbound\", \"priority\": 1000, \"action\": \"allow\", \"port\": 443},\n    {\"name\": \"deny-all-ingress\", \"priority\": 65000, \"action\": \"deny\", \"port\": None},\n]\n\ndef decide(rules, port):\n    \"\"\"Ingress decision: lowest priority number wins; implied deny at 65535.\"\"\"\n    matching = [r for r in rules if r[\"port\"] in (None, port)]\n    # at equal priority a deny wins over an allow\n    matching.sort(key=lambda r: (r[\"priority\"], r[\"action\"] != \"deny\"))\n    return (matching[0][\"action\"], matching[0][\"name\"]) if matching else (\"deny\", \"implied-deny-ingress\")\n\nprint(decide(RULES, 443))\nprint(decide(RULES, 22))\nprint(decide([], 22))",
+     "caption": "A tiny model of priority evaluation (supplement; the repo shows the priorities, not this code)."
+    },
+    {
+     "t": "callout",
+     "tone": "tip",
+     "title": "Service accounts are safer targets than tags",
+     "text": "The repo notes that tags can be set by anyone allowed to create instances, whereas targeting by service account requires the `iam.serviceAccounts.actAs` permission."
+    },
+    {
+     "t": "reveal",
+     "prompt": "`allow-https` has priority 1000 and `deny-all-ingress` has 65000, both matching port 443. Which wins, and what if you swapped the numbers?",
+     "hint": "Lower number is stronger.",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "The allow at 1000 wins. If the deny were 500 and the allow 1000, the deny would win and HTTPS would break."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "compute",
+   "kind": "concepts",
+   "title": "Compute Engine and Managed Instance Groups",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "**Compute Engine** gives you VMs. The repo's production recipe: no external IP, SSH through **IAP**, Shielded VM options, a dedicated service account, OS Login, labels and deletion protection. For fleets, an **instance template** describes the VM and a **Managed Instance Group (MIG)** runs identical copies with autoscaling, autohealing and rolling updates."
+    },
+    {
+     "t": "compare",
+     "title": "Zonal vs regional MIG",
+     "columns": [
+      "Zonal MIG",
+      "Regional MIG"
+     ],
+     "rows": [
+      {
+       "label": "Zones",
+       "cells": [
+        "One zone",
+        "All zones in a region"
+       ]
+      },
+      {
+       "label": "Use for",
+       "cells": [
+        "Dev/test, stateful workloads",
+        "Production redundancy"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "code",
+     "lang": "bash",
+     "code": "gcloud compute instance-groups managed create mig-my-app-prod \\\n    --region=us-central1 \\\n    --template=tmpl-my-app-v1 \\\n    --size=3 \\\n    --base-instance-name=my-app\n\ngcloud compute instance-groups managed set-autoscaling mig-my-app-prod \\\n    --region=us-central1 \\\n    --min-num-replicas=3 --max-num-replicas=30 \\\n    --target-cpu-utilization=0.7\n\ngcloud compute instance-groups managed rolling-action start-update mig-my-app-prod \\\n    --region=us-central1 \\\n    --version=template=tmpl-my-app-v2 \\\n    --max-surge=3 --max-unavailable=0",
+     "caption": "Regional MIG, autoscaling and a rolling update (04-compute/managed-instance-groups.md).",
+     "file": "Cloud-Learnings/07-gcp/04-compute/managed-instance-groups.md"
+    },
+    {
+     "t": "reveal",
+     "prompt": "Why set `--max-unavailable=0` and `--max-surge=3` in a rolling update?",
+     "hint": "Capacity during the update.",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "The group first creates up to 3 extra VMs on the new template and never drops below desired capacity, so users keep full capacity while old VMs are replaced."
+      }
+     ]
+    },
+    {
+     "t": "callout",
+     "tone": "warn",
+     "title": "Verified error in the repo: boot disk on delete",
+     "text": "`04-compute/compute-engine.md` says deleting a VM \"leaves disk by default\". `gcloud compute instances create --help` (local gcloud) states `--boot-disk-auto-delete` is *\"Enabled by default\"*, so a boot disk created with the VM is deleted with it. Separately attached data disks are kept unless their auto-delete flag is set. The same note says OS Login ties SSH to \"Entra/Google Workspace identities\": Entra is Azure's identity service (the repo's own README maps it to Azure); OS Login uses Google identities."
+    },
+    {
+     "t": "expand",
+     "title": "Spot VMs and stopping VMs",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "Spot VMs are cheap and can be preempted; use them for fault-tolerant batch work. A stopped VM stops compute charges, but its disks and reserved IPs still cost money (per the repo). Discount percentages and commitment terms change, so check current docs."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "storage",
+   "kind": "concepts",
+   "title": "Cloud Storage, disks and Filestore",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "**Cloud Storage** holds objects in globally named buckets. Pick the **storage class** by how often you read: Standard, Nearline, Coldline, Archive (minimum durations of 30, 90 and 365 days for the last three per the repo). **Autoclass** moves objects between classes automatically. Prefer **uniform bucket-level access** so IAM alone controls access, and turn on **public access prevention** unless a bucket is meant to be public."
+    },
+    {
+     "t": "compare",
+     "title": "Which storage?",
+     "columns": [
+      "Cloud Storage",
+      "Persistent Disk",
+      "Filestore"
+     ],
+     "rows": [
+      {
+       "label": "Type",
+       "cells": [
+        "Object",
+        "Block",
+        "Managed NFS file share"
+       ]
+      },
+      {
+       "label": "Attached to",
+       "cells": [
+        "Nothing: accessed by API/CLI",
+        "One VM (as a disk)",
+        "Many VMs and GKE nodes"
+       ]
+      },
+      {
+       "label": "AWS twin",
+       "cells": [
+        "S3",
+        "EBS",
+        "EFS"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "code",
+     "lang": "json",
+     "code": "{\n  \"lifecycle\": {\n    \"rule\": [\n      {\"action\": {\"type\": \"SetStorageClass\", \"storageClass\": \"NEARLINE\"},\n       \"condition\": {\"age\": 30, \"matchesPrefix\": [\"logs/\"]}},\n      {\"action\": {\"type\": \"Delete\"}, \"condition\": {\"age\": 365, \"isLive\": true}}\n    ]\n  }\n}",
+     "caption": "Lifecycle file adapted from 05-storage/cloud-storage.md; apply with `gcloud storage buckets update gs://BUCKET --lifecycle-file=lifecycle.json`."
+    },
+    {
+     "t": "reveal",
+     "prompt": "A static site bucket must be public but one audit bucket must never be. How do you express both?",
+     "hint": "Different bucket settings.",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "Audit bucket: `--public-access-prevention=enforced` with uniform access. Site bucket: grant `allUsers` the `roles/storage.objectViewer` role (the repo says use with caution), leaving prevention off for that bucket only."
+      }
+     ]
+    },
+    {
+     "t": "expand",
+     "title": "Signed URLs, retention and Filestore",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "A V4 **signed URL** grants time-limited access to a private object. With key-less credentials (attached service account) you must supply the service account email and an access token, as the repo's code comment notes. A **retention policy** blocks deletion for a period; **locking** it is permanent. **Filestore** tiers (Basic HDD/SSD, Zonal, Regional, Enterprise) differ in capacity and IOPS: check current docs for numbers. Filestore capacity can grow but not shrink."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "mistakes",
+   "kind": "mistakes",
+   "title": "Common mistakes",
+   "level": "intermediate",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "The mistakes below are the ones that waste the most time: using basic roles, leaving service-account keys around, public VMs, forgetting API enablement, and copying shell snippets with trailing comments. Try the interactive list and compare with the Best practices section."
+    }
+   ]
+  },
+  {
+   "id": "best",
+   "kind": "best-practices",
+   "title": "Best practices",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "- Use **predefined** roles at the **narrowest scope**; avoid `editor`/`owner`.\n- One service account per app; prefer attached SAs or impersonation over key files; block key creation by org policy.\n- Custom-mode VPCs; Private Google Access; no external IPs, reach VMs through IAP.\n- Label everything (cost-center, team, environment) and export billing to BigQuery for analysis.\n- Regional MIGs with health checks for production; Spot VMs only for interruptible work.\n- Buckets: uniform access, public access prevention, lifecycle rules, and retention for audit data."
+    }
+   ]
+  },
+  {
+   "id": "advanced",
+   "kind": "advanced",
+   "title": "Going deeper",
+   "level": "advanced",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "expand",
+     "title": "Hierarchical firewall policies and Flow Logs",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "Organization or folder firewall policies apply a baseline across many VPCs (the repo creates one with `gcloud compute firewall-policies create` and associates it with the org). VPC Flow Logs on a subnet (`--enable-flow-logs`, sampling 0.5 in the repo) feed Cloud Logging for traffic analysis."
+      }
+     ]
+    },
+    {
+     "t": "expand",
+     "title": "Shared VPC roles",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "The repo's Shared VPC example enables the host project, associates a service project, then grants `roles/compute.networkUser` on the host to the service project's service account, and `roles/container.hostServiceAgentUser` for GKE's robot account."
+      }
+     ]
+    },
+    {
+     "t": "expand",
+     "title": "IAM Conditions",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "A binding can carry a CEL condition, e.g. `resource.matchTag(\"env\",\"production\")` or time-of-day limits, so a role applies only in specific cases."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "related",
+   "kind": "related",
+   "title": "Where next",
+   "level": "beginner",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Continue with GCP data services, then containers and serverless. For the AWS mapping revisit the AWS core services lesson."
+    }
+   ]
+  }
+ ],
+ "mistakes": [
+  {
+   "id": "m1",
+   "title": "Granting roles/editor to be safe",
+   "wrong": "Basic roles are fine to get started in production.",
+   "why": "`roles/editor` grants write access to almost every service (repo note).",
+   "fix": "Use predefined roles at the narrowest scope; custom roles when none fit."
+  },
+  {
+   "id": "m2",
+   "title": "Downloading service account keys for apps on GCP",
+   "wrong": "A key file is the easy way to authenticate.",
+   "why": "Keys are long-lived secrets that leak; attached service accounts and impersonation need no key.",
+   "fix": "Attach a service account to the VM/Cloud Run service; use keys only from outside GCP."
+  },
+  {
+   "id": "m3",
+   "title": "Assuming billing implies the API is on",
+   "wrong": "If billing is linked, every service works.",
+   "why": "APIs are enabled per project; billing is a separate link.",
+   "fix": "Run `gcloud services enable` for each API the workload needs."
+  },
+  {
+   "id": "m4",
+   "title": "Treating VPCs as regional",
+   "wrong": "Create one VPC per region like in AWS.",
+   "why": "A GCP VPC is global; only subnets are regional.",
+   "fix": "One VPC, regional subnets; plan CIDRs so peered networks do not overlap."
+  },
+  {
+   "id": "m5",
+   "title": "Pasting commands with a comment after the line-continuation backslash",
+   "wrong": "Trailing comments after a continuation backslash are harmless.",
+   "why": "The backslash escapes the space, the command ends, the next line fails.",
+   "fix": "Move comments to their own line."
+  }
+ ],
+ "quiz": [
+  {
+   "id": "q1",
+   "type": "mcq",
+   "kind": "concept",
+   "difficulty": 1,
+   "prompt": "What is the fundamental unit of isolation for billing link, quotas, IAM and API enablement in GCP?",
+   "options": [
+    "Folder",
+    "Project",
+    "Organization",
+    "VPC network"
+   ],
+   "answer": 1,
+   "explain": "Per the repo, a project is the unit of isolation.",
+   "wrong": {
+    "0": "Folders only group projects.",
+    "2": "The organization is the root of the hierarchy, not the isolation unit for quotas.",
+    "3": "A VPC lives inside a project."
+   },
+   "hint": "Think about what you create first."
+  },
+  {
+   "id": "q2",
+   "type": "tf",
+   "kind": "concept",
+   "difficulty": 1,
+   "prompt": "True or false: a GCP VPC network is a regional resource, like an AWS VPC.",
+   "answer": false,
+   "explain": "False. GCP VPCs are global; subnets are regional.",
+   "hint": "Compare with AWS."
+  },
+  {
+   "id": "q3",
+   "type": "mcq",
+   "kind": "concept",
+   "difficulty": 1,
+   "prompt": "Which principal type is meant for applications and VMs?",
+   "options": [
+    "Google Account",
+    "Google Group",
+    "Service account",
+    "`allAuthenticatedUsers`"
+   ],
+   "answer": 2,
+   "explain": "Service accounts are non-human identities for workloads.",
+   "wrong": {
+    "0": "Google Accounts are humans.",
+    "1": "Groups collect humans for team-level access.",
+    "3": "That grants access to any signed-in Google account, which is not a workload identity."
+   },
+   "hint": "Not a person."
+  },
+  {
+   "id": "q4",
+   "type": "mcq",
+   "kind": "scenario",
+   "difficulty": 2,
+   "prompt": "A rule `allow-https` (priority 1000, tcp:443) and `deny-all` (priority 500, all) both match inbound HTTPS. What happens?",
+   "options": [
+    "Allowed, because allow always beats deny",
+    "Allowed, because 1000 is the higher priority",
+    "It depends on the rule creation date",
+    "Denied, because priority 500 beats 1000"
+   ],
+   "answer": 3,
+   "explain": "Lower number wins, so priority 500 (deny) decides.",
+   "wrong": {
+    "0": "Allow does not beat deny; priority decides first.",
+    "1": "Lower number means higher priority.",
+    "2": "Creation date is not used."
+   },
+   "hint": "Which number is higher priority?"
+  },
+  {
+   "id": "q5",
+   "type": "multi",
+   "kind": "concept",
+   "difficulty": 2,
+   "prompt": "Which are advantages of targeting firewall rules by service account rather than tag? Pick all that apply.",
+   "options": [
+    "Setting it requires the `iam.serviceAccounts.actAs` permission",
+    "It works without any IAM setup",
+    "It ties the rule to a managed identity, not a free-form label",
+    "Rules then take priority over all tag-based rules"
+   ],
+   "answer": [
+    0,
+    2
+   ],
+   "explain": "Service accounts need actAs permission; tags can be set by anyone who can create instances. Service accounts are also a real identity.",
+   "wrong": {
+    "1": "IAM permissions still apply.",
+    "3": "Priority is a separate number, not tied to the target type."
+   },
+   "hint": "Who may set the target?"
+  },
+  {
+   "id": "q6",
+   "type": "mcq",
+   "kind": "debug",
+   "difficulty": 2,
+   "prompt": "This script is meant to create a VM with the attached service account. What is wrong?",
+   "code": {
+    "lang": "bash",
+    "code": "gcloud compute instances create my-vm \\\n    --zone=us-central1-a \\\n    --scopes=cloud-platform \\  # full access\n    --image-family=debian-12 \\\n    --image-project=debian-cloud"
+   },
+   "options": [
+    "The zone must be a region",
+    "The trailing comment after `\\` breaks the continuation",
+    "`cloud-platform` is not a valid scope",
+    "`debian-12` needs quotes"
+   ],
+   "answer": 1,
+   "explain": "The comment after the backslash breaks line continuation, so `--image-family` runs as its own command.",
+   "wrong": {
+    "0": "us-central1-a is a valid zone.",
+    "2": "cloud-platform is the scope used in the repo.",
+    "3": "Quotes are not needed."
+   },
+   "hint": "Look at the end of the scopes line."
+  },
+  {
+   "id": "q7",
+   "type": "short",
+   "kind": "concept",
+   "difficulty": 2,
+   "prompt": "Name the GCP feature that lets VMs with no external IP call Google APIs.",
+   "accept": [
+    "private google access",
+    "private ip google access"
+   ],
+   "modelAnswer": "Private Google Access (`--enable-private-ip-google-access` on the subnet).",
+   "explain": "Private Google Access on the subnet.",
+   "hint": "It is a subnet setting."
+  },
+  {
+   "id": "q8",
+   "type": "tf",
+   "kind": "scenario",
+   "difficulty": 3,
+   "prompt": "True or false: deleting a VM created with default options always keeps its boot disk.",
+   "answer": false,
+   "explain": "False. Boot-disk auto-delete is enabled by default, so the boot disk is deleted too (data disks created separately are kept).",
+   "hint": "Check the create flag."
+  },
+  {
+   "id": "q9",
+   "type": "mcq",
+   "kind": "scenario",
+   "difficulty": 3,
+   "prompt": "You need the same VM fleet in three zones that replaces unhealthy VMs and updates with no capacity loss. Best choice?",
+   "options": [
+    "Three standalone VMs with startup scripts",
+    "A zonal MIG",
+    "A regional MIG with autohealing and a rolling update policy",
+    "A single VM with a bigger machine type"
+   ],
+   "answer": 2,
+   "explain": "A regional MIG with a health check and `max-unavailable=0`.",
+   "wrong": {
+    "0": "No autohealing or coordinated updates.",
+    "1": "Single zone: no zone redundancy.",
+    "3": "Single point of failure."
+   },
+   "hint": "Think fleet."
+  },
+  {
+   "id": "q10",
+   "type": "mcq",
+   "kind": "code",
+   "difficulty": 3,
+   "prompt": "What does this command do?",
+   "code": {
+    "lang": "bash",
+    "code": "gcloud billing projects link $PROJECT --billing-account=BILLING_ACCOUNT_ID"
+   },
+   "options": [
+    "Enables all APIs in the project",
+    "Creates a new billing account",
+    "Sets a budget alert",
+    "Links the project to a billing account"
+   ],
+   "answer": 3,
+   "explain": "It links the project to a billing account; it does not enable APIs.",
+   "wrong": {
+    "0": "APIs are enabled with `gcloud services enable`.",
+    "1": "Billing accounts are listed or created elsewhere.",
+    "2": "Budgets are created with `gcloud billing budgets` or Terraform."
+   },
+   "hint": "Billing only."
+  }
+ ],
+ "exercises": [
+  {
+   "id": "e1",
+   "title": "Pick the right scope and role",
+   "difficulty": 1,
+   "kind": "concept",
+   "objective": "Choose least-privilege IAM grants.",
+   "concepts": [
+    "IAM",
+    "least privilege"
+   ],
+   "statement": "For each need, name the role and scope: (a) CI must upload objects to bucket `assets`; (b) an analyst must read one BigQuery dataset; (c) a developer must deploy to GKE across the project. Use only roles named in `02-iam/iam-basics.md`.",
+   "hints": [
+    "Prefer predefined roles.",
+    "Resource-level bindings exist for buckets and datasets.",
+    "Check the repo's role table."
+   ],
+   "expected": "(a) `roles/storage.objectCreator` (or `objectAdmin` if delete is needed) on the bucket. (b) `roles/bigquery.dataViewer` on the dataset (plus `bigquery.jobUser` to run queries). (c) `roles/container.developer` on the project.",
+   "checklist": [
+    "No basic roles used",
+    "Narrowest scope chosen",
+    "Service accounts for CI"
+   ],
+   "solution": [
+    {
+     "t": "md",
+     "text": "(a) `gcloud storage buckets add-iam-policy-binding gs://assets --member=serviceAccount:sa-cicd@PROJECT.iam.gserviceaccount.com --role=roles/storage.objectCreator`\n\n(b) `bq add-iam-policy-binding` with `roles/bigquery.dataViewer` on the dataset.\n\n(c) project binding of `roles/container.developer`."
+    }
+   ],
+   "explanation": "Roles come from the repo table; scope follows least privilege."
+  },
+  {
+   "id": "e2",
+   "title": "Complete the firewall evaluator",
+   "difficulty": 2,
+   "kind": "code",
+   "objective": "Implement priority logic.",
+   "concepts": [
+    "firewall priority",
+    "stateful"
+   ],
+   "statement": "Extend the python model so that `decide` also considers direction. Write a function `egress_decision(rules, port)` where the implied egress rule is **allow**. Use the starter.",
+   "starter": {
+    "lang": "python",
+    "code": "RULES = []\n\ndef egress_decision(rules, port):\n    ...\n"
+   },
+   "hints": [
+    "Filter rules by direction first.",
+    "The implied rule applies only when nothing matches.",
+    "Return a tuple (action, name)."
+   ],
+   "expected": "`egress_decision([], 80)` returns `('allow', 'implied-allow-egress')`; a matching deny at priority 65000 returns deny.",
+   "checklist": [
+    "Implied egress is allow",
+    "Lowest number wins",
+    "Function returns a tuple"
+   ],
+   "solution": [
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "RULES = [\n    {\"name\": \"deny-all-egress\", \"priority\": 65000, \"action\": \"deny\", \"direction\": \"egress\", \"port\": None},\n    {\"name\": \"allow-egress-443\", \"priority\": 1000, \"action\": \"allow\", \"direction\": \"egress\", \"port\": 443},\n]\n\ndef egress_decision(rules, port):\n    matching = [r for r in rules if r[\"direction\"] == \"egress\" and r[\"port\"] in (None, port)]\n    matching.sort(key=lambda r: (r[\"priority\"], r[\"action\"] != \"deny\"))\n    if matching:\n        return matching[0][\"action\"], matching[0][\"name\"]\n    return \"allow\", \"implied-allow-egress\"\n\nprint(egress_decision(RULES, 443))\nprint(egress_decision(RULES, 80))\nprint(egress_decision([], 80))"
+    }
+   ],
+   "explanation": "This mirrors the repo's pattern of an explicit deny-all-egress plus specific allows."
+  },
+  {
+   "id": "e3",
+   "title": "Design a three-tier network",
+   "difficulty": 3,
+   "kind": "design",
+   "objective": "Design subnets, firewall and compute for a web app.",
+   "concepts": [
+    "VPC",
+    "firewall",
+    "MIG"
+   ],
+   "statement": "Design a production layout: a custom VPC, app and data subnets, a regional MIG for the app, and firewall rules so only the load balancer reaches the app and only the app reaches PostgreSQL (tcp:5432). List the resources and rules, and say how SSH works without public IPs.",
+   "hints": [
+    "Use tags or service accounts as sources and targets.",
+    "Health checks come from Google ranges named in the repo.",
+    "Use IAP for SSH."
+   ],
+   "expected": "Custom VPC, `subnet-app` and `subnet-data` with Private Google Access, regional MIG with template using `--no-address`; rules: allow health checks `130.211.0.0/22,35.191.0.0/16` to backend tag, allow `tcp:5432` from `app-server` to `database`, allow `tcp:22` from `35.235.240.0/20` to `allow-iap`, and an explicit deny-all at a high number.",
+   "checklist": [
+    "No external IPs",
+    "Source and target scoped",
+    "Health check ranges allowed",
+    "IAP used for SSH"
+   ],
+   "solution": [
+    {
+     "t": "md",
+     "text": "1. `gcloud compute networks create ... --subnet-mode=custom`\n2. Two regional subnets with `--enable-private-ip-google-access`.\n3. Template with `--no-address --tags=backend,allow-iap`; regional MIG with autoscaling and a health check.\n4. Firewall: `allow-health-checks` (tcp:8080 from Google probe ranges to `backend`), `allow-app-to-db` (tcp:5432 `--source-tags=app-server --target-tags=database`), `allow-iap-ssh` (tcp:22 from `35.235.240.0/20`), and `deny-all-ingress` at priority 65000.\n5. SSH: `gcloud compute ssh VM --tunnel-through-iap`."
+    }
+   ],
+   "explanation": "Each rule opens exactly one path; the explicit deny documents intent, and IAP removes the bastion.",
+   "extra": "Replace tags with service-account targeting and explain what improves."
+  }
+ ],
+ "interview": [
+  {
+   "id": "i1",
+   "level": 1,
+   "type": "conceptual",
+   "question": "What is the GCP resource hierarchy and why does it matter?",
+   "hint": "Org, folders, projects.",
+   "answer": "The hierarchy is **Organization, Folders, Projects, Resources**. IAM bindings and org policies set on a higher node are inherited by everything below. A project is the isolation unit for billing, quotas, IAM and APIs.",
+   "keyPoints": [
+    "Four levels",
+    "Inheritance downward",
+    "Project = isolation unit"
+   ],
+   "commonWrong": [
+    {
+     "answer": "It is just a folder tree for tidiness",
+     "why": "Policies actually inherit, so it controls access"
+    }
+   ],
+   "followups": [
+    {
+     "q": "Where would you apply an org policy for all production projects?",
+     "a": "On the Production folder; every project inside inherits it."
+    }
+   ]
+  },
+  {
+   "id": "i2",
+   "level": 1,
+   "type": "conceptual",
+   "question": "How is a GCP VPC different from an AWS VPC?",
+   "hint": "Scope of network and subnet.",
+   "answer": "A GCP VPC is global and its subnets are regional; AWS VPCs are regional with subnets per AZ. GCP firewall rules apply on the network and target tags or service accounts.",
+   "keyPoints": [
+    "VPC global",
+    "Subnet regional",
+    "Firewall at network level"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Both are regional",
+     "why": "GCP VPCs span regions"
+    }
+   ],
+   "followups": [
+    {
+     "q": "How do two VPCs talk privately?",
+     "a": "VPC peering (non-transitive, both directions) or Shared VPC."
+    }
+   ]
+  },
+  {
+   "id": "i3",
+   "level": 2,
+   "type": "scenario",
+   "question": "A VM with no external IP cannot download from Cloud Storage. Diagnose.",
+   "hint": "Think subnet setting and egress rules.",
+   "answer": "Check that Private Google Access is enabled on the VM's subnet, that no egress deny rule blocks tcp:443 to Google API ranges, that the service account has the right role, and that the API is enabled.",
+   "keyPoints": [
+    "Private Google Access",
+    "Egress firewall",
+    "IAM role",
+    "API enabled"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Give the VM a public IP",
+     "why": "It works but weakens the design; fix the cause instead"
+    }
+   ],
+   "followups": [
+    {
+     "q": "The repo allows 199.36.153.8/30 egress; what is that for?",
+     "a": "It is the restricted/private googleapis range used when routing API traffic privately; verify the exact use in current docs."
+    }
+   ]
+  },
+  {
+   "id": "i4",
+   "level": 2,
+   "type": "conceptual",
+   "question": "Why prefer a regional MIG for production?",
+   "hint": "Failure domains.",
+   "answer": "It spreads VMs over the region's zones so a zone failure does not take the service down; with autohealing and rolling updates it keeps capacity during deploys.",
+   "keyPoints": [
+    "Multi-zone",
+    "Autohealing",
+    "Rolling updates"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Zonal MIGs are enough",
+     "why": "A zone outage would stop the service"
+    }
+   ]
+  },
+  {
+   "id": "i5",
+   "level": 3,
+   "type": "debugging",
+   "question": "`gcloud compute instances create` with a trailing `\\  # comment` creates a VM missing flags. Why?",
+   "hint": "Shell parsing.",
+   "answer": "The backslash followed by spaces escapes the space, so the command ends at that line. The remaining flags run as a separate (failing) command. Remove the comment or put it on its own line.",
+   "keyPoints": [
+    "Backslash must be the last character",
+    "Comment on separate line",
+    "Verify by running"
+   ],
+   "commonWrong": [
+    {
+     "answer": "It is a gcloud bug",
+     "why": "It is shell behaviour"
+    }
+   ]
+  }
+ ],
+ "flashcards": [
+  {
+   "id": "f1",
+   "kind": "definition",
+   "front": "Project ID vs project number",
+   "back": "ID is the unique string you choose; number is assigned by GCP and needed by some APIs and IAM members."
+  },
+  {
+   "id": "f2",
+   "kind": "concept",
+   "front": "Why is the project the isolation unit?",
+   "back": "Billing link, quotas, IAM and API enablement are all per project."
+  },
+  {
+   "id": "f3",
+   "kind": "definition",
+   "front": "Basic vs predefined vs custom roles",
+   "back": "Basic: coarse legacy; predefined: per service by Google; custom: your permission list."
+  },
+  {
+   "id": "f4",
+   "kind": "concept",
+   "front": "Preferred credentials on GCP",
+   "back": "Attached service account via ADC; impersonation; keys only outside GCP."
+  },
+  {
+   "id": "f5",
+   "kind": "concept",
+   "front": "Firewall priority",
+   "back": "Lower number wins; 1000 default; implied deny ingress and allow egress at 65535."
+  },
+  {
+   "id": "f6",
+   "kind": "definition",
+   "front": "Private Google Access",
+   "back": "Subnet setting letting VMs without external IPs reach Google APIs."
+  },
+  {
+   "id": "f7",
+   "kind": "definition",
+   "front": "MIG",
+   "back": "Managed Instance Group: identical VMs from an instance template with autoscaling, autohealing and rolling updates."
+  },
+  {
+   "id": "f8",
+   "kind": "concept",
+   "front": "Cloud Storage vs Persistent Disk vs Filestore",
+   "back": "Object / block attached to one VM / managed NFS shared by many."
+  },
+  {
+   "id": "f9",
+   "kind": "definition",
+   "front": "Uniform bucket-level access",
+   "back": "IAM alone controls access to all objects in the bucket."
+  }
+ ]
+}

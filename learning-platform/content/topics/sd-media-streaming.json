@@ -1,0 +1,1518 @@
+{
+ "id": "sd-media-streaming",
+ "summary": "Compare four media designs: VOD, live, video conferencing and podcasts. Shared ideas are immutable objects, control versus data plane and CDN fan-out; differences are latency, fencing and state.",
+ "minutes": 55,
+ "tags": [
+  "video on demand",
+  "live streaming",
+  "webrtc",
+  "sfu",
+  "cdn",
+  "hls",
+  "podcast"
+ ],
+ "sources": [
+  {
+   "path": "SYSTEM_DESIGN/system-design-examples/23-video-on-demand-platform/README.md",
+   "note": "Scope and trade-off"
+  },
+  {
+   "path": "SYSTEM_DESIGN/system-design-examples/23-video-on-demand-platform/SOLUTION.md",
+   "note": "Capacity, DAG workflow, finalization, ABR, CDN, failures"
+  },
+  {
+   "path": "SYSTEM_DESIGN/system-design-examples/24-live-streaming-platform/README.md",
+   "note": "Scope and trade-off"
+  },
+  {
+   "path": "SYSTEM_DESIGN/system-design-examples/24-live-streaming-platform/SOLUTION.md",
+   "note": "Capacity, epoch fencing, segment publication, low latency, chat isolation"
+  },
+  {
+   "path": "SYSTEM_DESIGN/system-design-examples/16-video-conferencing/README.md",
+   "note": "Scope and trade-off"
+  },
+  {
+   "path": "SYSTEM_DESIGN/system-design-examples/16-video-conferencing/SOLUTION.md",
+   "note": "SFU, simulcast layers, join flow, reconnect, cascade, recording"
+  },
+  {
+   "path": "SYSTEM_DESIGN/system-design-examples/25-podcast-platform/README.md",
+   "note": "Scope and trade-off"
+  },
+  {
+   "path": "SYSTEM_DESIGN/system-design-examples/25-podcast-platform/SOLUTION.md",
+   "note": "Feed polling, safe fetching, episode identity, progress, analytics"
+  }
+ ],
+ "recap": {
+  "summary": "VOD, live and podcasts push large immutable objects through a CDN, and differ in when the objects appear: VOD after a recoverable DAG, live in two-second parts guarded by an epoch fence, podcasts from untrusted feeds. Conferencing is different: an SFU forwards encrypted RTP layers per subscriber for sub-300 ms interaction.",
+  "keyPoints": [
+   "Separate control plane (metadata, entitlement, workflows) from data plane (uploads, CDN segments, RTP).",
+   "Objects are immutable and keyed by generation or epoch plus checksum; publication moves a pointer after validation.",
+   "Egress dominates cost: 10M viewers x 3 Mbps is 30 Tbps, so multi-CDN and origin shields are mandatory.",
+   "VOD uses at-least-once queues with leased, idempotent tasks; generation fencing stops stale jobs from republishing.",
+   "Live uses a fencing epoch so only the current ingest pipeline advances the manifest; failover emits a discontinuity.",
+   "Shorter live segments lower latency but add request overhead and shrink the recovery buffer.",
+   "Conferencing uses an SFU with simulcast or SVC: upgrade slowly, downgrade quickly; mesh only suits tiny calls.",
+   "Podcast feeds are untrusted mutable input: conditional GET, SSRF-safe fetch, sandboxed parse, and multi-signal episode identity."
+  ],
+  "definitions": [
+   {
+    "term": "Adaptive bitrate (ABR)",
+    "meaning": "A player picks the next segment's quality from measured throughput and buffer level."
+   },
+   {
+    "term": "Manifest",
+    "meaning": "A playlist (HLS/DASH) listing the renditions and segment URLs a player may request."
+   },
+   {
+    "term": "Epoch (fencing token)",
+    "meaning": "A number assigned to the active live pipeline; only the current epoch may advance manifests."
+   },
+   {
+    "term": "SFU",
+    "meaning": "Selective Forwarding Unit: a server that forwards chosen media layers to each participant without mixing them."
+   },
+   {
+    "term": "Simulcast",
+    "meaning": "A publisher sends several encodings of one camera so the SFU can pick one per subscriber."
+   },
+   {
+    "term": "Origin shield",
+    "meaning": "A cache tier in front of origin storage that collapses misses so millions of viewers cause one fill."
+   }
+  ]
+ },
+ "sections": [
+  {
+   "id": "intro",
+   "kind": "intro",
+   "title": "Four products, two delivery models",
+   "level": "beginner",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "The repo contains four media designs: **Video-on-Demand** (23), **Live Streaming** (24), **Video Conferencing** (16) and **Podcasts** (25). Three of them deliver large, cacheable objects over HTTPS through a CDN. Conferencing is the odd one out: participants exchange live audio and video over WebRTC through a Selective Forwarding Unit.\n\nThe lesson teaches the shared ideas first (control plane versus data plane, immutable objects, egress arithmetic) and then what is different in each design."
+    },
+    {
+     "t": "callout",
+     "tone": "note",
+     "text": "Sections marked *repo* follow the `SOLUTION.md` files of examples 23, 24, 16 and 25. Sections marked *supplement* add background or derived arithmetic. Python snippets are this lesson's runnable models of the repo's pseudocode.",
+     "title": "How to read this lesson"
+    }
+   ]
+  },
+  {
+   "id": "compare",
+   "kind": "why",
+   "title": "Same family, different targets",
+   "level": "beginner",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "compare",
+     "title": "Media designs side by side",
+     "columns": [
+      "VOD",
+      "Live",
+      "Conferencing",
+      "Podcasts"
+     ],
+     "rows": [
+      {
+       "label": "Latency target",
+       "cells": [
+        "Median playback start under 2 s on a warm CDN",
+        "Glass-to-glass under 5 s (standard low-latency)",
+        "Interactive round trip under 300 ms",
+        "New episodes found within 5 min; progress p99 under 200 ms"
+       ]
+      },
+      {
+       "label": "Transport",
+       "cells": [
+        "HLS/DASH over HTTPS",
+        "Low-latency HLS/DASH, ingest by RTMP/SRT/WebRTC",
+        "WebRTC (DTLS-SRTP) via SFU",
+        "HTTP audio with range requests via CDN"
+       ]
+      },
+      {
+       "label": "What scales with viewers",
+       "cells": [
+        "CDN egress",
+        "CDN egress (the note puts 150 Tbps at 50M viewers)",
+        "SFU egress, packet rate, transports",
+        "CDN egress and progress writes"
+       ]
+      },
+      {
+       "label": "What scales with content",
+       "cells": [
+        "Transcode compute",
+        "Transcode per channel and rendition, not per viewer",
+        "Rooms and SFU allocation",
+        "Feed polls and parsing"
+       ]
+      },
+      {
+       "label": "Core safety idea",
+       "cells": [
+        "Generation fencing and immutable artifacts",
+        "Epoch fencing and discontinuities",
+        "Transport and topology epochs",
+        "Untrusted feeds and versioned progress"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "callout",
+     "tone": "note",
+     "text": "The live note is explicit that viewers use HLS/DASH over HTTPS for massive fan-out, while interactive sub-second use cases need a different WebRTC SFU design.",
+     "title": "Why not WebRTC for everything"
+    }
+   ]
+  },
+  {
+   "id": "shared",
+   "kind": "concepts",
+   "title": "Shared ideas: planes, immutability, egress",
+   "level": "beginner",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Three rules repeat across the repo's media designs:\n\n1. **Control plane vs data plane.** Metadata, entitlement, workflows and leases are small and consistent; uploads, segments and RTP are huge and cached or forwarded. Telemetry loss, chat or counts must never stop media.\n2. **Immutable objects, mutable pointers.** Object keys include generation or epoch plus checksum. Publishing changes only a pointer after validation, so nobody sees a half-written manifest.\n3. **Egress is the bill.** Edge delivery dominates, so hit rate, shields and multi-CDN routing matter more than the origin."
+    },
+    {
+     "t": "diagram",
+     "title": "HTTP delivery path (VOD and live)",
+     "direction": "LR",
+     "nodes": [
+      {
+       "id": "src",
+       "label": "Creator or broadcaster",
+       "detail": "Uploads a file (VOD) or streams RTMP/SRT/WebRTC (live).",
+       "group": "in"
+      },
+      {
+       "id": "ctrl",
+       "label": "Control plane",
+       "detail": "Metadata, entitlement, workflow state, leases and outbox events.",
+       "group": "control"
+      },
+      {
+       "id": "proc",
+       "label": "Transcode and package",
+       "detail": "Probe, scan, aligned renditions, CMAF/HLS/DASH segments, immutable keys.",
+       "group": "proc"
+      },
+      {
+       "id": "origin",
+       "label": "Immutable origin",
+       "detail": "Checksummed objects; written before they are referenced.",
+       "group": "store"
+      },
+      {
+       "id": "shield",
+       "label": "Origin shield",
+       "detail": "Collapses cache misses so millions of viewers cause one origin fill per object per region.",
+       "group": "edge"
+      },
+      {
+       "id": "cdn",
+       "label": "Multi-CDN",
+       "detail": "Serves segments from the edge; routed by geography, health, cost and measured QoE.",
+       "group": "edge"
+      },
+      {
+       "id": "player",
+       "label": "Player",
+       "detail": "Adaptive bitrate logic; retries another CDN or rendition on segment errors.",
+       "group": "client"
+      }
+     ],
+     "edges": [
+      [
+       "src",
+       "proc"
+      ],
+      [
+       "ctrl",
+       "proc",
+       "workflow"
+      ],
+      [
+       "proc",
+       "origin"
+      ],
+      [
+       "origin",
+       "shield"
+      ],
+      [
+       "shield",
+       "cdn"
+      ],
+      [
+       "cdn",
+       "player",
+       "signed URLs"
+      ],
+      [
+       "player",
+       "ctrl",
+       "playback session"
+      ]
+     ],
+     "caption": "Condensed from the architecture sketches in examples 23 and 24."
+    }
+   ]
+  },
+  {
+   "id": "capacity",
+   "kind": "example",
+   "title": "Capacity arithmetic, computed",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Each note sizes the bottleneck first. The code recomputes every figure from the notes' assumptions, using decimal units."
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "PB, TB = 10**15, 10**12\nGbps, Tbps = 10**9, 10**12\nMB = 10**6\n\n# VOD note\nuploads, gb_each, minutes_each = 1_000_000, 1, 30\nprint(\"VOD source ingress PB/day:\", uploads * gb_each * 10**9 / PB)                      # 1.0\nhours_per_min = uploads * minutes_each / 60 / 1440\nprint(\"VOD video-hours arriving per minute:\", round(hours_per_min))                      # 347\nprint(\"VOD compute-hours per minute at 5x:\", round(hours_per_min * 5))                   # 1735\nprint(\"VOD concurrent 1x encoders needed:\", round(hours_per_min * 5 * 60))               # 104100\nviewers = 10_000_000\nprint(\"VOD peak egress Tbps:\", viewers * 3 * 10**6 / Tbps)                               # 30.0\nprint(\"VOD segment req/s (4 s):\", viewers / 4)                                           # 2500000.0\nprint(\"VOD heartbeats/s (30 s):\", round(viewers / 30))                                   # 333333\n\n# Live note\nlive_viewers = 50_000_000\nprint(\"Live egress Tbps:\", live_viewers * 3 * 10**6 / Tbps)                              # 150.0\nprint(\"Live segment req/s (2 s):\", live_viewers / 2)                                     # 25000000.0\nprint(\"Live ingest Gbps:\", 100_000 * 6 * 10**6 / Gbps)                                   # 600.0\nprint(\"Live chat msgs/s:\", round(live_viewers * 10 / 3600))                              # 138889\n\n# Conferencing note\np = 1_000_000\nprint(\"SFU ingress Tbps:\", p * 1.5 * 10**6 / Tbps, \" egress Tbps:\", p * 5 * 10**6 / Tbps, \" rooms:\", round(p / 6))\n\n# Podcast note\nfeeds, listens, episode_mb = 10_000_000, 100_000_000, 50\nprint(\"Podcast polls/s (6 h):\", round(feeds / (6 * 3600)))                               # 463\nprint(\"Podcast listens/s avg:\", round(listens / 86_400), \" peak:\", round(listens * 5 / 86_400))\nprint(\"Podcast egress PB/day (decimal):\", listens * episode_mb * MB / PB)                # 5.0\nprint(\"Podcast egress PiB/day (binary):\", round(listens * 50 * 2**20 / 2**50, 2))        # 4.66\nprint(\"Podcast progress writes/s avg:\", round(listens * 5 / 86_400))                     # 5787\nprint(\"Podcast mirror TB/day:\", 2_000_000 * episode_mb * MB / TB)                        # 100.0\n",
+     "caption": "Capacity for all four designs"
+    },
+    {
+     "t": "callout",
+     "tone": "note",
+     "text": "VOD note section 2 says 1,735 \"concurrent-equivalent encoder hours per minute\". The arithmetic is right (347 video-hours per minute x 5), but the unit is awkward: one compute-hour per minute needs 60 encoders running at 1x, so the same load is about 104,100 concurrent 1x encoder-equivalents. Separately, the podcast note's \"about 4.6 PB/day\" matches 100M x 50 MiB in binary units (4.66 PiB); in decimal units it is 5 PB/day. Neither changes a design decision.",
+     "title": "Two unit nuances in the notes"
+    },
+    {
+     "t": "reveal",
+     "prompt": "The live note says transcoding cost scales with channels and renditions, not viewers. What does scale with viewers, and where is it absorbed?",
+     "hint": "Look at the 25 million requests/s figure.",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "Segment and part requests, and egress bandwidth, scale with viewers: 50M viewers on two-second segments is 25 million requests/s and 150 Tbps. They are absorbed at CDN edges and origin shields with request coalescing, so the origin and the transcoders see load proportional to channels, not audience."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "vod",
+   "kind": "how",
+   "title": "VOD: a recoverable DAG that publishes only when ready",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "A video has a **generation**. Every artifact key includes generation, rendition and content hash. The workflow is a DAG of probe, scan, transcode, package and quality control. Queues deliver at least once, so each task is claimed with a lease, checks that its generation is still current, writes outputs with put-if-absent, and completes conditionally. A sweeper requeues expired leases and tasks whose dependencies finished but whose queue message was lost."
+    },
+    {
+     "t": "stepper",
+     "title": "From upload to playback",
+     "steps": [
+      {
+       "title": "Upload",
+       "text": "Short-lived multipart upload restricted to one quarantine key, with checksum and quota. Completion flips the video to UPLOADED and writes an outbox event in one transaction.",
+       "highlight": [
+        "src"
+       ]
+      },
+      {
+       "title": "Validate",
+       "text": "Probe container and tracks safely, scan for malware, check duration and decoder limits, choose an encoding ladder from source quality.",
+       "highlight": [
+        "proc"
+       ]
+      },
+      {
+       "title": "Transcode and package",
+       "text": "Independent tasks build aligned renditions with equal-duration segments and immutable manifests.",
+       "highlight": [
+        "proc",
+        "origin"
+       ]
+      },
+      {
+       "title": "Finalize",
+       "text": "In one transaction, require the generation to match, every required artifact SUCCEEDED and checksum-verified, moderation and QC passed; then mark READY.",
+       "highlight": [
+        "ctrl"
+       ]
+      },
+      {
+       "title": "Publish",
+       "text": "Owner publishes with If-Match on the metadata version; a pointer moves to the generation. A partially written manifest is never exposed.",
+       "highlight": [
+        "ctrl",
+        "origin"
+       ]
+      },
+      {
+       "title": "Play",
+       "text": "Playback API checks visibility and entitlement and returns short-lived signed CDN access; the player fetches segments and adapts.",
+       "highlight": [
+        "cdn",
+        "player"
+       ]
+      }
+     ],
+     "diagram": {
+      "direction": "LR",
+      "nodes": [
+       {
+        "id": "src",
+        "label": "Upload",
+        "detail": "Direct multipart upload to quarantine.",
+        "group": "in"
+       },
+       {
+        "id": "proc",
+        "label": "Workflow DAG",
+        "detail": "Leased idempotent tasks.",
+        "group": "proc"
+       },
+       {
+        "id": "origin",
+        "label": "Origin",
+        "detail": "Immutable segments and manifests.",
+        "group": "store"
+       },
+       {
+        "id": "ctrl",
+        "label": "Metadata",
+        "detail": "Video row, generation and outbox.",
+        "group": "control"
+       },
+       {
+        "id": "cdn",
+        "label": "CDN",
+        "detail": "Edge delivery.",
+        "group": "edge"
+       },
+       {
+        "id": "player",
+        "label": "Player",
+        "detail": "ABR.",
+        "group": "client"
+       }
+      ],
+      "edges": [
+       [
+        "src",
+        "proc"
+       ],
+       [
+        "proc",
+        "origin"
+       ],
+       [
+        "proc",
+        "ctrl"
+       ],
+       [
+        "origin",
+        "cdn"
+       ],
+       [
+        "cdn",
+        "player"
+       ]
+      ]
+     }
+    },
+    {
+     "t": "callout",
+     "tone": "tip",
+     "text": "Generation fencing is what makes replace, unpublish and delete safe. A stale task that wakes up after a delete sees `video.generation != task.generation` (or DELETED) and cancels, so it cannot republish old video.",
+     "title": "Why generation matters"
+    }
+   ]
+  },
+  {
+   "id": "abr",
+   "kind": "how",
+   "title": "The player decides quality",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Adaptive bitrate runs in the player, not the server. The VOD note uses an exponentially weighted moving average of throughput, a 0.75 safety factor, an extra 0.7 cut when the buffer is under 5 seconds, and refuses to step up while the buffer is under 15 seconds. The live note uses the same 0.75 factor and also nudges playback rate to 1.03 to catch up to the live edge."
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "def update_estimate(prev_kbps, sample_kbps, alpha=0.3):\n    \"\"\"EWMA of measured throughput. The repo says ewma(); alpha=0.3 is this lesson's choice.\"\"\"\n    return sample_kbps if prev_kbps is None else alpha * sample_kbps + (1 - alpha) * prev_kbps\n\n\ndef next_bitrate(ladder_kbps, throughput_kbps, buffer_s, current_kbps):\n    \"\"\"Follows the VOD note's player logic (section 11).\"\"\"\n    safe = throughput_kbps * 0.75\n    budget = safe * 0.7 if buffer_s < 5 else safe\n    fits = [b for b in sorted(ladder_kbps) if b <= budget]\n    nxt = fits[-1] if fits else min(ladder_kbps)      # nothing fits: lowest rung (lesson's choice)\n    if buffer_s >= 5 and nxt > current_kbps and buffer_s < 15:\n        nxt = current_kbps                            # do not step up on a thin buffer\n    return nxt\n\n\nladder = [400, 800, 1500, 3000, 6000]\nprint(next_bitrate(ladder, 4000, 20, 1500))   # safe 3000, buffer healthy -> 3000\nprint(next_bitrate(ladder, 4000, 10, 1500))   # would step up, buffer < 15 -> stay 1500\nprint(next_bitrate(ladder, 4000, 3, 3000))    # buffer < 5: budget 2100 -> drop to 1500\nprint(next_bitrate(ladder, 200, 30, 800))     # nothing fits -> lowest rung 400\nassert next_bitrate(ladder, 4000, 20, 1500) == 3000\nassert next_bitrate(ladder, 4000, 10, 1500) == 1500\nassert next_bitrate(ladder, 4000, 3, 3000) == 1500\nassert next_bitrate(ladder, 200, 30, 800) == 400\nassert update_estimate(None, 5000) == 5000 and update_estimate(5000, 1000) == 3800\n",
+     "caption": "Runnable model of the VOD note's ABR rule"
+    },
+    {
+     "t": "reveal",
+     "prompt": "Throughput is 4,000 kbps, the buffer is 10 s, and the player is on 1,500 kbps. Why does it not jump to 3,000 kbps even though that fits?",
+     "hint": "The rule has a second condition about the buffer.",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "The safe budget is 4,000 x 0.75 = 3,000 kbps, so 3,000 fits. But the buffer is under 15 s, so the rule holds the current rendition: stepping up on a thin buffer risks a stall if throughput dips. The player starts conservatively, prioritises avoiding stalls, and falls back quickly after throughput drops."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "live",
+   "kind": "how",
+   "title": "Live: one pipeline at a time, fenced by epoch",
+   "level": "advanced",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Live adds a hard problem: redundant ingest. If the primary pipeline stalls and the backup takes over, the old one might wake up and keep publishing. The live note gives each active ingest a **fencing epoch**. Only parts whose epoch equals the stream's current epoch may advance the manifest. Failover increments the epoch, starts from the latest viable keyframe and emits a **discontinuity marker** so players know timestamps or codec state may reset."
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "class LiveManifest:\n    \"\"\"Epoch-fenced manifest, after the live note's publishPart (section 8).\"\"\"\n\n    def __init__(self):\n        self.epoch = 0\n        self.next_expected = None\n        self.entries = []          # (\"part\", epoch, seq) or (\"DISCONTINUITY\", epoch)\n        self.objects = set()       # stands in for putIfAbsent on immutable keys\n\n    def publish(self, part_epoch, seq, current_epoch):\n        if part_epoch != current_epoch:\n            return \"FENCED\"                        # stale pipeline cannot advance the manifest\n        key = (part_epoch, seq)\n        self.objects.add(key)                      # object exists before it is referenced\n        if self.epoch < part_epoch:\n            self.epoch = part_epoch\n            self.next_expected = seq               # lesson's simplification: accept first part of a new epoch\n            self.entries.append((\"DISCONTINUITY\", part_epoch))\n        if seq != self.next_expected:\n            return \"HOLD\"                          # gap: wait briefly for late parts\n        self.entries.append((\"part\", part_epoch, seq))\n        self.next_expected = seq + 1\n        return \"OK\"\n\n\nm = LiveManifest()\nprint([m.publish(1, s, 1) for s in (0, 1, 2)])     # ['OK', 'OK', 'OK']\nprint(m.publish(1, 4, 1))                          # HOLD: part 3 is missing\nprint(m.publish(2, 3, 2))                          # primary failed, backup took epoch 2 -> OK + discontinuity\nprint(m.publish(1, 3, 2))                          # recovered old pipeline -> FENCED\nprint(m.entries)\nassert (\"DISCONTINUITY\", 2) in m.entries\nassert m.publish(1, 99, 2) == \"FENCED\"\n",
+     "caption": "Runnable model of epoch fencing. Resetting the expected sequence on a new epoch is a simplification; the repo does not specify it."
+    },
+    {
+     "t": "stepper",
+     "title": "Failover of a live stream",
+     "steps": [
+      {
+       "title": "Primary publishes",
+       "text": "Epoch 1 parts reach origin as immutable objects; the manifest pointer advances after each durable upload.",
+       "highlight": [
+        "a"
+       ]
+      },
+      {
+       "title": "Lease expires",
+       "text": "The coordinator promotes the backup only after lease expiry or an explicit health failure.",
+       "highlight": [
+        "coord"
+       ]
+      },
+      {
+       "title": "Epoch increments",
+       "text": "The backup activates with epoch 2 and a fresh 5 s lease; the manifest resets for the epoch and records a discontinuity.",
+       "highlight": [
+        "coord",
+        "b"
+       ]
+      },
+      {
+       "title": "Old pipeline is fenced",
+       "text": "Any epoch-1 part is rejected, and duplicated old segments cannot advance the current manifest.",
+       "highlight": [
+        "a",
+        "coord"
+       ]
+      }
+     ],
+     "diagram": {
+      "direction": "LR",
+      "nodes": [
+       {
+        "id": "a",
+        "label": "Primary ingest",
+        "detail": "Epoch 1 pipeline.",
+        "group": "pipe"
+       },
+       {
+        "id": "b",
+        "label": "Backup ingest",
+        "detail": "Becomes epoch 2.",
+        "group": "pipe"
+       },
+       {
+        "id": "coord",
+        "label": "Failover coordinator",
+        "detail": "Owns leases and epochs.",
+        "group": "control"
+       }
+      ],
+      "edges": [
+       [
+        "a",
+        "coord",
+        "lease"
+       ],
+       [
+        "coord",
+        "b",
+        "promote"
+       ]
+      ]
+     }
+    },
+    {
+     "t": "callout",
+     "tone": "tip",
+     "text": "Isolate everything that is not media. Chat is a separate WebSocket service and viewer counts are sampled, approximate session sketches, not one SQL row per viewer. Under load the note sheds telemetry, thumbnails and chat before media.",
+     "title": "Failure domains"
+    }
+   ]
+  },
+  {
+   "id": "conf",
+   "kind": "concepts",
+   "title": "Conferencing: the SFU model",
+   "level": "advanced",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "A conference cannot wait for a CDN. Each participant publishes once (simulcast or SVC layers), and the **SFU** forwards one suitable layer of each track to every subscriber, rewriting sequence numbers, timestamps and SSRC. Signaling (HTTPS plus WebSocket) is separate from media, so a signaling outage does not interrupt established RTP."
+    },
+    {
+     "t": "diagram",
+     "title": "Join and media path",
+     "direction": "LR",
+     "nodes": [
+      {
+       "id": "client",
+       "label": "Client",
+       "detail": "Authenticates, gets a signed single-use join token, negotiates WebRTC.",
+       "group": "client"
+      },
+      {
+       "id": "sig",
+       "label": "Signaling and room service",
+       "detail": "Validates token nonce, registers the participant session, returns STUN/TURN info.",
+       "group": "control"
+      },
+      {
+       "id": "alloc",
+       "label": "SFU allocator",
+       "detail": "Picks an SFU by region, zone, codec, CPU, bandwidth, room affinity and drain state.",
+       "group": "control"
+      },
+      {
+       "id": "sfu",
+       "label": "SFU cluster",
+       "detail": "Receives layers, selects one per subscriber, forwards with pacing.",
+       "group": "media"
+      },
+      {
+       "id": "turn",
+       "label": "TURN relay",
+       "detail": "TCP/TLS fallback when direct UDP to the SFU fails; can double network traversal.",
+       "group": "media"
+      },
+      {
+       "id": "rec",
+       "label": "Recorder bot",
+       "detail": "Joins as an authorised participant, writes segmented media and timeline metadata.",
+       "group": "store"
+      }
+     ],
+     "edges": [
+      [
+       "client",
+       "sig",
+       "join"
+      ],
+      [
+       "sig",
+       "alloc"
+      ],
+      [
+       "alloc",
+       "sfu"
+      ],
+      [
+       "client",
+       "sfu",
+       "SRTP"
+      ],
+      [
+       "client",
+       "turn",
+       "fallback"
+      ],
+      [
+       "turn",
+       "sfu"
+      ],
+      [
+       "sfu",
+       "rec"
+      ]
+     ]
+    },
+    {
+     "t": "compare",
+     "title": "Mesh vs SFU",
+     "columns": [
+      "Mesh",
+      "SFU"
+     ],
+     "rows": [
+      {
+       "label": "Uplink per participant",
+       "cells": [
+        "One copy per peer; grows with room size",
+        "One copy (plus layers)"
+       ]
+      },
+      {
+       "label": "Server cost",
+       "cells": [
+        "None for media",
+        "Egress, packet processing and encryption dominate"
+       ]
+      },
+      {
+       "label": "Quality adaptation",
+       "cells": [
+        "Each sender adapts to every peer",
+        "SFU picks a layer per subscriber"
+       ]
+      },
+      {
+       "label": "Trust",
+       "cells": [
+        "Peer to peer",
+        "SFU normally sees decryptable media"
+       ]
+      },
+      {
+       "label": "Fits",
+       "cells": [
+        "Tiny calls",
+        "Rooms of typical size 6 and larger"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "expand",
+     "title": "Layer selection: upgrade slowly, downgrade quickly",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "The subscription logic takes the minimum of estimated bandwidth, device decode budget and policy budget, ranks tracks by layout priority (screen share, then active speaker, then thumbnails), and picks the highest layer within budget. Downgrades happen immediately; upgrades wait for a stable estimate (hysteresis) and a keyframe at a decodable boundary. Under pressure, pause offscreen video before sacrificing audio or screen share. Bounded pacing queues drop video packets rather than letting delay grow."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "pod",
+   "kind": "concepts",
+   "title": "Podcasts: untrusted feeds and cross-device state",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "tabs",
+     "tabs": [
+      {
+       "label": "Polling",
+       "blocks": [
+        {
+         "t": "md",
+         "text": "The scheduler claims due shows with a lease and does a **conditional GET** (`If-None-Match`, `If-Modified-Since`). A 304 only reschedules, growing the interval by 1.25x up to a cap. A change sets the next interval to half the observed change gap, clamped. Failures use exponential backoff with full jitter. Per-origin concurrency is capped so millions of feeds on one host cannot overload it."
+        }
+       ]
+      },
+      {
+       "label": "Safe fetching",
+       "blocks": [
+        {
+         "t": "md",
+         "text": "Feeds are untrusted. Fetch over a controlled resolver, block loopback, private, link-local and metadata ranges for every resolved address, pin the validated IP, and revalidate each bounded redirect. Parse in a CPU- and memory-limited process with DTD and external entities disabled. A malformed new version must not erase the last good catalog."
+        }
+       ]
+      },
+      {
+       "label": "Identity",
+       "blocks": [
+        {
+         "t": "md",
+         "text": "Do not trust GUID alone. Match by normalised GUID, then enclosure URL, then a guarded fingerprint of title, rounded publish time, length and duration. If matching is ambiguous, create a new record for later reconciliation instead of merging unrelated episodes. The internal episode ID never changes when title or audio URL does."
+        }
+       ]
+      },
+      {
+       "label": "Progress",
+       "blocks": [
+        {
+         "t": "md",
+         "text": "Each device keeps a logical clock. The server keeps the row with the greatest `(logical_time, device_id)` and remembers applied event IDs, so retries are idempotent and devices converge. An explicit rewind has a new logical version and must not be rejected just because the position is lower."
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "def update_progress(row, cmd, applied, duration_ms, tolerance_ms=5000):\n    \"\"\"Last-writer-wins by (logical_time, device_id), idempotent by event_id (podcast note, section 11).\"\"\"\n    if not 0 <= cmd[\"position_ms\"] <= duration_ms + tolerance_ms:\n        raise ValueError(\"position out of range\")\n    if cmd[\"event_id\"] in applied:\n        return row                                   # retry of an event we already applied\n    applied.add(cmd[\"event_id\"])\n    if (cmd[\"logical_time\"], cmd[\"device_id\"]) > (row[\"logical_time\"], row[\"device_id\"]):\n        return {\"position_ms\": min(cmd[\"position_ms\"], duration_ms),\n                \"logical_time\": cmd[\"logical_time\"], \"device_id\": cmd[\"device_id\"]}\n    return row\n\n\nstart = {\"position_ms\": 0, \"logical_time\": 0, \"device_id\": \"\"}\ne1 = {\"event_id\": \"e1\", \"position_ms\": 600_000, \"logical_time\": 5, \"device_id\": \"phone\"}\ne2 = {\"event_id\": \"e2\", \"position_ms\": 1_000, \"logical_time\": 6, \"device_id\": \"tablet\"}   # explicit rewind\ne3 = {\"event_id\": \"e3\", \"position_ms\": 900_000, \"logical_time\": 4, \"device_id\": \"phone\"}  # stale\n\ndef run(order):\n    row, seen = start, set()\n    for c in order:\n        row = update_progress(row, c, seen, duration_ms=3_600_000)\n    return row\n\na, b = run([e1, e2, e3]), run([e3, e2, e1, e1])      # different order, plus a duplicate\nprint(a)\nassert a == b and a[\"position_ms\"] == 1_000          # converges; the rewind is not rejected\n",
+     "caption": "Runnable model of the progress update from the podcast note (section 11)"
+    },
+    {
+     "t": "callout",
+     "tone": "note",
+     "text": "Direct mode returns the publisher's enclosure URL (cheap, less control over availability, seeking and analytics). Proxy mode mirrors permitted media into immutable storage and serves ranges via CDN (more reliable, adds bandwidth and rights obligations). The note chooses per publisher agreement, region, popularity, reliability and cost.",
+     "title": "Proxy or direct"
+    }
+   ]
+  },
+  {
+   "id": "failures",
+   "kind": "advanced",
+   "title": "Failure behaviour across the four",
+   "level": "advanced",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "compare",
+     "title": "What each design does when a dependency fails",
+     "columns": [
+      "VOD",
+      "Live",
+      "Conferencing",
+      "Podcasts"
+     ],
+     "rows": [
+      {
+       "label": "Worker or encoder dies",
+       "cells": [
+        "Lease expires; deterministic task retries",
+        "Restart from the retained GOP; other renditions stay live",
+        "Recorder restarts from a segment boundary and marks the gap",
+        "Poll lease expires; stable poll retries"
+       ]
+      },
+      {
+       "label": "Missing or bad data",
+       "cells": [
+        "QC fails: generation stays non-READY, previous one stays live",
+        "Brief reorder wait, then a discontinuity",
+        "Negotiate a common codec",
+        "Malformed feed: keep last good version and back off"
+       ]
+      },
+      {
+       "label": "CDN or media path fails",
+       "cells": [
+        "Multi-CDN reroute; shield protects storage",
+        "Alternate origin or CDN; cached parts continue",
+        "Packet loss: NACK/FEC, layer downgrade, pause low-priority video",
+        "Alternate CDN or origin for authorised immutable media"
+       ]
+      },
+      {
+       "label": "Control plane fails",
+       "cells": [
+        "Read replicas serve public metadata; writes need fenced promotion",
+        "Existing epoch runs on leases and cache; unsafe new ownership rejected",
+        "Existing room and media continue",
+        "Catalog and playback stay up; search and analytics lag"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "callout",
+     "tone": "warn",
+     "text": "Entitlement dependency failure in VOD: the note says fail closed for protected video, with a documented grace token only if policy allows. Failing open here leaks paid content.",
+     "title": "Fail closed for protected content"
+    }
+   ]
+  },
+  {
+   "id": "mistakes",
+   "kind": "mistakes",
+   "title": "Common mistakes",
+   "level": "intermediate",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "The repeated theme is confusing a pointer with an object, or a pipeline with the stream it feeds. The interactive list covers the usual four."
+    }
+   ]
+  },
+  {
+   "id": "best",
+   "kind": "best-practices",
+   "title": "Best practices",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "- Use immutable, content-hashed keys; change only a pointer, and only after validation.\n- Make workflow tasks idempotent with leases, conditional transitions and a sweeper for lost messages.\n- Fence stale producers with a generation or epoch.\n- Use short, path-scoped, edge-verified signed access that survives cache hits.\n- Batch and sample telemetry; use `(session, sequence)` for deduplication; never block playback on it.\n- Keep chat, counts and archive in their own failure domains.\n- Run provisioned SFUs below 60 to 70% CPU and network so layer switches and evacuations fit.\n- Break QoE down by ISP, region, device, codec, CDN and rendition; server delivery alone does not prove a user saw usable video."
+    }
+   ]
+  },
+  {
+   "id": "related",
+   "kind": "related",
+   "title": "Related topics",
+   "level": "beginner",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "CDN and cache reasoning comes from *Scalability and Caching*, and RTP/UDP/TURN rest on *Networking Fundamentals*. Notifying subscribers of new episodes is covered next in *Design Push, Email and Webhook Delivery*."
+    }
+   ]
+  }
+ ],
+ "mistakes": [
+  {
+   "id": "m1",
+   "title": "Overwriting segments in place",
+   "wrong": "Re-encode a video and overwrite the same segment keys.",
+   "why": "Players and CDNs may hold old and new bytes under one name, and a half-written manifest can be exposed.",
+   "fix": "Use immutable keys including generation and checksum, and move a metadata pointer after validation."
+  },
+  {
+   "id": "m2",
+   "title": "Letting a recovered pipeline publish",
+   "wrong": "After failover, any pipeline with valid credentials may append parts.",
+   "why": "The old pipeline can overwrite or interleave with the new timeline.",
+   "fix": "Fence with an epoch; reject parts whose epoch is not current and emit a discontinuity on failover."
+  },
+  {
+   "id": "m3",
+   "title": "Using WebRTC for a 50-million-viewer broadcast",
+   "wrong": "One SFU design serves both a meeting and a mass live event.",
+   "why": "SFU egress and per-subscriber forwarding do not cache; the live note uses CDN-delivered LL-HLS/DASH for fan-out.",
+   "fix": "Use HTTP segments with CDN for mass audiences; keep SFUs for interactive rooms, cascading to a CDN path for webinars."
+  },
+  {
+   "id": "m4",
+   "title": "Trusting feed GUIDs and URLs",
+   "wrong": "Deduplicate podcast episodes by GUID and fetch whatever URL the feed gives.",
+   "why": "Publishers reuse or change GUIDs, and an attacker-supplied URL can target internal addresses (SSRF).",
+   "fix": "Use multi-signal identity and an SSRF-safe fetch proxy with pinned, validated IPs."
+  },
+  {
+   "id": "m5",
+   "title": "One SQL row per live viewer",
+   "wrong": "Update a row or counter for every join and heartbeat.",
+   "why": "Tens of millions of viewers make that the bottleneck, and counts need not be exact.",
+   "fix": "Emit sampled events and keep expiring session sketches aggregated per region."
+  }
+ ],
+ "quiz": [
+  {
+   "id": "q1",
+   "type": "tf",
+   "kind": "concept",
+   "difficulty": 1,
+   "prompt": "The repo's live-streaming design delivers media to tens of millions of viewers over a WebRTC SFU.",
+   "answer": false,
+   "explain": "It uses low-latency HLS/DASH over HTTPS through a CDN for massive fan-out; sub-second interactive cases need a different SFU design.",
+   "hint": "What does a CDN cache?"
+  },
+  {
+   "id": "q2",
+   "type": "mcq",
+   "kind": "concept",
+   "difficulty": 1,
+   "prompt": "Why does the conferencing design forward media through an SFU instead of a CDN?",
+   "options": [
+    "CDNs cannot carry video",
+    "SFUs are cheaper than CDNs",
+    "Interaction needs under 300 ms round trip, so media is forwarded live per subscriber instead of cached as segments",
+    "SFUs transcode every stream into one layout"
+   ],
+   "answer": 2,
+   "explain": "Segment-based delivery adds seconds of latency. The SFU forwards the right simulcast layer in real time without mixing.",
+   "wrong": {
+    "0": "CDNs carry HLS/DASH video fine; the issue is latency.",
+    "1": "SFU egress is a major cost driver in the note.",
+    "3": "That describes an MCU; the note explicitly chooses an SFU, not MCU composition."
+   },
+   "hint": "Think about segment durations."
+  },
+  {
+   "id": "q3",
+   "type": "mcq",
+   "kind": "code",
+   "difficulty": 2,
+   "prompt": "Using the lesson's next_bitrate, what is returned?",
+   "code": {
+    "lang": "python",
+    "code": "ladder = [400, 800, 1500, 3000, 6000]\nprint(next_bitrate(ladder, 4000, 10, 1500))"
+   },
+   "options": [
+    "3000",
+    "1500",
+    "800",
+    "6000"
+   ],
+   "answer": 1,
+   "explain": "Safe bandwidth is 3,000 kbps so 3,000 fits, but the buffer (10 s) is under 15 s, so the player holds the current 1,500.",
+   "wrong": {
+    "0": "That ignores the rule against stepping up on a buffer under 15 s.",
+    "2": "Nothing forces a step down; the buffer is above 5 s.",
+    "3": "6,000 exceeds the safe budget of 3,000."
+   },
+   "hint": "Buffer is between 5 and 15 seconds."
+  },
+  {
+   "id": "q4",
+   "type": "mcq",
+   "kind": "debug",
+   "difficulty": 3,
+   "prompt": "After a failover, viewers see old and new content flicker. What is the bug in this publisher?",
+   "code": {
+    "lang": "python",
+    "code": "def publish(manifest, part, current_epoch):\n    key = (part.stream, part.epoch, part.seq)\n    origin.put_if_absent(key, part.bytes)\n    manifest.append(key)"
+   },
+   "options": [
+    "put_if_absent should overwrite",
+    "The manifest needs a lock",
+    "Keys should not include the sequence",
+    "It never checks part.epoch against current_epoch, so a stale pipeline can append"
+   ],
+   "answer": 3,
+   "explain": "The note requires `part.epoch == currentEpoch` before publishing. Without the fence, a recovered old pipeline advances the live manifest.",
+   "wrong": {
+    "0": "Immutable put-if-absent is correct and deliberate.",
+    "1": "A lock does not tell stale from current publishers.",
+    "2": "The sequence is part of the immutable key in the note."
+   },
+   "hint": "Who is allowed to advance the manifest?"
+  },
+  {
+   "id": "q5",
+   "type": "multi",
+   "kind": "concept",
+   "difficulty": 2,
+   "prompt": "Which statements match the VOD design? Select all that apply.",
+   "options": [
+    "Manifests are immutable; publication changes only a metadata pointer",
+    "A video is marked READY only when every required artifact is SUCCEEDED and checksum-verified",
+    "A stale transcode task republishes the old generation if it finishes late",
+    "Entitlement is checked before signed playback access is issued"
+   ],
+   "answer": [
+    0,
+    1,
+    3
+   ],
+   "explain": "These are the finalize, publish and playback-session rules. Generation checks cancel stale tasks.",
+   "wrong": {
+    "2": "A task whose generation no longer matches is cancelled and publication is blocked."
+   },
+   "hint": "One option describes the failure the design prevents."
+  },
+  {
+   "id": "q6",
+   "type": "short",
+   "kind": "concept",
+   "difficulty": 2,
+   "prompt": "What is the fencing token called that the live design assigns to the active ingest pipeline? (one word)",
+   "accept": [
+    "epoch"
+   ],
+   "modelAnswer": "The epoch. Only the current epoch may advance manifest progress.",
+   "explain": "Epoch plus discontinuity markers make failover recoverable without letting a stale pipeline corrupt the live timeline.",
+   "hint": "It increments on every promotion."
+  },
+  {
+   "id": "q7",
+   "type": "mcq",
+   "kind": "scenario",
+   "difficulty": 2,
+   "prompt": "In a running meeting a signaling instance crashes. What happens to participants already talking?",
+   "options": [
+    "Their media continues; only topology changes and reconnects are blocked until clients reconnect for control",
+    "Everyone is disconnected immediately",
+    "The SFU stops forwarding until signaling returns",
+    "The recorder takes over their audio"
+   ],
+   "answer": 0,
+   "explain": "Signaling and media are separate; established RTP through the SFU continues. Clients reconnect for control changes.",
+   "wrong": {
+    "1": "The note says existing media continues.",
+    "2": "The SFU forwards packets without calling signaling per packet.",
+    "3": "The recorder is a subscriber, not a failover path."
+   },
+   "hint": "Which plane did the crash hit?"
+  },
+  {
+   "id": "q8",
+   "type": "mcq",
+   "kind": "scenario",
+   "difficulty": 2,
+   "prompt": "A podcast feed returns 304 Not Modified. What does the poller do?",
+   "options": [
+    "Re-parse the stored copy and publish duplicates",
+    "Delete the show until the next 200",
+    "Keep the catalog, reset the failure counter and lengthen the poll interval (1.25x up to a cap)",
+    "Immediately retry with a shorter interval"
+   ],
+   "answer": 2,
+   "explain": "A 304 updates scheduling only. The interval grows so quiet feeds are polled less often.",
+   "wrong": {
+    "0": "Nothing changed, so nothing is parsed.",
+    "1": "A 304 is a healthy response, not a removal signal.",
+    "3": "That would waste fetches on a feed that has not changed."
+   },
+   "hint": "A 304 means no change."
+  },
+  {
+   "id": "q9",
+   "type": "mcq",
+   "kind": "scenario",
+   "difficulty": 2,
+   "prompt": "50 million live viewers watch two-second segments. Roughly how many segment requests per second does that imply, mostly absorbed at CDN edges?",
+   "options": [
+    "12.5 million",
+    "50 million",
+    "100 million",
+    "25 million"
+   ],
+   "answer": 3,
+   "explain": "50,000,000 / 2 s = 25,000,000 requests per second, as in the live note.",
+   "wrong": {
+    "0": "That would be four-second segments.",
+    "1": "That would be one-second segments.",
+    "2": "That would be half-second units, which is the part size, not the segment size."
+   },
+   "hint": "One request per viewer per segment."
+  },
+  {
+   "id": "q10",
+   "type": "tf",
+   "kind": "concept",
+   "difficulty": 2,
+   "prompt": "In the podcast progress design, an update whose position is lower than the stored one must be rejected.",
+   "answer": false,
+   "explain": "Ordering is by logical time and device ID. An explicit rewind carries a newer logical version and must be accepted.",
+   "hint": "What orders updates, position or logical clock?"
+  }
+ ],
+ "exercises": [
+  {
+   "id": "e1",
+   "title": "Size a conferencing fleet",
+   "difficulty": 1,
+   "kind": "concept",
+   "objective": "Reproduce the conferencing capacity arithmetic for new inputs.",
+   "concepts": [
+    "SFU egress",
+    "capacity"
+   ],
+   "statement": "600,000 concurrent participants in rooms of 8. Each publishes 2 Mbps and receives seven 1 Mbps streams. Compute SFU ingress, SFU egress and the number of rooms. Then say how many SFU-Gbps you should provision if each SFU runs at most 65% utilised.",
+   "hints": [
+    "Ingress is participants times publish rate.",
+    "Egress is participants times streams received times rate.",
+    "Divide by 0.65 for headroom."
+   ],
+   "expected": "1.2 Tbps ingress, 4.2 Tbps egress, 75,000 rooms.",
+   "checklist": [
+    "I used decimal units",
+    "I separated ingress and egress",
+    "I applied headroom"
+   ],
+   "solution": [
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "p = 600_000\ningress_tbps = p * 2 / 1e6\negress_tbps = p * 7 * 1 / 1e6\nprint(ingress_tbps, egress_tbps, p // 8)\nassert (ingress_tbps, egress_tbps, p // 8) == (1.2, 4.2, 75_000)\nprint(\"provision egress Tbps at 65%:\", round(egress_tbps / 0.65, 2))\nassert round(egress_tbps / 0.65, 2) == 6.46"
+    }
+   ],
+   "explanation": "Egress dominates because every participant receives many streams. Headroom lets the fleet absorb layer switches and evacuations, as the note advises.",
+   "extra": "How does TURN relay change the total?"
+  },
+  {
+   "id": "e2",
+   "title": "Cap the ladder",
+   "difficulty": 2,
+   "kind": "implementation",
+   "objective": "Extend the ABR function with a device cap.",
+   "concepts": [
+    "ABR",
+    "device budget"
+   ],
+   "statement": "Add a `max_kbps` parameter to the lesson's `next_bitrate` so that no rendition above the device's decode budget is ever chosen, even if bandwidth allows it. Write assertions for a 4K ladder on a 1080p-only device.",
+   "starter": {
+    "lang": "python",
+    "code": "def next_bitrate(ladder_kbps, throughput_kbps, buffer_s, current_kbps, max_kbps):\n    # your code here\n    pass"
+   },
+   "hints": [
+    "Filter the ladder before choosing.",
+    "Apply the buffer rules afterwards."
+   ],
+   "expected": "Never returns a bitrate above max_kbps (unless the lowest rung is above it).",
+   "checklist": [
+    "Cap applied before selection",
+    "Buffer rules preserved",
+    "Tested a capped case"
+   ],
+   "solution": [
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "def next_bitrate(ladder_kbps, throughput_kbps, buffer_s, current_kbps, max_kbps):\n    allowed = [b for b in sorted(ladder_kbps) if b <= max_kbps] or [min(ladder_kbps)]\n    safe = throughput_kbps * 0.75\n    budget = safe * 0.7 if buffer_s < 5 else safe\n    fits = [b for b in allowed if b <= budget]\n    nxt = fits[-1] if fits else allowed[0]\n    if buffer_s >= 5 and nxt > current_kbps and buffer_s < 15:\n        nxt = current_kbps\n    return nxt\n\n\nladder = [800, 1500, 3000, 6000, 15000]          # 15000 is the 4K rung\nassert next_bitrate(ladder, 40000, 30, 6000, max_kbps=6000) == 6000   # plenty of bandwidth, device capped\nassert next_bitrate(ladder, 4000, 30, 1500, max_kbps=6000) == 3000\nassert next_bitrate(ladder, 4000, 3, 3000, max_kbps=6000) == 1500\nprint(\"ok\")"
+    }
+   ],
+   "explanation": "The conferencing note takes a minimum of network, device decode and policy budgets; ABR for VOD benefits from the same device filter (the note filters candidates to device-compatible renditions).",
+   "extra": "What should happen when the cap is below the lowest rung?"
+  },
+  {
+   "id": "e3",
+   "title": "Flicker after failover",
+   "difficulty": 3,
+   "kind": "debug",
+   "objective": "Add fencing to a live manifest publisher and prove it with a test.",
+   "concepts": [
+    "epoch fencing",
+    "manifest"
+   ],
+   "statement": "After a primary ingest failure, viewers briefly see old content again. The backup took epoch 2, but the old pipeline recovered and kept publishing. The code below has no fencing. Fix `publish`, and show a stale epoch-1 part is rejected after epoch 2 begins.",
+   "starter": {
+    "lang": "python",
+    "code": "class Manifest:\n    def __init__(self):\n        self.entries = []\n\n    def publish(self, part_epoch, seq, current_epoch):\n        self.entries.append((part_epoch, seq))\n        return \"OK\""
+   },
+   "hints": [
+    "Compare part_epoch with current_epoch before touching state.",
+    "What should a stale publisher get back?"
+   ],
+   "expected": "Stale parts return FENCED and leave entries unchanged.",
+   "checklist": [
+    "Fence check first",
+    "State unchanged on rejection",
+    "Test with epoch 1 after epoch 2"
+   ],
+   "solution": [
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "class Manifest:\n    def __init__(self):\n        self.entries = []\n\n    def publish(self, part_epoch, seq, current_epoch):\n        if part_epoch != current_epoch:\n            return \"FENCED\"\n        self.entries.append((part_epoch, seq))\n        return \"OK\"\n\n\nm = Manifest()\nassert m.publish(1, 0, 1) == \"OK\"\nassert m.publish(2, 1, 2) == \"OK\"        # backup promoted\nbefore = list(m.entries)\nassert m.publish(1, 2, 2) == \"FENCED\"    # recovered old pipeline\nassert m.entries == before\nprint(\"ok\")"
+    }
+   ],
+   "explanation": "Without the check, any holder of valid credentials can advance the timeline. The note adds that the epoch cache is consulted per media frame, and that the manifest also resets for a new epoch with a discontinuity.",
+   "extra": "Why must objects be uploaded before the manifest references them?"
+  },
+  {
+   "id": "e4",
+   "title": "Make progress sync order-independent",
+   "difficulty": 2,
+   "kind": "implementation",
+   "objective": "Implement last-writer-wins progress with idempotent retries.",
+   "concepts": [
+    "logical clock",
+    "idempotency"
+   ],
+   "statement": "Implement `merge(row, cmd)` where row and cmd have `logical_time` and `device_id`. The higher `(logical_time, device_id)` wins. Prove that applying three commands in any order gives the same row.",
+   "starter": {
+    "lang": "python",
+    "code": "def merge(row, cmd):\n    # your code here\n    pass"
+   },
+   "hints": [
+    "Python compares tuples lexicographically.",
+    "Return the existing row when the command loses."
+   ],
+   "expected": "All 6 orderings give one result.",
+   "checklist": [
+    "Tuple comparison used",
+    "Deterministic tie-break on device_id",
+    "Tested all permutations"
+   ],
+   "solution": [
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "from itertools import permutations\n\n\ndef merge(row, cmd):\n    if (cmd[\"logical_time\"], cmd[\"device_id\"]) > (row[\"logical_time\"], row[\"device_id\"]):\n        return {\"position_ms\": cmd[\"position_ms\"], \"logical_time\": cmd[\"logical_time\"], \"device_id\": cmd[\"device_id\"]}\n    return row\n\n\ncmds = [\n    {\"position_ms\": 500, \"logical_time\": 3, \"device_id\": \"phone\"},\n    {\"position_ms\": 100, \"logical_time\": 3, \"device_id\": \"tablet\"},\n    {\"position_ms\": 900, \"logical_time\": 2, \"device_id\": \"web\"},\n]\nresults = set()\nfor order in permutations(cmds):\n    row = {\"position_ms\": 0, \"logical_time\": 0, \"device_id\": \"\"}\n    for c in order:\n        row = merge(row, c)\n    results.add((row[\"position_ms\"], row[\"logical_time\"], row[\"device_id\"]))\nprint(results)\nassert len(results) == 1"
+    }
+   ],
+   "explanation": "A total order on updates makes the merge commutative, so devices converge. The note also remembers applied event IDs so retries are idempotent.",
+   "extra": "Why is position alone not a safe ordering key?"
+  },
+  {
+   "id": "e5",
+   "title": "Design a town hall",
+   "difficulty": 3,
+   "kind": "design",
+   "objective": "Choose delivery paths for a mixed interactive and broadcast event.",
+   "concepts": [
+    "cascade",
+    "LL-HLS",
+    "SFU"
+   ],
+   "statement": "A company runs a town hall: 6 presenters who talk to each other, 40,000 employees watching in three regions, and an audience Q&A where a few employees go on stage. Choose the media paths for presenters, audience and Q&A speakers, say what you record, and name the main failure to design for.",
+   "hints": [
+    "The conferencing note covers webinars in section 10.",
+    "Audience latency can be seconds; presenter latency cannot.",
+    "Recording must not interrupt live media."
+   ],
+   "expected": "Presenters on an SFU; audience via cascaded SFU or LL-HLS/CDN; Q&A speakers join the SFU; recorder is a bot.",
+   "checklist": [
+    "Interactive and broadcast paths separated",
+    "Cascade selected tracks once per region",
+    "Recorder isolated from live media",
+    "A named failure and its response"
+   ],
+   "solution": [
+    {
+     "t": "md",
+     "text": "- **Presenters (6):** one regional SFU room, simulcast/SVC, small enough for one SFU for low latency.\n- **Audience (40,000):** not WebRTC subscribers. Per the note, feed the presenters' tracks to a cascaded SFU or a low-latency streaming/CDN path so egress is cached, not forwarded per viewer. Cascade selected tracks once per region.\n- **Q&A speakers:** promote through the join-token role to publish into the presenter SFU room; they become presenters for the duration.\n- **Recording:** an authorised recorder bot subscribes and writes segments plus timeline metadata; failure marks a gap and never stops the room.\n- **Main failure:** SFU loss. The room service assigns a replacement and clients rejoin with a new transport epoch so stale packets and signaling are ignored. Run SFUs at 60 to 70% so evacuation fits."
+    }
+   ],
+   "explanation": "It uses the conferencing note's webinar guidance and the live note's CDN fan-out, keeping the interactive path small and the broadcast path cacheable.",
+   "extra": "What would you change if the audience also needed to speak at random?"
+  }
+ ],
+ "interview": [
+  {
+   "id": "i1",
+   "level": 1,
+   "type": "conceptual",
+   "question": "Walk through how a video goes from upload to playback in a VOD platform.",
+   "hint": "Control plane, DAG, immutable output, signed access.",
+   "answer": "The client uploads directly to quarantine storage via a short-lived multipart URL. Completion flips metadata and writes an outbox event. A workflow probes and scans, transcodes aligned renditions, packages HLS/DASH segments and manifests, and runs quality control. Finalization marks the generation READY only when all required artifacts are verified. Publishing moves a pointer. Playback checks entitlement and returns short-lived signed CDN access; the player adapts bitrate.",
+   "keyPoints": [
+    "Direct upload to quarantine",
+    "Idempotent leased DAG",
+    "Aligned renditions",
+    "Finalize then publish pointer",
+    "Signed short-lived access"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Upload through the API server, transcode synchronously, serve from the app server.",
+     "why": "It ties large bytes to the control plane and cannot scale egress; the design separates planes and uses a CDN."
+    }
+   ],
+   "followups": [
+    {
+     "q": "How do retries stay safe?",
+     "a": "Queue delivery is at least once; conditional transitions and deterministic immutable outputs make a repeat harmless."
+    },
+    {
+     "q": "How do you handle delete during processing?",
+     "a": "Generation and tombstone checks cancel stale tasks and block publication."
+    }
+   ]
+  },
+  {
+   "id": "i2",
+   "level": 2,
+   "type": "conceptual",
+   "question": "How does adaptive bitrate streaming work, and what are its trade-offs?",
+   "hint": "Segments, renditions, buffer.",
+   "answer": "The encoder produces several renditions with aligned keyframes and equal-duration segments, listed in a manifest. The player measures throughput (smoothed), keeps a safety margin, and picks the highest rendition that fits, lowering quickly when the buffer is thin and raising only when the buffer is healthy. More renditions improve fit but increase compute and storage; rare formats can be generated on demand.",
+   "keyPoints": [
+    "Aligned segments for clean switching",
+    "Throughput estimate with margin",
+    "Buffer-based guards",
+    "Ladder cost trade-off"
+   ],
+   "commonWrong": [
+    {
+     "answer": "The server pushes the right quality to each client.",
+     "why": "The player decides from its own measurements; the server only offers the ladder."
+    }
+   ],
+   "followups": [
+    {
+     "q": "Why four to six second segments for VOD?",
+     "a": "A balance of request overhead, start and switch latency, and encoding efficiency; live constraints do not apply."
+    }
+   ]
+  },
+  {
+   "id": "i3",
+   "level": 3,
+   "type": "scenario",
+   "question": "Your live stream's primary ingest dies and the backup takes over, but viewers see time jump and sometimes duplicated video. Explain the design that prevents this.",
+   "hint": "Fencing token and discontinuity.",
+   "answer": "Each active ingest has an epoch. Only parts with the current epoch advance the manifest; the coordinator promotes the backup after lease expiry, increments the epoch, starts from the latest keyframe and writes a discontinuity marker. Old-epoch parts are rejected, and objects are written before they are referenced. Players handle discontinuities by resetting timestamp and codec state.",
+   "keyPoints": [
+    "Lease expiry before promotion",
+    "Epoch increment",
+    "Reject stale epoch",
+    "Discontinuity marker",
+    "Objects before manifest pointer"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Run both pipelines and let the CDN pick the newest part.",
+     "why": "The CDN cannot tell stale from current; without fencing, the timeline can interleave."
+    }
+   ],
+   "followups": [
+    {
+     "q": "What if a part is missing?",
+     "a": "Hold briefly for late parts, then emit a discontinuity rather than stalling."
+    },
+    {
+     "q": "How is it tested?",
+     "a": "Chaos tests kill ingest, packager and coordinator at part boundaries; reconciliation checks that manifests reference existing checksummed objects."
+    }
+   ]
+  },
+  {
+   "id": "i4",
+   "level": 2,
+   "type": "conceptual",
+   "question": "Why use an SFU for video conferencing instead of mesh or an MCU?",
+   "hint": "Uplink, server cost, flexibility.",
+   "answer": "Mesh makes each participant upload a copy per peer, which only works for tiny calls. An MCU decodes and composes everything, which is expensive and inflexible. An SFU receives each stream once (with simulcast or SVC layers) and forwards a suitable layer per subscriber, preserving quality and per-receiver adaptation. Costs: egress, packet processing and a media trust boundary because the SFU normally sees decryptable media.",
+   "keyPoints": [
+    "Mesh uplink growth",
+    "SFU forwards without mixing",
+    "Simulcast or SVC layers",
+    "Egress dominated cost",
+    "Trust boundary"
+   ],
+   "commonWrong": [
+    {
+     "answer": "SFUs transcode to the lowest common denominator.",
+     "why": "That is MCU-like composition; an SFU forwards selected layers."
+    }
+   ],
+   "followups": [
+    {
+     "q": "What happens at large scale?",
+     "a": "Cascade SFUs and send selected tracks once between regions; webinars can use a CDN path for the audience."
+    },
+    {
+     "q": "What about end-to-end encryption?",
+     "a": "Insertable-stream E2EE hides media from the SFU but complicates recording, moderation and key management."
+    }
+   ]
+  },
+  {
+   "id": "i5",
+   "level": 3,
+   "type": "coding",
+   "question": "Design the polling scheduler for 10 million podcast feeds.",
+   "hint": "Rate first, then adaptivity, then politeness.",
+   "answer": "At a six-hour average interval, 10M feeds is about 463 fetches/s. Use conditional GET with ETag and Last-Modified; a 304 grows the interval by 1.25x to a cap; a change sets the interval to half the observed change gap; failures back off exponentially with full jitter. Leases make a dead worker's poll retry; cap per-origin concurrency; fetch through an SSRF-safe proxy and parse in a sandbox.",
+   "keyPoints": [
+    "Rate arithmetic",
+    "Conditional GET",
+    "Adaptive interval with jitter",
+    "Per-host fairness",
+    "SSRF-safe fetch and sandbox parse"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Poll every feed every five minutes.",
+     "why": "That is about 33,000 fetches/s and hammers publishers; adaptive polling reserves speed for active feeds."
+    }
+   ],
+   "followups": [
+    {
+     "q": "How do you dedupe episodes?",
+     "a": "Normalised GUID, enclosure URL, then a guarded fingerprint; ambiguous cases become new records for later reconciliation."
+    }
+   ]
+  },
+  {
+   "id": "i6",
+   "level": 3,
+   "type": "scenario",
+   "question": "A CDN has a regional outage during a major live event. What do you do?",
+   "hint": "Multi-CDN, shields, never overload the alternate.",
+   "answer": "Route playback sessions to another CDN using real-user QoE, capacity and cost, and return backup base URLs so players retry. Regional shields and request coalescing keep origins from synchronized misses; immutable cached parts continue to be served. Never redirect more traffic into an already saturated alternate. Shed telemetry, thumbnails and chat before media, and optionally replicate live parts to multiple origins when the event risk justifies it.",
+   "keyPoints": [
+    "Multi-CDN routing",
+    "Backup URLs",
+    "Shields and coalescing",
+    "Do not overload the alternate",
+    "Shed non-media first"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Send all traffic to the next CDN immediately.",
+     "why": "The note warns against redirecting more traffic into an already saturated alternate."
+    }
+   ],
+   "followups": []
+  }
+ ],
+ "flashcards": [
+  {
+   "id": "f1",
+   "kind": "concept",
+   "front": "Why immutable segment keys?",
+   "back": "Changing a pointer after validation never exposes a half-written object, and CDNs can cache forever."
+  },
+  {
+   "id": "f2",
+   "kind": "definition",
+   "front": "Epoch (live)",
+   "back": "Fencing token for the active ingest; only the current epoch may advance the manifest."
+  },
+  {
+   "id": "f3",
+   "kind": "concept",
+   "front": "VOD generation fencing?",
+   "back": "Tasks and publications check the video's current generation, so stale jobs after replace or delete are cancelled."
+  },
+  {
+   "id": "f4",
+   "kind": "concept",
+   "front": "50M viewers x 3 Mbps?",
+   "back": "150 Tbps of edge egress."
+  },
+  {
+   "id": "f5",
+   "kind": "concept",
+   "front": "50M viewers on 2 s segments?",
+   "back": "25 million segment requests per second, absorbed by CDN edges."
+  },
+  {
+   "id": "f6",
+   "kind": "definition",
+   "front": "SFU",
+   "back": "Selective Forwarding Unit: forwards a chosen layer of each track to each subscriber without mixing."
+  },
+  {
+   "id": "f7",
+   "kind": "concept",
+   "front": "Layer switch policy?",
+   "back": "Upgrade slowly (hysteresis and keyframe), downgrade immediately."
+  },
+  {
+   "id": "f8",
+   "kind": "concept",
+   "front": "What does a 304 do in podcast polling?",
+   "back": "Updates scheduling only and lengthens the poll interval (1.25x up to a cap)."
+  },
+  {
+   "id": "f9",
+   "kind": "concept",
+   "front": "Why not trust podcast GUIDs alone?",
+   "back": "Publishers reuse or change them; match on GUID, enclosure and a guarded fingerprint."
+  },
+  {
+   "id": "f10",
+   "kind": "concept",
+   "front": "Podcast progress ordering?",
+   "back": "Greatest (logical_time, device_id) wins; applied event IDs make retries idempotent."
+  },
+  {
+   "id": "f11",
+   "kind": "concept",
+   "front": "Live chat failure effect on media?",
+   "back": "None: chat, counts and archive are separate failure domains."
+  }
+ ]
+}

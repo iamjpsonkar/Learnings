@@ -1,0 +1,1199 @@
+{
+ "id": "sd-feature-flags-experimentation",
+ "summary": "One idea in three systems: author immutable versioned config, ship signed snapshots to SDKs, evaluate locally with stable hash bucketing, and measure experiments from exposure events.",
+ "minutes": 45,
+ "tags": [
+  "feature flags",
+  "configuration",
+  "experimentation",
+  "hashing",
+  "snapshots",
+  "a/b testing"
+ ],
+ "sources": [
+  {
+   "path": "SYSTEM_DESIGN/system-design-examples/59-feature-flag-platform/README.md",
+   "note": "Scope and trade-off"
+  },
+  {
+   "path": "SYSTEM_DESIGN/system-design-examples/59-feature-flag-platform/SOLUTION.md",
+   "note": "Snapshots, evaluation, bucketing, SDK failure semantics, capacity"
+  },
+  {
+   "path": "SYSTEM_DESIGN/system-design-examples/60-experimentation-platform/README.md",
+   "note": "Scope and trade-off"
+  },
+  {
+   "path": "SYSTEM_DESIGN/system-design-examples/60-experimentation-platform/SOLUTION.md",
+   "note": "Assignment vs exposure, layers, metrics, SRM, power formula, capacity"
+  },
+  {
+   "path": "SYSTEM_DESIGN/system-design-examples/08-configuration-service/README.md",
+   "note": "Scope and trade-off"
+  },
+  {
+   "path": "SYSTEM_DESIGN/system-design-examples/08-configuration-service/SOLUTION.md",
+   "note": "Signed snapshots, atomic swap, rollout, precedence, secrets, capacity"
+  }
+ ],
+ "recap": {
+  "summary": "Flags, configuration and experiments share one pattern: a strongly controlled authoring plane produces immutable, validated, signed, versioned snapshots; SDKs verify them, swap them atomically and evaluate locally from last-known-good state. They differ in what they optimise: kill-switch speed, safe config rollout, or statistical validity.",
+  "keyPoints": [
+   "The platform distributes changes; it does not serve every evaluation. Evaluation is local and in process.",
+   "Snapshots are immutable and sequences only increase; rollback is a new, higher version pointing at older semantics.",
+   "An SDK verifies checksum, signature, schema and compatibility, builds the new object, then swaps one pointer.",
+   "A delta with a base sequence mismatch is discarded and a full snapshot is fetched.",
+   "Stable percentage rollout hashes tenant, environment, flag key, salt and subject into a fixed bucket space; weights become ranges, so expanding a rollout keeps existing users in.",
+   "Assignment is not exposure: analysis starts from the first valid exposure, not from the assignment lookup.",
+   "Sample ratio mismatch blocks efficacy conclusions; investigate instead of deleting rows.",
+   "Rule visibility, secrets and authorisation: client-side rules are visible, so privileged decisions stay on the server, and a flag never replaces backend authorisation."
+  ],
+  "definitions": [
+   {
+    "term": "Snapshot",
+    "meaning": "An immutable, checksummed and signed bundle of compiled flags or config that an SDK activates as a whole."
+   },
+   {
+    "term": "Last-known-good",
+    "meaning": "The most recent verified snapshot, persisted so an SDK keeps working when the control plane or network is down."
+   },
+   {
+    "term": "Sticky bucketing",
+    "meaning": "Mapping a subject to a stable bucket via a hash so the same subject always gets the same variation without storing assignments."
+   },
+   {
+    "term": "Exposure",
+    "meaning": "An event emitted when a flag or experiment value actually influenced what the subject saw or ran."
+   },
+   {
+    "term": "Sample ratio mismatch (SRM)",
+    "meaning": "Observed assignment or exposure proportions differ from the planned ones by more than chance, signalling an invalid experiment."
+   },
+   {
+    "term": "Layer",
+    "meaning": "A partition of the subject space so each subject is in at most one of several conflicting experiments."
+   }
+  ]
+ },
+ "sections": [
+  {
+   "id": "intro",
+   "kind": "intro",
+   "title": "Three systems, one pattern",
+   "level": "beginner",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "The repo has three worked designs that look different but share a skeleton:\n\n- **Feature Flag Platform** (example 59): author flags, target cohorts, evaluate locally, keep kill switches.\n- **Configuration Service** (example 08): validate, version, audit and safely roll out dynamic config to large fleets.\n- **Experimentation Platform** (example 60): assign users consistently, record exposure, compute guarded metrics and detect invalid experiments.\n\nIn all three the answer to *how does the app read it* is the same: **it never asks the service per request**. The service distributes versioned artifacts and the SDK reads from memory."
+    },
+    {
+     "t": "callout",
+     "tone": "note",
+     "text": "Sections marked *repo* follow `SOLUTION.md` in the three example folders. Sections marked *supplement* add background (for example the runnable Python and chi-square arithmetic) that the repo does not spell out.",
+     "title": "How to read this lesson"
+    }
+   ]
+  },
+  {
+   "id": "why",
+   "kind": "why",
+   "title": "Why they are different problems",
+   "level": "beginner",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "The same plumbing serves three goals with different priorities. Knowing which goal you are designing for decides the trade-offs."
+    },
+    {
+     "t": "compare",
+     "title": "Flag vs config vs experiment",
+     "columns": [
+      "Feature flag",
+      "Configuration",
+      "Experiment"
+     ],
+     "rows": [
+      {
+       "label": "Main question",
+       "cells": [
+        "Should this code path run for this subject?",
+        "What value should this setting have right now?",
+        "Does variant B change a metric versus A?"
+       ]
+      },
+      {
+       "label": "Decision granularity",
+       "cells": [
+        "Per subject, per request",
+        "Per scope (service, region, env)",
+        "Per randomisation unit, frozen for the test"
+       ]
+      },
+      {
+       "label": "What must be fast",
+       "cells": [
+        "Kill switch: under 5 s for connected server SDKs",
+        "Canary under 10 s, global under 5 min",
+        "Assignment p99 under 1 ms locally"
+       ]
+      },
+      {
+       "label": "What must never break",
+       "cells": [
+        "Safe default when anything fails",
+        "Never a partial or invalid snapshot",
+        "Statistical validity and reproducibility"
+       ]
+      },
+      {
+       "label": "Repo trade-off",
+       "cells": [
+        "Local eval is fast and resilient but exposes rules to clients",
+        "Fast global rollout vs bigger blast radius",
+        "Client assignment is fast but easier to tamper with"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "shared",
+   "kind": "concepts",
+   "title": "The shared architecture",
+   "level": "beginner",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Every design splits into a **control plane** (humans and automation change things, strongly consistent, audited) and a **data plane** (SDKs evaluate, eventually consistent, exposing their snapshot version and age). Click each node for its job."
+    },
+    {
+     "t": "diagram",
+     "title": "Control plane to data plane",
+     "direction": "LR",
+     "nodes": [
+      {
+       "id": "author",
+       "label": "Author / CI",
+       "detail": "Edits flags, config or experiments against an expected version with a reason.",
+       "group": "control"
+      },
+      {
+       "id": "validate",
+       "label": "Validator and compiler",
+       "detail": "Type-checks, resolves references, rejects cycles, runs cross-language golden vectors.",
+       "group": "control"
+      },
+      {
+       "id": "approve",
+       "label": "Approval",
+       "detail": "Environment-specific approval; two-person approval for sensitive keys in the config design.",
+       "group": "control"
+      },
+      {
+       "id": "store",
+       "label": "Versioned store",
+       "detail": "Transactional store of immutable versions; publication writes the version and an outbox record atomically.",
+       "group": "control"
+      },
+      {
+       "id": "sign",
+       "label": "Snapshot builder",
+       "detail": "Creates checksummed, signed snapshots or ordered deltas.",
+       "group": "control"
+      },
+      {
+       "id": "relay",
+       "label": "Regional relays / CDN",
+       "detail": "Cache each snapshot once and fan it out; streaming notifications plus polling fallback.",
+       "group": "dist"
+      },
+      {
+       "id": "sdk",
+       "label": "SDK cache and evaluator",
+       "detail": "Verifies, atomically swaps and evaluates in process from last-known-good.",
+       "group": "data"
+      },
+      {
+       "id": "events",
+       "label": "Event buffer",
+       "detail": "Bounded, batched, sampled exposure and diagnostic events; dropped before app traffic is hurt.",
+       "group": "data"
+      }
+     ],
+     "edges": [
+      [
+       "author",
+       "validate"
+      ],
+      [
+       "validate",
+       "approve"
+      ],
+      [
+       "approve",
+       "store"
+      ],
+      [
+       "store",
+       "sign"
+      ],
+      [
+       "sign",
+       "relay"
+      ],
+      [
+       "relay",
+       "sdk",
+       "snapshot / delta"
+      ],
+      [
+       "sdk",
+       "events",
+       "async"
+      ]
+     ],
+     "caption": "Condensed from the architecture sketches in examples 59 and 08 and 60."
+    },
+    {
+     "t": "md",
+     "text": "Two invariants carry the whole design. **Immutability:** versions and snapshots never change, and rollback publishes a new higher sequence. **Atomic activation:** an SDK is on the old complete version or the new complete version, never a mix."
+    }
+   ]
+  },
+  {
+   "id": "bucketing",
+   "kind": "how",
+   "title": "Stable percentage rollout",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "To roll a flag out to 10% of users without storing who is in, hash the subject. The repo's flag design uses `SHA256(tenant + environment + flag key + salt + canonical subject)`, takes the first 64 bits, and reduces mod 100000. Rollout weights are non-overlapping ranges of `[0, 100000)` that sum to 100000. The configuration design does the same with `mod 10_000` basis points."
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "import hashlib\n\nSPACE = 100000   # the repo's flag design buckets into [0, 100000)\n\n\ndef bucket(tenant, env, flag_key, salt, subject, space=SPACE):\n    \"\"\"Deterministic bucket: first 64 bits of SHA-256 of the material, mod space.\"\"\"\n    material = \"|\".join([tenant, env, flag_key, salt, subject])\n    digest = hashlib.sha256(material.encode(\"utf-8\")).digest()\n    return int.from_bytes(digest[:8], \"big\") % space\n\n\ndef in_rollout(percent, *key_parts):\n    return bucket(*key_parts) < percent * SPACE // 100\n\n\nusers = [f\"user-{i}\" for i in range(SPACE)]\n\n\ndef cohort(percent, flag=\"checkout-v2\", salt=\"s1\"):\n    return {u for u in users if in_rollout(percent, \"t1\", \"prod\", flag, salt, u)}\n\n\nten, fifty = cohort(10), cohort(50)\nprint(\"10% cohort size:\", len(ten))\nprint(\"50% cohort size:\", len(fifty))\nassert 9500 <= len(ten) <= 10500          # about 10% (binomial noise is ~95)\nassert ten <= fifty                        # expanding never removes anyone\nassert cohort(10) == ten                   # same inputs, same answer, every time\n\nother_flag = cohort(10, flag=\"search-v2\")  # a different flag key -> independent cohort\noverlap = len(ten & other_flag)\nprint(\"overlap with another flag at 10%:\", overlap, \"(independent would be about 1000)\")\nassert overlap < 1500\n\nreshuffled = cohort(10, salt=\"s2\")         # changing the salt reshuffles on purpose\nprint(\"kept after salt change:\", len(ten & reshuffled), \"of\", len(ten))\nassert len(ten & reshuffled) < 0.3 * len(ten)\n",
+     "caption": "Runnable bucketing. The \"|\" separator is this lesson's choice so that adjacent fields cannot blur together; the repo only requires one versioned canonical encoding."
+    },
+    {
+     "t": "reveal",
+     "prompt": "Why does the cohort at 10% remain a subset of the cohort at 50%, and why does a different flag key give a nearly independent cohort?",
+     "hint": "Think about what the bucket depends on, and what the percentage changes.",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "The bucket depends only on the hashed material, not on the percentage. A 10% rollout is range `[0, 10000)` and a 50% rollout is `[0, 50000)`, so anyone below 10000 is also below 50000. A different flag key (or salt) changes the hash input, so the buckets are effectively re-drawn. That is why the repo says a stable salt preserves assignment while weights expand, and why different experiments use different salts so cohorts do not correlate by accident."
+      }
+     ]
+    },
+    {
+     "t": "callout",
+     "tone": "warn",
+     "text": "If `bucket_by` is missing from the context the repo returns the allocation's `unbucketed_variation`. Do not hash an empty string: every anonymous user would land in the same bucket and flip together.",
+     "title": "Edge case"
+    }
+   ]
+  },
+  {
+   "id": "sdk-life",
+   "kind": "how",
+   "title": "How an SDK updates safely",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "The SDK path is the heart of the flag and config designs. It boots from a verified disk snapshot, asks for everything after its sequence, and treats anything surprising as a reason to fetch a full snapshot."
+    },
+    {
+     "t": "stepper",
+     "title": "SDK snapshot lifecycle",
+     "steps": [
+      {
+       "title": "Boot from disk",
+       "text": "Load the last verified snapshot from disk (config design: plus safe compiled defaults). Server SDKs may block startup for a bounded deadline; client SDKs use bootstrap or default values immediately.",
+       "highlight": [
+        "sdk"
+       ]
+      },
+      {
+       "title": "Ask for newer versions",
+       "text": "Request everything after the current sequence from the nearest relay. Streaming is an optimisation; periodic polling continues as a fallback.",
+       "highlight": [
+        "relay",
+        "sdk"
+       ]
+      },
+      {
+       "title": "Receive delta or full",
+       "text": "A delta carries a base and a target sequence. Any gap or base mismatch means discard it and fetch the full snapshot.",
+       "highlight": [
+        "relay"
+       ]
+      },
+      {
+       "title": "Verify",
+       "text": "Check signature, checksum, schema and evaluator or SDK version compatibility, and that the version is newer. Reject and keep the old snapshot on any failure.",
+       "highlight": [
+        "sdk"
+       ]
+      },
+      {
+       "title": "Build then swap",
+       "text": "Build the new immutable in-memory object before taking any lock, then swap one pointer. A request captured one reference and never sees half an update.",
+       "highlight": [
+        "sdk"
+       ]
+      },
+      {
+       "title": "Persist and report",
+       "text": "Persist atomically (temp file, fsync, rename) as the new last-known-good and report the active version asynchronously.",
+       "highlight": [
+        "sdk",
+        "events"
+       ]
+      }
+     ],
+     "diagram": {
+      "direction": "LR",
+      "nodes": [
+       {
+        "id": "relay",
+        "label": "Relay",
+        "detail": "Serves signed full snapshots and ordered deltas.",
+        "group": "dist"
+       },
+       {
+        "id": "sdk",
+        "label": "SDK",
+        "detail": "Verifies and swaps in process.",
+        "group": "data"
+       },
+       {
+        "id": "events",
+        "label": "Reports",
+        "detail": "Async version and health reports.",
+        "group": "data"
+       }
+      ],
+      "edges": [
+       [
+        "relay",
+        "sdk"
+       ],
+       [
+        "sdk",
+        "events"
+       ]
+      ]
+     }
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "class SdkCache:\n    \"\"\"In-process snapshot holder. A request grabs one reference and never sees half an update.\"\"\"\n\n    def __init__(self):\n        self.snapshot = {\"sequence\": 0, \"flags\": {}}\n\n    def apply_delta(self, delta):\n        current = self.snapshot\n        if delta[\"base\"] != current[\"sequence\"]:\n            return \"NEED_FULL\"                       # gap or out of order: do not guess\n        flags = dict(current[\"flags\"])               # build the new object first...\n        flags.update(delta[\"changes\"])\n        self.snapshot = {\"sequence\": delta[\"target\"], \"flags\": flags}   # ...then swap one reference\n        return \"APPLIED\"\n\n    def apply_full(self, full):\n        if full[\"sequence\"] > self.snapshot[\"sequence\"]:\n            self.snapshot = full\n            return \"APPLIED\"\n        return \"STALE\"\n\n    def evaluate(self, key, caller_default):\n        flag = self.snapshot[\"flags\"].get(key)\n        if flag is None:\n            return caller_default, \"FLAG_NOT_FOUND\"\n        return flag, \"FALLTHROUGH\"\n\n\nsdk = SdkCache()\nprint(sdk.apply_full({\"sequence\": 10, \"flags\": {\"new-ui\": False}}))                       # APPLIED\nprint(sdk.apply_delta({\"base\": 10, \"target\": 11, \"changes\": {\"new-ui\": True}}))           # APPLIED\nprint(sdk.apply_delta({\"base\": 13, \"target\": 14, \"changes\": {\"new-ui\": False}}))          # NEED_FULL (missed 12, 13)\nprint(sdk.evaluate(\"new-ui\", False))                                                      # (True, 'FALLTHROUGH')\nprint(sdk.evaluate(\"missing\", \"safe\"))                                                    # ('safe', 'FLAG_NOT_FOUND')\nassert sdk.snapshot[\"sequence\"] == 11\n",
+     "caption": "Runnable model of delta, full snapshot, gap detection and safe default. Simplified: no signature or persistence."
+    },
+    {
+     "t": "callout",
+     "tone": "note",
+     "text": "The config design adds a subtle point: if persisting to disk fails after the in-memory swap, the process keeps using the new version until restart, then falls back to the prior disk snapshot. The repo calls this observable but safe.",
+     "title": "Persistence failure"
+    }
+   ]
+  },
+  {
+   "id": "differences",
+   "kind": "concepts",
+   "title": "What changes per system",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "tabs",
+     "tabs": [
+      {
+       "label": "Flags",
+       "blocks": [
+        {
+         "t": "md",
+         "text": "- **Evaluation order:** emergency manifest, flag off, prerequisites, rules in priority order, fallthrough.\n- **Safe defaults:** unknown flag returns the caller default; invalid context returns the flag's `off_variation`. Unknown attributes make a clause false instead of coercing to an empty string.\n- **Stale policy per flag:** last-known-good indefinitely for low-risk UI, or safe-off after a maximum age for security or cost-sensitive features.\n- **Kill switch:** an independently replicated signed manifest forces registered flags to a safe variation even if the normal pipeline is unhealthy."
+        }
+       ]
+      },
+      {
+       "label": "Config",
+       "blocks": [
+        {
+         "t": "md",
+         "text": "- **Draft to publish:** a draft is made against an exact base version; if the base moved, the author rebases and revalidates.\n- **Staged rollout:** cohort by hash, stages such as 0.1%, 1%, 10%, 50%, 100% with minimum observation time and sample size.\n- **Precedence:** one order, for example default < global < environment < region < service < instance override, compiled on the server so clients never merge layers.\n- **Secrets:** config holds a secret reference, never the value."
+        }
+       ]
+      },
+      {
+       "label": "Experiments",
+       "blocks": [
+        {
+         "t": "md",
+         "text": "- **Two hashes:** a layer bucket (one conflicting experiment per subject) and a variant bucket, with distinct salts.\n- **Frozen unit and version:** the randomisation unit is frozen; material changes create a new experiment version.\n- **Exposure anchors analysis:** first valid exposure per subject and version; outcomes count only inside the attribution window after it.\n- **Validity first:** SRM, invariant metrics and A/A tests can block a conclusion."
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "t": "callout",
+     "tone": "warn",
+     "text": "Rules shipped to a browser or mobile client are visible to a determined user. The repo says secret targeting logic and privileged decisions use a server SDK or remote evaluation, and that a feature flag never replaces backend authorisation.",
+     "title": "Local evaluation exposes rules"
+    }
+   ]
+  },
+  {
+   "id": "capacity",
+   "kind": "example",
+   "title": "Capacity arithmetic, computed",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Each note sizes the real bottleneck: distributing and recording, not evaluating. The code recomputes every figure from the notes' assumptions."
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "import math\nfrom statistics import NormalDist\n\nKB, GB, TB = 10**3, 10**9, 10**12   # decimal units, bytes\n\n# Feature-flag note: 500 KB snapshot to one million relevant clients\nprint(\"flag full rollout GB:\", 500 * KB * 1_000_000 / GB)                       # 500.0\n\n# Configuration note: 10M clients, 20 regions, 100 KB snapshot\nclients, regions, snap = 10_000_000, 20, 100 * KB\nprint(\"config per region clients:\", clients // regions)                          # 500000\nprint(\"config total TB:\", clients * snap / TB)                                   # 1.0\nprint(\"config per region GB:\", (clients // regions) * snap / GB)                 # 50.0\n\n# Experimentation note: 10 billion exposures/day, 5x peak, 200 B each\nper_day = 10_000_000_000\navg = per_day / 86_400\nprint(\"exposures/s avg:\", round(avg), \" peak:\", round(avg * 5))\nprint(\"exposure raw TB/day:\", per_day * 200 / TB)                                # 2.0\n\n# Sample size per arm: 2 * var * (z_alpha + z_power)^2 / MDE^2  (the repo's formula)\nz = NormalDist().inv_cdf(0.975) + NormalDist().inv_cdf(0.80)\nvar = 0.10 * 0.90          # Bernoulli variance at a 10% baseline conversion\nmde = 0.01                 # detect +1 percentage point\nprint(\"subjects per arm:\", math.ceil(2 * var * z * z / mde ** 2))               # 14128\n",
+     "caption": "Capacity figures for the three designs, in decimal units"
+    },
+    {
+     "t": "callout",
+     "tone": "warn",
+     "text": "Verified error in `08-configuration-service/SOLUTION.md` section 2. It says one synchronized refresh of 100 KB to 10M clients \"would imply 1 PB\" and that 500K clients per region is \"50 TB/region\". With the note's own numbers, 10,000,000 x 100 KB = 1 TB and 500,000 x 100 KB = 50 GB, each 1000x smaller. The design conclusion (use relays, CDN, conditional fetch, jitter) still holds, but the stated totals are wrong. The flag note's 500 GB and the experimentation note's 116,000/s and 2 TB/day check out.",
+     "title": "Notes contain a unit error"
+    },
+    {
+     "t": "reveal",
+     "prompt": "Why is the experimentation note's storage worry about outcomes rather than exposures?",
+     "hint": "Compare 2 TB/day of exposures with the outcome volume in the capacity paragraph.",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "Exposures are 10 billion/day at 200 bytes, about 2 TB/day. Outcomes are 100 billion/day, ten times the event count. So the note retains immutable partitioned raw data and serves interactive results from experiment-by-date aggregates, not from raw trillion-row joins."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "stats",
+   "kind": "advanced",
+   "title": "Experiment validity: power, SRM, peeking",
+   "level": "advanced",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "The experimentation note insists that the platform report invalidity as a first-class result. Three checks matter most in interviews."
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "def chi_square_two_arms(observed, planned_share):\n    total = sum(observed)\n    expected = [total * s for s in planned_share]\n    return sum((o - e) ** 2 / e for o, e in zip(observed, expected))\n\n\n# Planned 50/50. Observed 50,700 vs 49,300.\nstat = chi_square_two_arms([50_700, 49_300], [0.5, 0.5])\nprint(\"chi-square:\", round(stat, 2))\n# With 1 degree of freedom the critical value at p = 0.001 is about 10.83.\nprint(\"SRM suspected:\", stat > 10.83)\nassert round(stat, 2) == 19.6 and stat > 10.83\nassert chi_square_two_arms([50_000, 50_000], [0.5, 0.5]) == 0\n",
+     "caption": "Sample ratio mismatch via chi-square. The statistic is standard; the repo only says to use a prespecified test and sensitivity, so the 10.83 threshold is a supplement."
+    },
+    {
+     "t": "expand",
+     "title": "Power and fixed-horizon versus sequential",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "For a two-sample mean the repo gives per-arm size proportional to `2 * variance * (z_alpha + z_power)^2 / MDE^2`, with Bernoulli variance for proportions. With a 10% baseline, a 1 point MDE, 5% two-sided significance and 80% power, that is about 14,128 subjects per arm (the capacity code computes it). It is an estimate: eligibility, trigger rate, attrition, clustering and multiple variants all raise it.\n\nRepeatedly checking a fixed-horizon p-value inflates false positives. The plan must choose one: fixed horizon with no significance stop, group sequential with prespecified looks and alpha spending, or an always-valid or Bayesian rule with a maximum duration. The orchestrator runs only scheduled looks and records unfavourable ones too."
+      }
+     ]
+    },
+    {
+     "t": "expand",
+     "title": "Assignment, exposure and attribution",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "Assignment is not exposure. The product emits exposure only when the subject actually sees or executes the treatment behaviour, copying the experiment version and variant so later config cannot reinterpret history. For user-level intent-to-treat analysis the first valid exposure per `(experiment version, subject)` freezes the variant. An outcome counts when `exposure.time <= outcome.event_time < exposure.time + attribution_window`. Crossovers are diagnostics handled by a prespecified policy, never silently reassigned."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "mistakes",
+   "kind": "mistakes",
+   "title": "Common mistakes",
+   "level": "intermediate",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Most failures come from unstable assignment, non-atomic activation, and analysing the wrong population. The interactive list covers the usual four."
+    }
+   ]
+  },
+  {
+   "id": "best",
+   "kind": "best-practices",
+   "title": "Best practices",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "- Evaluate from memory; keep telemetry off the request path with a bounded, droppable queue.\n- Publish immutable versions; rollback is a new higher sequence.\n- Verify signature, checksum, schema and compatibility before swapping one pointer.\n- Fix hash algorithm, canonical encoding and salts per version, and test them with cross-language golden vectors.\n- Give every flag an explicit safe variation and stale policy; rehearse the emergency path.\n- Reconnect with exponential jitter and cache snapshots at relays or CDN.\n- Store secret references, never secret values; allowlist targeting attributes and hash subject IDs for telemetry.\n- Preregister experiment metrics and analysis; log every look and edit."
+    }
+   ]
+  },
+  {
+   "id": "related",
+   "kind": "related",
+   "title": "Related topics",
+   "level": "beginner",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Caching and regional fan-out come from *Scalability and Caching*. Flag propagation age, evaluation errors and guardrail metrics feed the observability platforms design, which is the natural next topic."
+    }
+   ]
+  }
+ ],
+ "mistakes": [
+  {
+   "id": "m1",
+   "title": "Calling the flag service on every request",
+   "wrong": "The app asks the flag service for a decision on each request.",
+   "why": "It adds latency and makes the service a hard dependency; with billions of local evaluations per second the service could not serve them anyway.",
+   "fix": "Distribute signed snapshots and evaluate in process, keeping last-known-good on disk."
+  },
+  {
+   "id": "m2",
+   "title": "Hashing only the subject",
+   "wrong": "bucket = hash(user_id) % 100 for every flag.",
+   "why": "Every flag gets the same 10% of users, so cohorts correlate and one unlucky group sees all new behaviour; experiments confound each other.",
+   "fix": "Include tenant, environment, flag key and a stable salt in the hash; change the salt only to reshuffle deliberately."
+  },
+  {
+   "id": "m3",
+   "title": "Patching a snapshot in place",
+   "wrong": "Apply each flag change to the live object as it arrives.",
+   "why": "A request can observe half an update, and a gap or reordering silently corrupts state.",
+   "fix": "Check delta base against current sequence, fall back to a full snapshot, build the whole new object, then swap one reference."
+  },
+  {
+   "id": "m4",
+   "title": "Starting analysis from assignment",
+   "wrong": "Everyone the SDK assigned is in the analysis population.",
+   "why": "Users who never reached the treated code path dilute the effect and can skew sample ratios.",
+   "fix": "Analyse from the first valid exposure and attribute outcomes only within the window after it."
+  },
+  {
+   "id": "m5",
+   "title": "Treating a flag as authorisation",
+   "wrong": "Hiding a button behind a flag means users cannot call the endpoint.",
+   "why": "Client-side rules and UI are visible and bypassable; the flag only changes behaviour, it does not check permission.",
+   "fix": "Enforce authorisation on the backend; use server-side evaluation for privileged decisions."
+  }
+ ],
+ "quiz": [
+  {
+   "id": "q1",
+   "type": "tf",
+   "kind": "concept",
+   "difficulty": 1,
+   "prompt": "In the repo's feature-flag design, an SDK contacts the flag service on every flag evaluation.",
+   "answer": false,
+   "explain": "The service distributes snapshots; SDKs evaluate entirely in process from a local snapshot, which is how p99 stays under 1 ms.",
+   "hint": "Think about billions of evaluations per second."
+  },
+  {
+   "id": "q2",
+   "type": "mcq",
+   "kind": "concept",
+   "difficulty": 1,
+   "prompt": "Why hash the subject (with a salt) to decide a percentage rollout instead of picking randomly per request?",
+   "options": [
+    "Random picking cannot hit exactly 10%",
+    "Hashing is the only way to encrypt user IDs",
+    "The same subject gets the same variation every time, with no assignment table to store",
+    "Hashing makes the cohort different on every request so load spreads evenly"
+   ],
+   "answer": 2,
+   "explain": "A deterministic hash gives sticky, reproducible assignment with no per-user state, and every SDK that uses the same algorithm agrees.",
+   "wrong": {
+    "0": "Random picking converges to 10% on average; the problem is that it is not sticky.",
+    "1": "The hash is for bucketing, not confidentiality.",
+    "3": "That is the opposite of what is wanted: a user flipping between variations on each request."
+   },
+   "hint": "What would a random choice do to one user across two page loads?"
+  },
+  {
+   "id": "q3",
+   "type": "mcq",
+   "kind": "debug",
+   "difficulty": 2,
+   "prompt": "Two flags, checkout-v2 and search-v2, are both rolled out to 10% using this function and the same users keep getting both. What is wrong?",
+   "code": {
+    "lang": "python",
+    "code": "import hashlib\n\ndef bucket(flag_key, salt, subject):\n    h = hashlib.sha256(subject.encode()).hexdigest()\n    return int(h, 16) % 100000"
+   },
+   "options": [
+    "SHA-256 is too slow for bucketing",
+    "flag_key and salt are never used, so every flag shares one bucket per subject",
+    "The modulus must be a power of two",
+    "The hash should be taken over the hex string, not the bytes"
+   ],
+   "answer": 1,
+   "explain": "The material omits flag_key and salt, so each subject has one global bucket and every 10% rollout selects the same people.",
+   "wrong": {
+    "0": "Speed is not the issue; the inputs are.",
+    "2": "Any modulus works; the repo uses 100000.",
+    "3": "Hashing text or bytes is fine as long as it is consistent."
+   },
+   "hint": "Look at what actually goes into sha256."
+  },
+  {
+   "id": "q4",
+   "type": "multi",
+   "kind": "concept",
+   "difficulty": 2,
+   "prompt": "Which checks should an SDK pass before activating a downloaded snapshot? Select all that apply.",
+   "options": [
+    "The signature verifies",
+    "The checksum matches",
+    "Schema and evaluator or SDK version are compatible",
+    "The control plane is reachable right now"
+   ],
+   "answer": [
+    0,
+    1,
+    2
+   ],
+   "explain": "The notes require signature, checksum, schema and compatibility checks (and a newer version) before the atomic swap.",
+   "wrong": {
+    "3": "The SDK must work when the control plane is down; reachability is not a condition for activating an already-downloaded verified snapshot."
+   },
+   "hint": "One option contradicts last-known-good behaviour."
+  },
+  {
+   "id": "q5",
+   "type": "mcq",
+   "kind": "scenario",
+   "difficulty": 2,
+   "prompt": "The config authoring database is down during a traffic peak. What should happen to running services?",
+   "options": [
+    "They stop evaluating until the database returns",
+    "They fail closed and reject requests",
+    "They fall back to compiled defaults, discarding cached values",
+    "They keep using their active last-known-good snapshots; only publishing stops"
+   ],
+   "answer": 3,
+   "explain": "The config note states authoring DB loss stops publishing while clients continue active snapshots; the control plane cannot erase cached config.",
+   "wrong": {
+    "0": "No request-time path calls the config service.",
+    "1": "Nothing in the design rejects traffic because authoring is down.",
+    "2": "Compiled defaults are only the boot fallback when there is no verified disk snapshot."
+   },
+   "hint": "Which plane is down, and which plane do requests touch?"
+  },
+  {
+   "id": "q6",
+   "type": "short",
+   "kind": "concept",
+   "difficulty": 2,
+   "prompt": "Which field of a delta is compared with the SDK's current sequence to detect a gap? (one word)",
+   "accept": [
+    "base"
+   ],
+   "modelAnswer": "The base sequence. If base differs from the SDK's current sequence, discard the delta and fetch the full snapshot.",
+   "explain": "A delta says which sequence it applies on top of; a mismatch means a missed or reordered update.",
+   "hint": "A delta has a base and a target."
+  },
+  {
+   "id": "q7",
+   "type": "mcq",
+   "kind": "scenario",
+   "difficulty": 3,
+   "prompt": "An experiment planned at 50/50 shows 50,700 treatment and 49,300 control assignments (chi-square about 19.6). What is the right response?",
+   "options": [
+    "Treat the results as invalid until the cause is diagnosed; do not read efficacy",
+    "Ship treatment because it has more users",
+    "Delete 700 treatment rows to restore the ratio",
+    "Ignore it; ratios only matter below 1,000 users"
+   ],
+   "answer": 0,
+   "explain": "With 1 degree of freedom, 19.6 is far beyond the 0.001 critical value (about 10.83). The repo says SRM blocks efficacy conclusions and is not repaired by deleting inconvenient rows; segment by SDK version, platform, time and eligibility path.",
+   "wrong": {
+    "1": "More users in one arm is the symptom, not a benefit.",
+    "2": "The note explicitly forbids repairing SRM by deleting rows.",
+    "3": "Large samples make even small ratio deviations significant."
+   },
+   "hint": "Compare the statistic with 10.83."
+  },
+  {
+   "id": "q8",
+   "type": "tf",
+   "kind": "concept",
+   "difficulty": 3,
+   "prompt": "For analysis, being assigned to a variant and being exposed to it are the same event, so assignment lookups can anchor the attribution window.",
+   "answer": false,
+   "explain": "The experimentation note says assignment is not exposure; exposure is emitted only when the subject actually sees the treatment behaviour, and the first valid exposure anchors analysis.",
+   "hint": "Can a user be assigned and never reach the new page?"
+  },
+  {
+   "id": "q9",
+   "type": "mcq",
+   "kind": "code",
+   "difficulty": 3,
+   "prompt": "Using the config note's own assumptions (10 million clients, 100 KB snapshot), how much data does one synchronized full refresh move, in decimal units?",
+   "code": {
+    "lang": "python",
+    "code": "clients = 10_000_000\nsnapshot_bytes = 100 * 10**3\ntotal = clients * snapshot_bytes\nprint(total)"
+   },
+   "options": [
+    "1 PB",
+    "50 TB",
+    "1 TB",
+    "100 GB"
+   ],
+   "answer": 2,
+   "explain": "10^7 x 10^5 = 10^12 bytes = 1 TB. The note's \"1 PB\" is 1000x too large; the conclusion to use relays and jitter is unaffected.",
+   "wrong": {
+    "0": "That repeats the figure printed in the note, which does not follow from its numbers.",
+    "1": "That is the note's per-region claim, also off by 1000x (the real value is 50 GB).",
+    "3": "100 GB would need only a tenth of the clients."
+   },
+   "hint": "10^7 times 10^5."
+  },
+  {
+   "id": "q10",
+   "type": "tf",
+   "kind": "concept",
+   "difficulty": 2,
+   "prompt": "Rolling back a bad flag release publishes a new, higher sequence that points at the prior semantics.",
+   "answer": true,
+   "explain": "Sequences never move backward and history is not rewritten, so rollback is an audited new version.",
+   "hint": "Are sequences ever decremented?"
+  }
+ ],
+ "exercises": [
+  {
+   "id": "e1",
+   "title": "Read the ranges",
+   "difficulty": 1,
+   "kind": "concept",
+   "objective": "Reason about bucket ranges and rollout expansion by hand.",
+   "concepts": [
+    "bucketing",
+    "ranges"
+   ],
+   "statement": "The flag space is `[0, 100000)`. A flag rolls out to 20%, then is expanded to 30% with the same salt. Three users have buckets 5,000, 25,000 and 31,000. For each, say whether they get the new variation at 20% and at 30%. Then say what would break if the salt changed at the expansion.",
+   "hints": [
+    "20% is the range [0, 20000).",
+    "Expansion adds new bucket ranges; it does not move old ones."
+   ],
+   "expected": "User 5,000: yes, yes. User 25,000: no, yes. User 31,000: no, no. A salt change would re-draw everyone.",
+   "checklist": [
+    "I converted percentages to ranges",
+    "I noticed nobody leaves on expansion",
+    "I explained the salt effect"
+   ],
+   "solution": [
+    {
+     "t": "md",
+     "text": "- 5,000 is below 20,000 and 30,000: new variation at both.\n- 25,000 is at or above 20,000 but below 30,000: old at 20%, new at 30%.\n- 31,000 is above both ranges: old at both.\n\nIf the salt changed, every user's bucket would be re-drawn, so some of the original 20% would silently lose the feature and others would gain it, breaking sticky assignment (and contaminating an experiment)."
+    }
+   ],
+   "explanation": "Ranges are cut from a fixed space, so expansion only adds buckets.",
+   "extra": "What range split would you use for three variations at 50/30/20?"
+  },
+  {
+   "id": "e2",
+   "title": "Basis-point rollout",
+   "difficulty": 2,
+   "kind": "implementation",
+   "objective": "Implement the config note's deterministic rollout and test its monotonic expansion.",
+   "concepts": [
+    "hashing",
+    "rollout"
+   ],
+   "statement": "Implement `rollout_includes(salt, stable_id, basis_points)` as `unsigned_hash(salt + stable_id) mod 10_000 < basis_points` using SHA-256. Show that the cohort at 100 bp (1%) is a subset of the cohort at 1,000 bp (10%) for 20,000 ids, and print both sizes.",
+   "starter": {
+    "lang": "python",
+    "code": "import hashlib\n\ndef rollout_includes(salt, stable_id, basis_points):\n    # your code here\n    pass"
+   },
+   "hints": [
+    "Use int.from_bytes on part of the digest.",
+    "Compare the bucket with basis_points, not with a percentage."
+   ],
+   "expected": "Subset assertion passes; sizes near 200 and 2000.",
+   "checklist": [
+    "Hash is deterministic",
+    "Bucket space is 10,000",
+    "Subset assertion present"
+   ],
+   "solution": [
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "import hashlib\n\n\ndef rollout_includes(salt, stable_id, basis_points):\n    digest = hashlib.sha256((salt + stable_id).encode(\"utf-8\")).digest()\n    bucket = int.from_bytes(digest[:8], \"big\") % 10_000\n    return bucket < basis_points\n\n\nids = [f\"client-{i}\" for i in range(20_000)]\none = {i for i in ids if rollout_includes(\"cfg-v7\", i, 100)}\nten = {i for i in ids if rollout_includes(\"cfg-v7\", i, 1_000)}\nprint(len(one), len(ten))\nassert one <= ten\nassert 100 <= len(one) <= 300 and 1_700 <= len(ten) <= 2_300"
+    }
+   ],
+   "explanation": "The bucket never depends on the threshold, so thresholds nest. Concatenating salt and id without a separator is what the note's pseudocode shows; a separator is safer if ids can be ambiguous.",
+   "extra": "Add a 0 bp stage and explain why it is a useful first stage."
+  },
+  {
+   "id": "e3",
+   "title": "The delta that skipped",
+   "difficulty": 2,
+   "kind": "debug",
+   "objective": "Find the missing gap check and repair it.",
+   "concepts": [
+    "deltas",
+    "atomic swap"
+   ],
+   "statement": "Flags in some regions show stale values after a relay hiccup. The SDK code below applies every delta it receives. Explain the bug, then fix `apply_delta` so it returns `NEED_FULL` on a base mismatch and never mutates the live snapshot in place.",
+   "starter": {
+    "lang": "python",
+    "code": "class Sdk:\n    def __init__(self):\n        self.snapshot = {\"sequence\": 10, \"flags\": {\"a\": 1}}\n\n    def apply_delta(self, delta):\n        self.snapshot[\"flags\"].update(delta[\"changes\"])\n        self.snapshot[\"sequence\"] = delta[\"target\"]\n        return \"APPLIED\""
+   },
+   "hints": [
+    "What if delta 11 to 12 was lost and delta 12 to 13 arrives?",
+    "Compare delta[\"base\"] with the current sequence.",
+    "Copy the dict, update the copy, assign once."
+   ],
+   "expected": "A mismatched delta returns NEED_FULL and leaves sequence unchanged.",
+   "checklist": [
+    "Gap check added",
+    "No in-place mutation",
+    "Tested a gap and a normal delta"
+   ],
+   "solution": [
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "class Sdk:\n    def __init__(self):\n        self.snapshot = {\"sequence\": 10, \"flags\": {\"a\": 1}}\n\n    def apply_delta(self, delta):\n        cur = self.snapshot\n        if delta[\"base\"] != cur[\"sequence\"]:\n            return \"NEED_FULL\"\n        flags = dict(cur[\"flags\"])\n        flags.update(delta[\"changes\"])\n        self.snapshot = {\"sequence\": delta[\"target\"], \"flags\": flags}\n        return \"APPLIED\"\n\n\ns = Sdk()\nheld = s.snapshot                                   # a request captured this reference\nassert s.apply_delta({\"base\": 12, \"target\": 13, \"changes\": {\"a\": 2}}) == \"NEED_FULL\"\nassert s.snapshot[\"sequence\"] == 10\nassert s.apply_delta({\"base\": 10, \"target\": 11, \"changes\": {\"a\": 2}}) == \"APPLIED\"\nassert held[\"flags\"][\"a\"] == 1 and s.snapshot[\"flags\"][\"a\"] == 2   # in-flight request unaffected\nprint(\"ok\")"
+    }
+   ],
+   "explanation": "Without the check, a missed delta leaves the SDK silently diverged while claiming a newer sequence. In-place mutation also lets in-flight requests see half an update.",
+   "extra": "What should the SDK do if the full snapshot fetch also fails?"
+  },
+  {
+   "id": "e4",
+   "title": "Roll out a risky timeout change",
+   "difficulty": 3,
+   "kind": "design",
+   "objective": "Design a safe staged rollout for a config key using the repo's mechanisms.",
+   "concepts": [
+    "staged rollout",
+    "guardrails",
+    "precedence"
+   ],
+   "statement": "A team wants to lower `payments.http_timeout_ms` from 5000 to 800 for 10M client processes in 20 regions. Design the rollout: validation, approvals, cohort selection and stages, guardrails and rollback, what clients do if the control plane dies mid-rollout, and where an instance override sits in precedence.",
+   "hints": [
+    "Use the config note's publish and client-activation steps.",
+    "Rollback creates a new rollout.",
+    "Precedence is compiled on the server."
+   ],
+   "expected": "A step list covering draft against base version, validation and approval, hash cohort stages, guardrails, rollback, last-known-good, precedence.",
+   "checklist": [
+    "Validation and two-person approval",
+    "Staged percentages with observation time",
+    "Guardrail-triggered rollback",
+    "Client behaviour during control-plane failure"
+   ],
+   "solution": [
+    {
+     "t": "md",
+     "text": "1. Draft against the exact current base version; validator checks type, range (reject values below a safe floor), cross-key dependencies and ownership. Two-person approval, since payments config is sensitive.\n2. Start with an internal or canary cohort chosen by `rolloutIncludes` hash, then 0.1%, 1%, 10%, 50%, 100%, each with minimum observation time and sample size.\n3. Guardrails compare error rate, latency, saturation and business correctness against the control population; the controller advances, pauses or rolls back. Rollback is a new rollout of the prior version, never a rewrite.\n4. If the control plane dies mid-rollout, clients keep their active last-known-good snapshot and poll with jitter; nothing partial is activated.\n5. Precedence: `default < global < environment < region < service < instance override`, compiled server-side with provenance per key. An instance override wins, so list stale overrides and review them, otherwise the rollout silently skips those instances."
+    }
+   ],
+   "explanation": "Each step maps to a mechanism in the config note; the main risk it manages is blast radius.",
+   "extra": "How would you test that a client restarted from disk behaves correctly?"
+  },
+  {
+   "id": "e5",
+   "title": "Is this experiment valid?",
+   "difficulty": 3,
+   "kind": "scenario",
+   "objective": "Run an SRM check and decide what to do.",
+   "concepts": [
+    "SRM",
+    "validity"
+   ],
+   "statement": "An A/B test is planned 50/50. At the end, control has 120,000 exposures and treatment 123,000. Compute the chi-square statistic, compare it with the 0.001 critical value 10.83 (1 degree of freedom), and state your next actions.",
+   "hints": [
+    "Expected is half of the total per arm.",
+    "Sum (observed - expected)^2 / expected.",
+    "The repo says to diagnose by SDK version, platform, geography, time and eligibility path."
+   ],
+   "expected": "Statistic about 37.04, so SRM is suspected; do not read effect sizes; diagnose.",
+   "checklist": [
+    "Computed expected counts",
+    "Compared with the threshold",
+    "Listed diagnosis dimensions",
+    "Did not propose deleting rows"
+   ],
+   "solution": [
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "obs = [120_000, 123_000]\ntotal = sum(obs)\nexp = [total / 2, total / 2]\nstat = sum((o - e) ** 2 / e for o, e in zip(obs, exp))\nprint(round(stat, 2))\nassert round(stat, 2) == 37.04\nassert stat > 10.83"
+    },
+    {
+     "t": "md",
+     "text": "Chi-square is about 37.04, well beyond 10.83, so a sample ratio mismatch is suspected. Block efficacy conclusions. Break counts down by SDK version, platform, geography, time and eligibility path, check missing telemetry and assignment-versus-exposure mismatch, and fix the cause. Do not delete rows to force the ratio."
+    }
+   ],
+   "explanation": "Expected is 121,500 per arm; each arm is 1,500 away and contributes 1,500^2 / 121,500, about 18.52, so the two arms sum to 37.04.",
+   "extra": "Why can SRM appear when treatment crashes the page for some users?"
+  }
+ ],
+ "interview": [
+  {
+   "id": "i1",
+   "level": 1,
+   "type": "conceptual",
+   "question": "Why do feature flag SDKs evaluate locally instead of calling a service?",
+   "hint": "Think latency, availability and scale.",
+   "answer": "The platform distributes configuration, not decisions. A signed snapshot is cached in process, so evaluation is sub-millisecond, works if the control plane is down, and avoids a hot service handling billions of evaluations per second. The cost is that rules are visible to clients, so privileged decisions use server-side evaluation.",
+   "keyPoints": [
+    "Snapshots distributed, decisions local",
+    "Last-known-good survives outages",
+    "Rules visible to clients",
+    "Telemetry async and droppable"
+   ],
+   "commonWrong": [
+    {
+     "answer": "A central service is more accurate, so always use it.",
+     "why": "It adds latency and a critical dependency; local evaluation from a versioned snapshot is deterministic and the repo's default."
+    }
+   ],
+   "followups": [
+    {
+     "q": "When would you use remote evaluation?",
+     "a": "For secret targeting logic or authoritative server context; the repo reserves it for those cases."
+    },
+    {
+     "q": "How stale can an SDK be?",
+     "a": "Each flag declares a stale policy: last-known-good indefinitely, or safe-off after a maximum age."
+    }
+   ]
+  },
+  {
+   "id": "i2",
+   "level": 2,
+   "type": "coding",
+   "question": "Implement stable percentage bucketing for a flag. What goes into the hash?",
+   "hint": "Think about correlation between flags and rollout expansion.",
+   "answer": "Hash tenant, environment, flag key, a salt and the canonical subject key with SHA-256, take 64 bits, mod 100000, and find the range containing the bucket.\n\n```python\nb = int.from_bytes(hashlib.sha256(material).digest()[:8], 'big') % 100000\n```\nThe flag key and salt make cohorts independent across flags; ranges make expansion keep existing users. Handle a missing key with an explicit unbucketed variation.",
+   "keyPoints": [
+    "Deterministic hash, no stored assignment",
+    "Flag key and salt in the material",
+    "Ranges sum to the full space",
+    "Versioned canonical encoding with golden vectors",
+    "Missing key handled explicitly"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Use Math.random and store the result per user.",
+     "why": "It needs a table, is not reproducible across SDKs, and is lost if the table is."
+    }
+   ],
+   "followups": [
+    {
+     "q": "How do you reshuffle on purpose?",
+     "a": "Change the salt; the repo calls that intentional."
+    },
+    {
+     "q": "Why must every SDK hash identically?",
+     "a": "Otherwise the same user gets different variations on web and server; the repo requires cross-language golden vectors."
+    }
+   ]
+  },
+  {
+   "id": "i3",
+   "level": 2,
+   "type": "scenario",
+   "question": "A bad config version passed validation and is rolling out. How does the system limit damage and recover?",
+   "hint": "Cohorts, guardrails, rollback.",
+   "answer": "The rollout is staged by deterministic hash cohorts with observation time and sample size, so only a small cohort has the bad value. Guardrails compare errors, latency and saturation to the control population and pause or roll back. Rollback is a new rollout of a prior immutable version. Clients that rejected nothing keep working; those on the bad version move once the new rollout reaches them.",
+   "keyPoints": [
+    "Canary cohort and stages",
+    "Guardrails versus control population",
+    "Rollback as new version",
+    "Audit and version-skew awareness"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Edit the bad version in place.",
+     "why": "Versions are immutable; edits break checksums, signatures and audit."
+    }
+   ],
+   "followups": [
+    {
+     "q": "What is the trade-off in faster global rollout?",
+     "a": "Less version skew but a larger blast radius."
+    },
+    {
+     "q": "What about a bad but invalid snapshot?",
+     "a": "It is rejected before activation and reported; the SDK stays on last-known-good."
+    }
+   ]
+  },
+  {
+   "id": "i4",
+   "level": 3,
+   "type": "scenario",
+   "question": "Design assignment and analysis for an A/B test on 100M daily users, and say how you know the data can be trusted.",
+   "hint": "Assignment, exposure, aggregation, validity checks.",
+   "answer": "Assign locally from a signed immutable experiment version by hashing a layer bucket and a variant bucket with distinct salts. Log exposure idempotently when the treatment is actually seen. Aggregate at the randomisation unit, attribute outcomes after first exposure inside the window, and compute intervals from frozen metric definitions and sufficient statistics. Trust comes from SRM and invariant checks, A/A tests, reproducible analysis manifests and a prespecified sequential plan. Capacity: about 116,000 exposures/s average and 2 TB/day raw at 10B/day and 200 B.",
+   "keyPoints": [
+    "Layer and variant hashes",
+    "Exposure not assignment",
+    "Unit-level aggregation",
+    "SRM and A/A",
+    "Prespecified analysis plan",
+    "Capacity numbers"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Compare means across all event rows.",
+     "why": "Events are not independent when randomising by user; aggregate per unit first."
+    }
+   ],
+   "followups": [
+    {
+     "q": "What if exposure logging lags?",
+     "a": "Product continues, results watermark stalls and decisions are disabled until caught up."
+    },
+    {
+     "q": "Why not peek daily at the p-value?",
+     "a": "Repeated looks inflate false positives; use fixed horizon or a prespecified sequential method."
+    }
+   ]
+  },
+  {
+   "id": "i5",
+   "level": 3,
+   "type": "debugging",
+   "question": "After an incident, some SDKs serve flag values older than the control plane's latest version. What do you check?",
+   "hint": "Walk the SDK lifecycle.",
+   "answer": "Check relay sequence lag and the version-age distribution per SDK; stream reconnects and polling failures; signature, checksum or compatibility rejections (an old SDK rejects newer evaluators and stays on last-known-good); delta gaps forcing full fetches; and CDN cache staleness. Use synthetic SDKs that evaluate golden contexts and report expected snapshot hashes.",
+   "keyPoints": [
+    "Sequence lag at relays",
+    "Rejections by reason",
+    "SDK compatibility bounds",
+    "Stream versus polling health",
+    "Synthetic SDK probes"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Restart the flag service.",
+     "why": "The control plane is not in the evaluation path; the problem is distribution or verification."
+    }
+   ],
+   "followups": [
+    {
+     "q": "How do you confirm a kill switch worked?",
+     "a": "Measure the percentage of active instances acknowledging the forced version over time."
+    }
+   ]
+  },
+  {
+   "id": "i6",
+   "level": 1,
+   "type": "conceptual",
+   "question": "What is the difference between a feature flag, configuration and an experiment?",
+   "hint": "Think about the goal and what must not fail.",
+   "answer": "They share distribution machinery. A flag gates behaviour per subject and needs fast kill switches. Configuration sets values per scope and needs safe staged rollout and no partial snapshots. An experiment randomises subjects to measure a metric and needs frozen semantics, exposure logging and statistical validity.",
+   "keyPoints": [
+    "Shared snapshot pattern",
+    "Flag: safe defaults and kill switch",
+    "Config: staged rollout and precedence",
+    "Experiment: validity and reproducibility"
+   ],
+   "commonWrong": [
+    {
+     "answer": "An experiment is just a flag with a percentage.",
+     "why": "It also needs exposure events, frozen version semantics, layers and validity checks."
+    }
+   ],
+   "followups": []
+  }
+ ],
+ "flashcards": [
+  {
+   "id": "f1",
+   "kind": "definition",
+   "front": "Snapshot",
+   "back": "An immutable, checksummed, signed bundle of compiled flags or config that an SDK activates atomically."
+  },
+  {
+   "id": "f2",
+   "kind": "concept",
+   "front": "What does an SDK verify before swapping?",
+   "back": "Signature, checksum, schema, compatibility and that the version is newer."
+  },
+  {
+   "id": "f3",
+   "kind": "concept",
+   "front": "What is a delta gap and what do you do?",
+   "back": "A delta whose base differs from the current sequence; discard it and fetch a full snapshot."
+  },
+  {
+   "id": "f4",
+   "kind": "concept",
+   "front": "What goes into the rollout hash?",
+   "back": "Tenant, environment, flag key, salt and canonical subject; first 64 bits of SHA-256 mod 100000."
+  },
+  {
+   "id": "f5",
+   "kind": "concept",
+   "front": "Why does expanding a rollout keep users in?",
+   "back": "Buckets are fixed; a larger percentage is a larger range from 0."
+  },
+  {
+   "id": "f6",
+   "kind": "concept",
+   "front": "Rollback in this design?",
+   "back": "Publish a new higher sequence pointing at prior semantics; sequences never move backward."
+  },
+  {
+   "id": "f7",
+   "kind": "definition",
+   "front": "Exposure vs assignment",
+   "back": "Assignment is the allocation; exposure is when the subject actually experienced the treatment, and it anchors analysis."
+  },
+  {
+   "id": "f8",
+   "kind": "definition",
+   "front": "Sample ratio mismatch",
+   "back": "Observed arm proportions differ from plan beyond chance; blocks efficacy conclusions."
+  },
+  {
+   "id": "f9",
+   "kind": "concept",
+   "front": "Where do secrets live in config?",
+   "back": "In a separate secret manager; config holds only a reference."
+  },
+  {
+   "id": "f10",
+   "kind": "concept",
+   "front": "Key trade-off of local flag evaluation?",
+   "back": "Fast and resilient, but rules are exposed to clients; use server evaluation for secrets."
+  }
+ ]
+}
