@@ -1,6 +1,6 @@
 {
   "id": "flask-auth",
-  "summary": "Authentication versus authorization in Flask: sessions, JWT tokens, role and access checks, what the repo's examples get wrong, and how to do it safely.",
+  "summary": "Authentication versus authorization in Flask: sessions, JWT tokens, role and access checks, what the repo's examples originally got wrong, and how to do it safely.",
   "minutes": 45,
   "tags": [
     "flask",
@@ -83,7 +83,7 @@
         {
           "t": "callout",
           "tone": "note",
-          "text": "Sections marked *repo* follow `CRUD_Learnings/README.md` and the four `flask_*` example files. Sections marked *supplement* add safe practice the repo does not cover. I ran the repo's four apps in a throw-away virtual environment (Flask 3.1.3, Flask-JWT-Extended 4.7.1, PyJWT 2.x, Python 3.9) with Flask's test client; every defect listed as verified was observed in those runs. The repo files were copied, not modified.",
+          "text": "Sections marked *repo* follow `CRUD_Learnings/README.md` and the four `flask_*` example files. Sections marked *supplement* add safe practice the repo does not cover. I ran the ORIGINAL versions of the repo's four apps in a throw-away virtual environment (Flask 3.1.3, Flask-JWT-Extended 4.7.1, PyJWT 2.x, Python 3.9) with Flask's test client; every defect listed as verified was observed in those runs. The repo files were copied, not modified. On 2026-11-30 the repo fixed the plaintext passwords, the hard-coded secrets (now environment variables with a dev-only fallback), the unknown-user crash and the 200 on a failed login; the lesson marks what is still open.",
           "title": "How to read this lesson"
         }
       ]
@@ -97,7 +97,7 @@
       "blocks": [
         {
           "t": "md",
-          "text": "- Broken authentication and broken access control are consistently at the top of web security risk lists (OWASP).\n- The repo examples are good for seeing the *shape* of the flows, but they are written for learning and contain several weaknesses. Knowing exactly what is wrong is the interview-grade skill.\n- Every protected API you build later (the CRUD endpoints from the previous topic) needs these two layers."
+          "text": "- Broken authentication and broken access control are consistently at the top of web security risk lists (OWASP).\n- The repo examples are good for seeing the *shape* of the flows, but they are written for learning. Their original versions contained several weaknesses (most now fixed, a few still open), and knowing exactly what was wrong is the interview-grade skill.\n- Every protected API you build later (the CRUD endpoints from the previous topic) needs these two layers."
         }
       ]
     },
@@ -312,8 +312,8 @@
         {
           "t": "code",
           "lang": "python",
-          "code": "from flask import Flask, request, jsonify, session\n\napp = Flask(__name__)\napp.secret_key = \"my_secret_key\"          # signs the session cookie\n\nsample_users = {f\"user_{i}\": f\"password_{i}\" for i in range(10)}\n\n@app.route(\"/login\", methods=[\"POST\"])\ndef login():\n    data = request.json\n    if sample_users[data.get(\"username\")] == data.get(\"password\"):\n        session['username'] = data.get(\"username\")      # stored in a signed cookie\n        return jsonify({\"message\": \"login successful\"})\n    else:\n        return jsonify({\"message\": \"login failed\"})\n\n@app.route(\"/logout\")\ndef logout():\n    session.pop('username', None)\n    return jsonify({\"message\": \"logout successful\"})\n\n@app.route(\"/\")\ndef home():\n    if 'username' in session:\n        return f\"<h1>Welcome {session['username']}</h1>\"\n    return jsonify({\"message\": \"Please login\"})",
-          "caption": "The repo's session example (shortened)",
+          "code": "import os\nfrom flask import Flask, request, jsonify, session\nfrom werkzeug.security import generate_password_hash, check_password_hash\n\napp = Flask(__name__)\n# secret from the environment; the fallback is for LOCAL DEV ONLY\napp.secret_key = os.environ.get(\"FLASK_SECRET_KEY\", \"dev-only-insecure-key\")\n\n# store password hashes, never plaintext passwords\nsample_users = {f\"user_{i}\": generate_password_hash(f\"password_{i}\") for i in range(10)}\n\n@app.route(\"/login\", methods=[\"POST\"])\ndef login():\n    data = request.get_json(silent=True) or {}\n    password_hash = sample_users.get(str(data.get(\"username\", \"\")))   # unknown user -> None, no KeyError\n    if password_hash and check_password_hash(password_hash, str(data.get(\"password\", \"\"))):\n        session['username'] = data.get(\"username\")      # stored in a signed cookie\n        return jsonify({\"message\": \"login successful\"})\n    else:\n        return jsonify({\"message\": \"login failed\"}), 401  # a failed login must not return 200\n\n@app.route(\"/logout\")\ndef logout():\n    session.pop('username', None)\n    return jsonify({\"message\": \"logout successful\"})\n\n@app.route(\"/\")\ndef home():\n    if 'username' in session:\n        return f\"<h1>Welcome {session['username']}</h1>\"\n    return jsonify({\"message\": \"Please login\"})",
+          "caption": "The repo's session example as fixed on 2026-11-30 (shortened)",
           "file": "CRUD_Learnings/flask_session_authentication.py",
           "run": false
         },
@@ -339,8 +339,8 @@
         {
           "t": "code",
           "lang": "python",
-          "code": "from flask import Flask, request, jsonify\nfrom flask_jwt_extended import JWTManager, create_access_token, jwt_required, get_jwt_identity\nfrom datetime import timedelta\n\napp = Flask(__name__)\napp.config[\"JWT_SECRET_KEY\"] = 'jwt_secret_key'\napp.config['JWT_ACCESS_TOKEN_EXPIRES'] = timedelta(minutes=1)\njwt = JWTManager(app)\n\n# ... /login checks the password, then:\n#     access_token = create_access_token(identity=data.get(\"username\"))\n#     return jsonify({'access_token': access_token})\n\n@app.route(\"/\")\n@jwt_required()                     # rejects the request unless a valid, unexpired token is sent\ndef home():\n    current_user = get_jwt_identity()\n    return f\"<h1>Welcome {current_user}</h1>\"",
-          "caption": "The repo's token example (shortened)",
+          "code": "from flask import Flask, request, jsonify\nfrom flask_jwt_extended import JWTManager, create_access_token, jwt_required, get_jwt_identity\nfrom datetime import timedelta\n\nimport os\n\napp = Flask(__name__)\n# secret from the environment; the fallback is for LOCAL DEV ONLY\napp.config[\"JWT_SECRET_KEY\"] = os.environ.get(\"JWT_SECRET_KEY\", \"dev-only-insecure-jwt-key\")\napp.config['JWT_ACCESS_TOKEN_EXPIRES'] = timedelta(minutes=1)\njwt = JWTManager(app)\n\n# ... /login checks the password, then:\n#     access_token = create_access_token(identity=data.get(\"username\"))\n#     return jsonify({'access_token': access_token})\n\n@app.route(\"/\")\n@jwt_required()                     # rejects the request unless a valid, unexpired token is sent\ndef home():\n    current_user = get_jwt_identity()\n    return f\"<h1>Welcome {current_user}</h1>\"",
+          "caption": "The repo's token example as fixed on 2026-11-30 (shortened)",
           "file": "CRUD_Learnings/flask_token_authentication.py",
           "run": false
         },
@@ -426,25 +426,25 @@
         {
           "t": "callout",
           "tone": "warn",
-          "text": "Verified in the repo apps: when a non-admin calls `/update`, the response is `200` with the body \"You are not admin!\". Authorization failure should be a `403 Forbidden`, otherwise clients, gateways and monitoring cannot tell success from refusal. The same happens for a wrong password: `200` with \"login failed\" instead of `401`.",
-          "title": "Refusals returned as 200"
+          "text": "Still open in the repo: when a non-admin calls `/update`, the response is `200` with the body \"You are not admin!\". Authorization failure should be a `403 Forbidden`, otherwise clients, gateways and monitoring cannot tell success from refusal. The same mistake used to exist for a wrong password (`200` with \"login failed\"); that was fixed on 2026-11-30 and a failed login now returns `401`, but the `/update` handlers were not changed.",
+          "title": "Authorization refusals still returned as 200"
         }
       ]
     },
     {
       "id": "audit",
       "kind": "example",
-      "title": "Audit: what the repo's examples get wrong",
+      "title": "Audit: what the repo's examples got wrong, and what is left",
       "level": "intermediate",
       "origin": "repo",
       "blocks": [
         {
           "t": "md",
-          "text": "I ran the four apps and checked each point below. These are teaching apps, so none is a surprise, but each one is a classic vulnerability worth recognising."
+          "text": "I ran the original four apps and checked each point below; the Status column says what changed on 2026-11-30. These are teaching apps, so none is a surprise, but each one is a classic vulnerability worth recognising."
         },
         {
           "t": "md",
-          "text": "| Finding | What I observed or verified | Safe approach |\n|---|---|---|\n| Plaintext passwords | `sample_users` stores `password_1` in clear and compares with `==` | Store a salted slow hash; compare in constant time |\n| Hard-coded secrets | `\"my_secret_key\"` and `\"jwt_secret_key\"` are in source; with the key I minted an admin token with `create_access_token` and forged a session cookie that the app accepted (`Welcome user_9`) | Load from environment or a secret manager; rotate if ever committed |\n| Unknown user crashes | `sample_users[data.get(\"username\")]` raises `KeyError`: unknown username gives HTTP 500, wrong password gives 200 | Use `.get`, same response for both |\n| Failures returned as 200 | wrong password and non-admin both return 200 | 401 for authentication, 403 for authorization |\n| Logout is a GET | `GET /logout` clears the session | State-changing actions on POST (with CSRF protection for cookies) |\n| Cookie flags | Flask defaults I read: `HttpOnly` True, `Secure` False, `SameSite` None | Set `SESSION_COOKIE_SECURE=True` and `SESSION_COOKIE_SAMESITE='Lax'` in production |\n| Dead code | `if request.method != 'POST'` can never be true because the route allows only POST | Remove |\n| Unescaped HTML | `f\"<h1>Welcome {user}</h1>\"` is safe here only because usernames come from a fixed list | Render through a template so output is escaped |"
+          "text": "| Finding | What I observed or verified in the original | Status now | Safe approach |\n|---|---|---|---|\n| Plaintext passwords | `sample_users` stored `password_1` in clear and compared with `==` | Fixed: werkzeug password hashes checked with `check_password_hash` | Store a salted slow hash; compare in constant time |\n| Hard-coded secrets | `\"my_secret_key\"` and `\"jwt_secret_key\"` were in source; with the key I minted an admin token with `create_access_token` and forged a session cookie that the app accepted (`Welcome user_9`) | Fixed in part: read from `FLASK_SECRET_KEY` / `JWT_SECRET_KEY`, but a dev-only fallback string is still in source, so the same forgery works if the variable is unset | Load from environment or a secret manager; fail fast when absent; rotate if ever committed |\n| Unknown user crashes | `sample_users[data.get(\"username\")]` raised `KeyError`: unknown username gave HTTP 500, wrong password gave 200 | Fixed: `.get`, same 401 for both | Use `.get`, same response for both |\n| Failures returned as 200 | wrong password and non-admin both returned 200 | Login fixed (401); the non-admin `/update` handlers still return 200 | 401 for authentication, 403 for authorization |\n| Logout is a GET | `GET /logout` clears the session | State-changing actions on POST (with CSRF protection for cookies) |\n| Cookie flags | Flask defaults I read: `HttpOnly` True, `Secure` False, `SameSite` None | Set `SESSION_COOKIE_SECURE=True` and `SESSION_COOKIE_SAMESITE='Lax'` in production |\n| Dead code | `if request.method != 'POST'` can never be true because the route allows only POST | Remove |\n| Unescaped HTML | `f\"<h1>Welcome {user}</h1>\"` is safe here only because usernames come from a fixed list | Render through a template so output is escaped |"
         },
         {
           "t": "callout",
@@ -602,7 +602,7 @@
       "id": "m2",
       "title": "Hard-coding the secret key",
       "wrong": "app.secret_key = 'my_secret_key' is acceptable for an example that I will change later.",
-      "why": "Anyone with the source or git history can forge session cookies and JWTs. I forged both against the repo apps.",
+      "why": "Anyone with the source or git history can forge session cookies and JWTs. I forged both against the original repo apps; they now read the secret from an environment variable, though a dev-only fallback string remains in source.",
       "fix": "Read it from the environment, make startup fail if it is missing, and rotate it if it was ever committed."
     },
     {
@@ -623,7 +623,7 @@
       "id": "m5",
       "title": "Leaking whether a username exists",
       "wrong": "Different errors for unknown user and wrong password help users.",
-      "why": "Attackers use the difference to find valid usernames; the repo's version even crashes with a 500 for unknown users.",
+      "why": "Attackers use the difference to find valid usernames; an earlier version of the repo even crashed with a 500 for unknown users.",
       "fix": "Return the same 401 and message for both, and do the same amount of hashing work."
     }
   ],
@@ -685,7 +685,7 @@
       "type": "mcq",
       "kind": "debug",
       "difficulty": 2,
-      "prompt": "A client logs in as 'nobody', a name that is not in sample_users. What does this repo code do?",
+      "prompt": "A client logs in as 'nobody', a name that is not in sample_users. What does this code (the ORIGINAL repo login check, now fixed) do?",
       "code": {
         "lang": "python",
         "code": "data = request.json\nif sample_users[data.get(\"username\")] == data.get(\"password\"):\n    ...\nelse:\n    return jsonify({\"message\": \"login failed\"})"
@@ -710,7 +710,7 @@
       "type": "multi",
       "kind": "concept",
       "difficulty": 2,
-      "prompt": "Which of these are real weaknesses in the repo's authentication examples? Select all that apply.",
+      "prompt": "Which of these were real weaknesses in the ORIGINAL version of the repo's authentication examples (before the 2026-11-30 fixes)? Select all that apply.",
       "options": [
         "Passwords are stored in plaintext and compared with ==",
         "The signing secrets are hard-coded in the source",
@@ -722,7 +722,7 @@
         1,
         2
       ],
-      "explain": "All three were verified by running the apps. The short expiry is a good practice for access tokens, though a refresh flow is missing.",
+      "explain": "All three were verified by running the original apps, and have since been fixed in the repo (password hashes, environment secrets with a dev-only fallback, 401 on failed login). The short expiry is a good practice for access tokens, though a refresh flow is missing.",
       "wrong": {
         "3": "Short-lived access tokens are recommended; the real gap is the lack of a refresh mechanism."
       },
@@ -864,7 +864,7 @@
         "constant-time comparison",
         "user enumeration"
       ],
-      "statement": "The repo's check is `sample_users[username] == password`. Write a framework-free `verify_login(users, username, password)` for a `users` dict mapping usernames to stored hashes made by `hash_password`. It must not raise for unknown users, must compare in constant time, and must do the hashing work even for unknown users. Return True or False.",
+      "statement": "The original repo check (now fixed) was `sample_users[username] == password`. Write a framework-free `verify_login(users, username, password)` for a `users` dict mapping usernames to stored hashes made by `hash_password`. It must not raise for unknown users, must compare in constant time, and must do the hashing work even for unknown users. Return True or False.",
       "starter": {
         "lang": "python",
         "code": "import hashlib, hmac, os\n\ndef hash_password(password, iterations=1000):\n    salt = os.urandom(16)\n    digest = hashlib.pbkdf2_hmac('sha256', password.encode(), salt, iterations)\n    return f'{iterations}${salt.hex()}${digest.hex()}'\n\ndef verify_login(users, username, password):\n    # your code here\n    pass"

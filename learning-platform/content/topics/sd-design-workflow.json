@@ -218,9 +218,9 @@
         },
         {
           "t": "callout",
-          "tone": "warn",
-          "text": "The repo's worked solution to the online-banking exercise lists NFRs such as 'User-friendly UI' and 'Fast and Efficient System' (README.md, Requirement Elicitation). These cannot be tested, which contradicts the repo's own advice to make non-functional requirements measurable. Exercise 3 asks you to rewrite them.",
-          "title": "Verify the notes: vague NFRs"
+          "tone": "note",
+          "text": "An earlier version of the repo's worked solution to the online-banking exercise listed NFRs such as 'User-friendly UI' and 'Fast and Efficient System' (README.md, Requirement Elicitation) with no numbers. Those cannot be tested, which contradicted the repo's own advice to make non-functional requirements measurable. The README was corrected on 2026-11-30 and now gives measurable examples (for instance p95 API latency under 300 ms and 99.95% monthly availability). Vague NFRs are still a very common mistake; Exercise 3 asks you to practise rewriting them.",
+          "title": "Corrected in the repo: vague NFRs"
         },
         {
           "t": "reveal",
@@ -954,7 +954,7 @@
         "NFRs",
         "critique"
       ],
-      "statement": "The repo's solution to the online-banking elicitation exercise lists these non-functional requirements: 'Security of Data and Users', 'User-friendly UI', 'Fast and Efficient System'. Rewrite them as measurable requirements (at least four) with a target and a reason each matters, using the NFR table from the interview template (availability, latency, consistency, durability, RTO/RPO, retention, privacy).",
+      "statement": "An earlier version of the repo's solution to the online-banking elicitation exercise (since corrected with measurable examples) listed these non-functional requirements: 'Security of Data and Users', 'User-friendly UI', 'Fast and Efficient System'. Rewrite them as measurable requirements (at least four) with a target and a reason each matters, using the NFR table from the interview template (availability, latency, consistency, durability, RTO/RPO, retention, privacy).",
       "hints": [
         "Money movement needs strong consistency: which operations must be atomic?",
         "Pick a latency percentile and a load level.",
@@ -972,7 +972,7 @@
           "text": "| Quality | Target | Why it matters |\n| --- | --- | --- |\n| Availability | 99.95% of requests succeed over 30 days | Customers need access to balances and transfers |\n| Latency | Balance read p99 under 300 ms; transfer p99 under 1 s at 500 req/s | Slow banking feels broken and causes retries |\n| Consistency | A transfer debits and credits atomically; balance reads after a confirmed transfer show it | Money must not be created or lost |\n| Durability | Recovery point 0 for ledger writes; recovery time under 15 min | Lost transactions are unacceptable |\n| Security / privacy | TLS 1.2 or higher in transit, encryption at rest, access logged and auditable | Regulation and trust |"
         }
       ],
-      "explanation": "A requirement is useful when it can fail a test. Note this solution is mine, not from the repo; the numbers are illustrative assumptions you would negotiate with stakeholders.",
+      "explanation": "A requirement is useful when it can fail a test. Note this solution is mine, not a copy of the repo's corrected one; the numbers are illustrative assumptions you would negotiate with stakeholders.",
       "extra": "Which of these rows conflicts most with low latency, and what would you trade?"
     },
     {

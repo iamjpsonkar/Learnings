@@ -421,7 +421,7 @@
         },
         {
           "t": "md",
-          "text": "**umask** decides the default mode of new files. The repo explains it as subtraction (`666 - 022 = 644`). The kernel actually *clears the umask bits* from the base mode, a bitwise AND with the complement. The two agree for common masks such as 022, 027 and 077 but not for others."
+          "text": "**umask** decides the default mode of new files. An earlier version of the repo note explained it as subtraction (`666 - 022 = 644`); it was corrected on 2026-11-30 and now says the kernel *clears the umask bits* from the base mode, a bitwise AND with the complement. Subtraction agrees with that for common masks such as 022, 027 and 077 but not for others (for example 033), so the shortcut is still a trap."
         },
         {
           "t": "code",
@@ -545,9 +545,9 @@
         },
         {
           "t": "callout",
-          "tone": "warn",
-          "title": "Check the repo note",
-          "text": "In the repo's unit file, `EnvironmentFile=-/etc/myapp/env   # - prefix = ignore if missing` has a comment on the same line as the setting. The systemd.syntax manual says only lines *starting* with `#` or `;` are comments, so the trailing text becomes part of the value. The example above puts the comment on its own line."
+          "tone": "note",
+          "title": "Corrected in the repo",
+          "text": "An earlier version of the repo's unit file had `EnvironmentFile=-/etc/myapp/env   # - prefix = ignore if missing`, a comment on the same line as the setting. It was corrected on 2026-11-30 (the comment now sits on its own line, as in the example above). The reason it mattered: the systemd.syntax manual says only lines *starting* with `#` or `;` are comments, so trailing text becomes part of the value. Check your own unit files for the same mistake."
         }
       ]
     },
@@ -651,9 +651,9 @@
         },
         {
           "t": "callout",
-          "tone": "warn",
-          "title": "Check the repo notes",
-          "text": "Two statements in the scripting note are wrong, and I verified both. (1) `seq 1 10 2` is annotated as `1 3 5 7 9`, but `seq` takes FIRST INCREMENT LAST, so it prints only `1`; use `seq 1 2 10`. (2) `sleep $((RETRIES * 2))` is labelled exponential backoff but yields 2 4 6 8 10, which is linear. Also, the note claims an unquoted empty `$TMPDIR` makes `rm -rf $TMPDIR` into `rm -rf !`: in a Debian container `rm -rf $X` with empty `X` did nothing. The real danger is a concatenation such as `rm -rf \"$X/\"`, which expands to `rm -rf /`."
+          "tone": "note",
+          "title": "Corrected in the repo",
+          "text": "Three statements in an earlier version of the scripting note were wrong, and I verified each; all were corrected on 2026-11-30. (1) `seq 1 10 2` was annotated as `1 3 5 7 9`, but `seq` takes FIRST INCREMENT LAST, so it prints only `1`; the note now uses `seq 1 2 10`. (2) `sleep $((RETRIES * 2))` was labelled exponential backoff but yields 2 4 6 8 10, which is linear; the note now uses `2 ** RETRIES`. (3) The note claimed an unquoted empty `$TMPDIR` makes `rm -rf $TMPDIR` into `rm -rf !`: in a Debian container `rm -rf $X` with empty `X` did nothing, and the note's comment now says so. The real danger is a concatenation such as `rm -rf \"$X/\"`, which expands to `rm -rf /`. The same mistakes are common in other scripts."
         },
         {
           "t": "expand",
@@ -742,9 +742,9 @@
         },
         {
           "t": "callout",
-          "tone": "warn",
-          "title": "Check the repo note",
-          "text": "The repo says SCP is deprecated in OpenSSH 9.0+ in favour of SFTP. The OpenSSH 9.0 release notes say something narrower: `scp` now uses the SFTP protocol by default instead of the legacy scp/rcp protocol, and `-O` selects the legacy one. The `scp` command itself remains."
+          "tone": "note",
+          "title": "Corrected in the repo",
+          "text": "An earlier version of the repo said SCP is deprecated in OpenSSH 9.0+ in favour of SFTP. The OpenSSH 9.0 release notes say something narrower: `scp` now uses the SFTP protocol by default instead of the legacy scp/rcp protocol, and `-O` selects the legacy one. The `scp` command itself remains. The repo note was reworded on 2026-11-30 to say exactly that."
         },
         {
           "t": "md",
@@ -971,7 +971,7 @@
           "blocks": [
             {
               "t": "md",
-              "text": "The filesystem note shows `cat /proc/$(pgrep nginx)/cmdline`. nginx runs a master and workers, so `pgrep nginx` returns several PIDs and the path breaks. In a container, with two `sleep` processes, I got `cat: can't open '8/cmdline'`. Use `pgrep -o nginx` (oldest, the master) or loop over the PIDs."
+              "text": "An earlier version of the filesystem note showed `cat /proc/$(pgrep nginx)/cmdline` (it now uses `pgrep -o nginx`). nginx runs a master and workers, so `pgrep nginx` returns several PIDs and the path breaks. In a container, with two `sleep` processes, I got `cat: can't open '8/cmdline'`. Use `pgrep -o nginx` (oldest, the master) or loop over the PIDs."
             }
           ]
         },

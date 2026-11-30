@@ -246,9 +246,9 @@
     },
     {
      "t": "callout",
-     "tone": "warn",
-     "title": "Check the repo note: Access Analyzer type",
-     "text": "The IAM note creates an analyzer with `--type ACCOUNT` and comments that it 'finds unused permissions'. As I understand AWS's documentation, an `ACCOUNT` analyzer reports external access, and unused-access analyzers are a separate analyzer type. I could not run AWS commands here, so verify this in the current IAM Access Analyzer docs before relying on the comment."
+     "tone": "note",
+     "title": "Corrected in the repo: Access Analyzer type",
+     "text": "An earlier version of the IAM note created an analyzer with `--type ACCOUNT` and commented that it 'finds unused permissions'. As I understand AWS's documentation, an `ACCOUNT` analyzer reports external access, and unused-access analyzers are a separate analyzer type; the note was corrected on 2026-11-30 to say so. I could not run AWS commands here, so verify the analyzer types in the current IAM Access Analyzer docs before relying on a comment like that in your own scripts."
     }
    ]
   },
@@ -493,9 +493,9 @@
     },
     {
      "t": "callout",
-     "tone": "warn",
-     "title": "Checked: two problems in the repo's Python examples",
-     "text": "(1) The Python example in secrets-management.md wraps `get_secret` in `@lru_cache(maxsize=None)`. I ran the pattern with a stub: after the secret changed, the second call still returned the old value, so a rotated secret is never re-read until the process restarts. Use a TTL cache like the one above. (2) In encryption.md the `finally:` blocks do `plaintext_dek = b\"\\x00\" * len(plaintext_dek)`. I verified in Python that this only rebinds the name; another reference to the original bytes object still holds the key, because `bytes` is immutable. It does not zero memory. Keep DEKs short-lived instead, or use a mutable `bytearray` where a library allows it."
+     "tone": "note",
+     "title": "Corrected in the repo: two problems in the Python examples",
+     "text": "Both problems below were in earlier versions of the repo's examples and were corrected on 2026-11-30 (secrets-management.md now uses a TTL cache; encryption.md comments now say the reference drop does not wipe memory). They are common mistakes, so check your own code. (1) The Python example in secrets-management.md wrapped `get_secret` in `@lru_cache(maxsize=None)`. I ran the pattern with a stub: after the secret changed, the second call still returned the old value, so a rotated secret is never re-read until the process restarts. Use a TTL cache like the one above. (2) In encryption.md the `finally:` blocks did `plaintext_dek = b\"\\x00\" * len(plaintext_dek)`. I verified in Python that this only rebinds the name; another reference to the original bytes object still holds the key, because `bytes` is immutable. It does not zero memory. Keep DEKs short-lived instead, or use a mutable `bytearray` where a library allows it."
     },
     {
      "t": "callout",
@@ -751,8 +751,8 @@
     {
      "t": "callout",
      "tone": "note",
-     "title": "SLSA levels may have changed",
-     "text": "The repo describes four SLSA levels. As I understand it, the current SLSA v1.0 build track defines levels 1 to 3, with the four-level scheme coming from earlier drafts. Verify against the current specification before quoting level numbers in an interview."
+     "title": "Corrected in the repo: SLSA levels",
+     "text": "An earlier version of the repo described four SLSA levels; it was corrected on 2026-11-30 to the Build track levels L1 to L3. As I understand it, the current SLSA v1.0 build track defines levels 1 to 3, with the four-level scheme coming from earlier drafts. Verify against the current specification before quoting level numbers in an interview."
     }
    ]
   },

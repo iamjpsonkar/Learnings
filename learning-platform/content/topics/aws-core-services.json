@@ -544,9 +544,9 @@
     },
     {
      "t": "callout",
-     "tone": "warn",
-     "title": "Check the repo note: buckets are not folders",
-     "text": "The S3 note says 'Folders = Buckets'. A bucket is the top-level container; the 'folders' you see are key prefixes such as `2026/` inside a flat namespace. Do not model a bucket as a directory."
+     "tone": "note",
+     "title": "Corrected in the repo: buckets are not folders",
+     "text": "An earlier version of the S3 note said 'Folders = Buckets'; it was corrected on 2026-11-30 to describe buckets as flat containers. The mix-up is common, so remember: a bucket is the top-level container; the 'folders' you see are key prefixes such as `2026/` inside a flat namespace. Do not model a bucket as a directory."
     },
     {
      "t": "reveal",

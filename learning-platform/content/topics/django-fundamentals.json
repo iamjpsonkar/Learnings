@@ -50,14 +50,14 @@
       "id": "setup", "kind": "concepts", "title": "Environment, project and app", "level": "beginner", "origin": "repo",
       "blocks": [
         { "t": "md", "text": "A **virtual environment** keeps this project's packages separate from the rest of your machine. Then you create a **project** (settings plus routing) and inside it one or more **apps** (a feature such as blog or payments)." },
-        { "t": "code", "lang": "bash", "caption": "Setup commands from the README (the corrected server command is runserver)", "code": "python -m venv django_venv\nsource django_venv/bin/activate     # macOS/Linux; README uses django_venv/Scripts/activate (Windows Git Bash)\npip install django\ndjango-admin startproject first_project\ncd first_project\npython manage.py startapp first_app\npython manage.py runserver" },
+        { "t": "code", "lang": "bash", "caption": "Setup commands from the README (the server command is runserver)", "code": "python -m venv django_venv\nsource django_venv/bin/activate     # macOS/Linux; README uses django_venv/Scripts/activate (Windows Git Bash)\npip install django\ndjango-admin startproject first_project\ncd first_project\npython manage.py startapp first_app\npython manage.py runserver" },
         { "t": "compare", "title": "Project vs app", "columns": ["Project", "App"], "rows": [
           { "label": "Created by", "cells": ["`django-admin startproject first_project`", "`python manage.py startapp first_app`"] },
           { "label": "Holds", "cells": ["`settings.py`, root `urls.py`, `wsgi.py`/`asgi.py`", "`models.py`, `views.py`, `admin.py`, `migrations/`, its own `urls.py`"] },
           { "label": "Count", "cells": ["One per website", "Many; each is a reusable feature"] },
           { "label": "Needs registering?", "cells": ["No", "Yes: add the app name to `INSTALLED_APPS` in `settings.py`"] }
         ] },
-        { "t": "callout", "tone": "warn", "title": "Check the repo note: two typos in the README commands", "text": "The README says `python manage.py startserver`. That command does not exist; I ran it on Django 4.2.30 and got `Unknown command: 'startserver'`. The correct command is `runserver`. Also, `source django_venv/Scripts/activate` is the Windows (Git Bash) path; on macOS and Linux it is `django_venv/bin/activate`." }
+        { "t": "callout", "tone": "note", "title": "Corrected in the repo: two typos in the README commands", "text": "An earlier version of the README said `python manage.py startserver`. That command does not exist; I ran it on Django 4.2.30 and got `Unknown command: 'startserver'`. The correct command is `runserver`, and the README was corrected on 2026-11-30. Also, `source django_venv/Scripts/activate` is the Windows (Git Bash) path; on macOS and Linux it is `django_venv/bin/activate`." }
       ]
     },
     {
@@ -82,7 +82,7 @@
           { "title": "Model queried", "text": "The view asks the ORM for AccessRecord rows ordered by date. The ORM turns that into SQL.", "highlight": ["view", "model"] },
           { "title": "Template rendered", "text": "render() merges the context into data_index.html and returns an HttpResponse that goes back to the browser.", "highlight": ["view", "tpl", "browser"] }
         ] },
-        { "t": "reveal", "prompt": "The README writes `path('/', views.index, name='index')` in urls.py. Is the leading slash correct?", "hint": "Django strips the leading slash from the incoming URL before matching.", "blocks": [
+        { "t": "reveal", "prompt": "An earlier version of the README wrote `path('/', views.index, name='index')` in urls.py (corrected on 2026-11-30 to `path('', ...)`). Is the leading slash correct?", "hint": "Django strips the leading slash from the incoming URL before matching.", "blocks": [
           { "t": "md", "text": "No. Routes should not start with `/`. I added that pattern to a fresh Django 4.2.30 project and `manage.py check` reported `urls.W002: Your URL pattern '/' has a route beginning with a '/'. Remove this slash as it is unnecessary.` Use `path('', views.index, name='index')`, which is what the real `first_app/urls.py` in the repo does." }
         ] }
       ]
@@ -95,7 +95,7 @@
         { "t": "code", "lang": "python", "run": false, "file": "Django_learnings/first_project/urls.py", "caption": "Project URLconf nesting the app's routes", "code": "urlpatterns = [\n    path('',views.index,name=\"index\"),\n    path('first_app/',include('first_app.urls')),\n    path('admin/', admin.site.urls),\n]" },
         { "t": "code", "lang": "html", "caption": "Template: {% for %} loops over the context, {{ }} prints values (from the README's data_index.html)", "code": "{% for acc in access_record %}\n    <tr>\n        <td>{{ acc.name }}</td>\n        <td>{{ acc.date }}</td>\n    </tr>\n{% endfor %}" },
         { "t": "md", "text": "**Where do templates and static files live?** The README sets a project-level `templates/` and `static/` directory. In `first_project/settings.py` these are `TEMPLATES_DIR` (added to `TEMPLATES[0]['DIRS']`) and `STATIC_DIR` (added to the list `STATICFILES_DIRS`). In HTML you write `{% load static %}` and then `{% static 'css/mycss.css' %}`." },
-        { "t": "callout", "tone": "warn", "title": "Check the repo note: STATICFILES_DIR is not a Django setting", "text": "The README tells you to write `STATICFILES_DIR=[...]`. Django only reads `STATICFILES_DIRS` (with an S). With the typo your CSS and images are silently not found. The real `settings.py` in the repo uses the correct `STATICFILES_DIRS`." },
+        { "t": "callout", "tone": "note", "title": "Corrected in the repo: STATICFILES_DIR is not a Django setting", "text": "An earlier version of the README told you to write `STATICFILES_DIR=[...]` (corrected to `STATICFILES_DIRS` on 2026-11-30). Django only reads `STATICFILES_DIRS` (with an S). With the typo your CSS and images are silently not found. The real `settings.py` in the repo always used the correct `STATICFILES_DIRS`, and the README now matches it." },
         { "t": "reveal", "prompt": "You put `index.html` in `first_project/templates/first_app/` but get `TemplateDoesNotExist`. What two things should you check?", "hint": "Django must know that directory exists, and the name you pass to render() must match the path under it.", "blocks": [
           { "t": "md", "text": "1. The directory is listed in `TEMPLATES[0]['DIRS']` (the repo defines `TEMPLATES_DIR = os.path.join(BASE_DIR,'templates')` and lists it).\n2. The string passed to `render()` is relative to that directory: `'first_app/index.html'`, not `'templates/first_app/index.html'`.\n\nThe repo's `settings.py` also has `APP_DIRS: True`, so `first_app/templates/first_app/` works too; the school CBV templates live there." }
         ] }
@@ -130,7 +130,7 @@
           { "label": "Best for", "cells": ["Contact forms, searches, non-DB input", "Create/edit pages for a model"] }
         ] },
         { "t": "callout", "tone": "tip", "title": "Always include the CSRF token", "text": "Put `{% csrf_token %}` inside every `<form method=\"POST\">`. Without it, Django's CSRF middleware rejects the POST with a 403 error. Use `form.as_p` to render fields as paragraphs while you learn." },
-        { "t": "callout", "tone": "warn", "title": "Check the repo code: clean() can raise KeyError", "text": "`FormName.clean()` in `Django_learnings/first_app/forms.py` reads `all_cleaned_data['email']` and `['verify_email']` directly. If either field already failed validation (for example an invalid email), it is missing from `cleaned_data` and the form raises `KeyError`. I reproduced this with a two-field form: `is_valid()` raised `KeyError: 'email'` for input `{'email': 'bad', ...}`. Use `.get()` and compare only when both are present. Exercise 3 asks you to fix it." }
+        { "t": "callout", "tone": "note", "title": "Corrected in the repo: clean() could raise KeyError", "text": "The original `FormName.clean()` in `Django_learnings/first_app/forms.py` read `all_cleaned_data['email']` and `['verify_email']` directly. If either field already failed validation (for example an invalid email), it is missing from `cleaned_data` and the form raises `KeyError`. I reproduced this with a two-field form: `is_valid()` raised `KeyError: 'email'` for input `{'email': 'bad', ...}`. Use `.get()` and compare only when both are present; the repo's `clean()` now does exactly that (fixed on 2026-11-30). Exercise 3 asks you to write the fix on a copy of the original." }
       ]
     },
     {
@@ -256,7 +256,7 @@
       "id": "e3", "title": "Fix the crashing clean()", "difficulty": 3, "kind": "debug",
       "objective": "Write robust cross-field validation.",
       "concepts": ["forms", "clean", "cleaned_data"],
-      "statement": "The repo's `FormName.clean()` raises KeyError when the email is invalid. Rewrite it so that it never raises KeyError and only reports `Email not matching!!!` when both emails are valid and different.",
+      "statement": "The ORIGINAL `FormName.clean()` in the repo (now fixed) raised KeyError when the email was invalid. Rewrite it so that it never raises KeyError and only reports `Email not matching!!!` when both emails are valid and different.",
       "starter": { "lang": "python", "run": false, "code": "def clean(self):\n    all_cleaned_data = super().clean()\n    email = all_cleaned_data['email']\n    vemail = all_cleaned_data['verify_email']\n    if email != vemail:\n        raise forms.ValidationError(\"Email not matching!!!\")" },
       "hints": ["What does cleaned_data contain for a field that failed validation?", "dict.get returns None for a missing key.", "Compare only when both values are not None."],
       "expected": "An invalid email shows the field error only; mismatching valid emails show the non-field error; no exception.",

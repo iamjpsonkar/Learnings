@@ -328,15 +328,15 @@
         },
         {
           "t": "callout",
-          "tone": "warn",
-          "text": "In `Interview_PREP/InterviewLog.md` the `repeat` example has no `functools.wraps`. I ran that version: the decorated function reports `__name__` as `wrapper` and loses its docstring. This matters in practice, for example Flask derives route endpoint names from `__name__`, so two undecorated-wrapper views collide. The README's own decorator examples do use `@wraps`; the fix is to do the same here.",
-          "title": "Verified weakness in the InterviewLog example"
+          "tone": "note",
+          "text": "An earlier version of the `repeat` example in `Interview_PREP/InterviewLog.md` had no `functools.wraps`. I ran that version: the decorated function reports `__name__` as `wrapper` and loses its docstring. The repo's example now uses `@wraps` (corrected on 2026-11-30), but the mistake is common in your own code: Flask derives route endpoint names from `__name__`, so two views decorated by an unwrapped decorator collide.",
+          "title": "Corrected in the repo: repeat now uses functools.wraps"
         },
         {
           "t": "code",
           "lang": "python",
-          "code": "def repeat(num_times):                      # the version in InterviewLog.md, no functools.wraps\n    def decorator_repeat(func):\n        def wrapper(*args, **kwargs):\n            for _ in range(num_times):\n                result = func(*args, **kwargs)\n            return result\n        return wrapper\n    return decorator_repeat\n\n@repeat(num_times=2)\ndef greet(name):\n    \"\"\"Greet someone.\"\"\"\n    return name\n\nprint(greet.__name__, greet.__doc__)        # wrapper None",
-          "caption": "The InterviewLog version without @wraps loses the function's identity"
+          "code": "def repeat(num_times):                      # the ORIGINAL InterviewLog.md version (now fixed), no functools.wraps\n    def decorator_repeat(func):\n        def wrapper(*args, **kwargs):\n            for _ in range(num_times):\n                result = func(*args, **kwargs)\n            return result\n        return wrapper\n    return decorator_repeat\n\n@repeat(num_times=2)\ndef greet(name):\n    \"\"\"Greet someone.\"\"\"\n    return name\n\nprint(greet.__name__, greet.__doc__)        # wrapper None",
+          "caption": "The original InterviewLog version (now fixed) without @wraps loses the function's identity"
         },
         {
           "t": "reveal",

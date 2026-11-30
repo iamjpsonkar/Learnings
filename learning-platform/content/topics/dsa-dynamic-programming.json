@@ -76,9 +76,9 @@
         },
         {
           "t": "callout",
-          "tone": "warn",
-          "text": "I ran every DP and subarray snippet in the repo notes. The README's stated outputs are right (LCS of AGGTAB and GXTXAYB is 4, coin change of [1,2,3] for 5 is 5 ways, LIS of the example is 5). But several implementations have real bugs, flagged in warning callouts below. The code blocks in this lesson are corrected versions and were all executed.",
-          "title": "Read the repo code with care"
+          "tone": "note",
+          "text": "When this lesson was first written, I ran every DP and subarray snippet in the repo notes. The README's stated outputs were right (LCS of AGGTAB and GXTXAYB is 4, coin change of [1,2,3] for 5 is 5 ways, LIS of the example is 5), but several implementations had real bugs. Those bugs were fixed in the repo on 2026-11-30. The callouts below keep the history because the same mistakes are common in your own DP code. The code blocks in this lesson were all executed.",
+          "title": "Corrected in the repo: read DP code with care"
         }
       ]
     },
@@ -335,25 +335,25 @@
       "blocks": [
         {
           "t": "md",
-          "text": "The repo shows Fibonacci three ways: plain recursion, memoization and tabulation. The ideas are right, but the two DP versions as written have defects, so here are corrected versions."
+          "text": "The repo shows Fibonacci three ways: plain recursion, memoization and tabulation. The ideas are right. The two DP versions originally had sizing defects (fixed in the repo on 2026-11-30), so here are versions with the table sized correctly."
         },
         {
           "t": "code",
           "lang": "python",
           "code": "def fib_memo(n, memo=None):            # top-down: recursion + a cache\n    if memo is None:\n        memo = {}\n    if n < 2:\n        return n\n    if n not in memo:\n        memo[n] = fib_memo(n - 1, memo) + fib_memo(n - 2, memo)\n    return memo[n]\n\ndef fib_tab(n):                        # bottom-up: fill a table in order\n    if n < 2:\n        return n\n    dp = [0] * (n + 1)                 # n + 1 slots: indexes 0..n\n    dp[1] = 1\n    for i in range(2, n + 1):\n        dp[i] = dp[i - 1] + dp[i - 2]\n    return dp[n]\n\ndef fib_o1(n):                         # keep only the last two values\n    a, b = 0, 1\n    for _ in range(n):\n        a, b = b, a + b\n    return a\n\nprint([fib_memo(i) for i in range(10)])   # [0, 1, 1, 2, 3, 5, 8, 13, 21, 34]\nprint(fib_tab(50), fib_o1(50))            # 12586269025 12586269025",
-          "caption": "Corrected top-down, bottom-up and O(1)-space Fibonacci"
+          "caption": "Top-down, bottom-up and O(1)-space Fibonacci"
         },
         {
           "t": "callout",
-          "tone": "warn",
-          "text": "The tabulation version in `DS_ALGO/README.md` allocates `DP = [None for _ in range(n)]`, then writes `DP[n]`. I ran it for n = 0, 1, 2 and 5 and every call raised `IndexError: list assignment index out of range`, because the table needs n + 1 slots (and n < 2 needs a special case). The memoized version allocates a fixed 1000-slot list, so any n >= 1000 raises IndexError; its `if not memo[n]` check also treats a stored 0 as missing, which is harmless for Fibonacci but becomes costly in LCS (below).",
-          "title": "Check the repo note"
+          "tone": "note",
+          "text": "An earlier version of the tabulation code in `DS_ALGO/README.md` allocated `DP = [None for _ in range(n)]`, then wrote `DP[n]`. Every call (n = 0, 1, 2, 5) raised `IndexError: list assignment index out of range`, because the table needs n + 1 slots (and n < 2 needs a special case). The earlier memoized version allocated a fixed 1000-slot list, so any n >= 1000 raised IndexError. Both were corrected on 2026-11-30: the tables are now sized n + 1 and tabulation returns early for n < 2. The memoized version's `if not memo[n]` check still treats a stored 0 as missing, which is harmless for Fibonacci but becomes costly in LCS (below), so prefer `is None`.",
+          "title": "Corrected in the repo"
         },
         {
           "t": "code",
           "lang": "python",
           "code": "def fib(n):\n    DP = [None for _ in range(n)]\n    DP[0] = 0\n    DP[1] = 1\n    for i in range(2, n + 1):\n        DP[i] = DP[i - 1] + DP[i - 2]\n    return DP[n]",
-          "caption": "The repo's tabulation approach, which fails for every n (kept here to study the bug)",
+          "caption": "The ORIGINAL repo tabulation approach, which failed for every n (kept here to study the bug)",
           "run": false
         }
       ]
@@ -377,9 +377,9 @@
         },
         {
           "t": "callout",
-          "tone": "warn",
-          "text": "In the repo's `lcsMemorization`, the cache check is `if not memo[m][n]`. A stored result of 0 counts as 'not computed', so every zero-valued cell is recomputed. The answer stays correct, but the speed does not: for two 12-letter strings with no common letters (`'a'*12` and `'b'*12`) I counted 5,408,311 calls, versus 289 for a working memo. Use `is None` or a dictionary with `in`.",
-          "title": "Verified bug in the repo memoization"
+          "tone": "note",
+          "text": "An earlier version of the repo's `lcsMemorization` used the cache check `if not memo[m][n]`. A stored result of 0 counts as 'not computed', so every zero-valued cell was recomputed. The answer stayed correct, but the speed did not: for two 12-letter strings with no common letters (`'a'*12` and `'b'*12`) I counted 5,408,311 calls, versus 289 for a working memo. The repo now uses `is None` (corrected on 2026-11-30). Check your own cache tests the same way: use `is None` or a dictionary with `in`.",
+          "title": "Corrected in the repo: LCS memoization"
         },
         {
           "t": "demo",
@@ -493,9 +493,9 @@
         },
         {
           "t": "callout",
-          "tone": "warn",
-          "text": "The repo's two LIS functions give the right answer for the README example but are wrong in general. `LISDP([1, 2, 3])` returns 2 (should be 3), and `LISRecursion([3, 9, 0, 1, 9])` returns 4 (should be 3). I ran them against a brute-force check on 500 random lists: the recursion was wrong on 80 and the DP on 127. The fix is the 'best ending at i' state shown above.",
-          "title": "Verified bug in the repo LIS code"
+          "tone": "note",
+          "text": "Earlier versions of the repo's two LIS functions gave the right answer for the README example but were wrong in general. `LISDP([1, 2, 3])` returned 2 (should be 3), and `LISRecursion([3, 9, 0, 1, 9])` returned 4 (should be 3). Against a brute-force check on 500 random lists, the recursion was wrong on 80 and the DP on 127. Both were corrected on 2026-11-30: the recursion now passes the running maximum `mx` down, and the DP indexes prefix lengths correctly (DP[i] is the LIS ending at ar[i-1]). The 'best ending at i' state shown above is the idea behind the fix.",
+          "title": "Corrected in the repo: LIS code"
         }
       ]
     },
@@ -518,9 +518,9 @@
         },
         {
           "t": "callout",
-          "tone": "warn",
-          "text": "The README's `maxSubarray` (the version that returns the subarray) loops `for i in range(n)` although `c_sum` already holds `ar[0]`, so a positive first element is counted twice. For `[2, -3, 3]` it returns `[2]` instead of `[3]`. Start the loop at index 1, as above. The README's `sumMaxSubarray` (sum only) and `maxProdSubarray` are correct: I checked both against brute force on thousands of random arrays.",
-          "title": "Verified bug in the repo code"
+          "tone": "note",
+          "text": "An earlier version of the README's `maxSubarray` (the version that returns the subarray) looped `for i in range(n)` although `c_sum` already held `ar[0]`, so a positive first element was counted twice. For `[2, -3, 3]` it returned `[2]` instead of `[3]`. The loop now starts at index 1, as above (corrected on 2026-11-30). The README's `sumMaxSubarray` (sum only) and `maxProdSubarray` were always correct: I checked both against brute force on thousands of random arrays.",
+          "title": "Corrected in the repo: maxSubarray"
         }
       ]
     },
@@ -563,7 +563,7 @@
           "blocks": [
             {
               "t": "md",
-              "text": "The `Competitive Programming` part of `DS_ALGO/README.md` repeats Kadane's idea for max subarray sum, the circular variant and stock profit. I ran them and found two more bugs: `maxProfitNaive` calls a function spelled `maxProftNaive`, so it raises `NameError` (with the typo fixed it returns 17, matching the greedy `maxProfit`), and `maxCircularSubarraySum` returns 0 for an all-negative array such as `[-3, -1, -2]` instead of -1, because `total - min_sum` becomes 0 when the whole array is the minimum subarray."
+              "text": "The `Competitive Programming` part of `DS_ALGO/README.md` repeats Kadane's idea for max subarray sum, the circular variant and stock profit. When I first ran them I found two more bugs, both corrected in the repo on 2026-11-30: `maxProfitNaive` called a function spelled `maxProftNaive`, so it raised `NameError` (with the typo fixed it returns 17, matching the greedy `maxProfit`; the range end is also now exclusive), and `maxCircularSubarraySum` returned 0 for an all-negative array such as `[-3, -1, -2]` instead of -1, because `total - min_sum` becomes 0 when the whole array is the minimum subarray. The repo now returns the plain max-subarray sum in that case."
             },
             {
               "t": "code",
@@ -613,21 +613,21 @@
       "id": "m1",
       "title": "Using truthiness to test a cache",
       "wrong": "`if not memo[n]:` means 'not computed yet'.",
-      "why": "A legitimate stored value of 0 (or an empty result) is falsy, so those states are recomputed. In the repo's LCS memo this turns O(n*m) into exponential time.",
+      "why": "A legitimate stored value of 0 (or an empty result) is falsy, so those states are recomputed. In an earlier version of the repo's LCS memo (since fixed) this turned O(n*m) into exponential time.",
       "fix": "Initialise with None and test `is None`, or use a dict and `in`."
     },
     {
       "id": "m2",
       "title": "Table one slot too small",
       "wrong": "A table of size n holds answers for 0..n.",
-      "why": "Indexes run 0..n, so you need n + 1 slots; the repo's tabulated Fibonacci raises IndexError for every n.",
+      "why": "Indexes run 0..n, so you need n + 1 slots; an earlier version of the repo's tabulated Fibonacci raised IndexError for every n (since fixed).",
       "fix": "Allocate n + 1 (or (n+1) x (m+1)) and handle n < 2 separately."
     },
     {
       "id": "m3",
       "title": "Defining the state loosely",
       "wrong": "`dp[i]` is the answer for the first i items.",
-      "why": "For LIS, 'best in the first i items' does not tell you whether you can extend it with the next item, which is the bug in the repo's LISDP.",
+      "why": "For LIS, 'best in the first i items' does not tell you whether you can extend it with the next item, which was the bug in an earlier version of the repo's LISDP (since fixed).",
       "fix": "State exactly what dp[i] means; for LIS use 'longest run ending at i'."
     },
     {
@@ -776,7 +776,7 @@
       "type": "tf",
       "kind": "debug",
       "difficulty": 3,
-      "prompt": "In the repo's `lcsMemorization`, the check `if not memo[m][n]` makes the memo effective for every cell, including cells whose answer is 0.",
+      "prompt": "In an earlier version of the repo's `lcsMemorization` (since fixed to use `is None`), the check `if not memo[m][n]` made the memo effective for every cell, including cells whose answer is 0.",
       "code": {
         "lang": "python",
         "code": "def lcs_repo_memo_check(s1, s2):\n    n, m = len(s1), len(s2)\n    memo = [[None] * (n + 1) for _ in range(m + 1)]\n    def lcs(n, m):\n        if not memo[m][n]:               # 0 is falsy: a stored 0 looks \"not computed\"\n            if m == 0 or n == 0:\n                memo[m][n] = 0\n            elif s1[n - 1] == s2[m - 1]:\n                memo[m][n] = 1 + lcs(n - 1, m - 1)\n            else:\n                memo[m][n] = max(lcs(n - 1, m), lcs(n, m - 1))\n        return memo[m][n]\n    return lcs(n, m)\n\nprint(lcs_repo_memo_check(\"a\" * 8, \"b\" * 8))   # 0, but only after about 25,000 calls"
@@ -808,7 +808,7 @@
       "type": "mcq",
       "kind": "code",
       "difficulty": 3,
-      "prompt": "The repo's `maxSubarray` starts with `c_sum = m_sum = ar[0]` and then loops `for i in range(n)` (from index 0). For `ar = [2, -3, 3]`, which subarray does it return? (A correct solution returns [3].)",
+      "prompt": "An earlier version of the repo's `maxSubarray` (since fixed) started with `c_sum = m_sum = ar[0]` and then looped `for i in range(n)` (from index 0). For `ar = [2, -3, 3]`, which subarray did it return? (A correct solution returns [3].)",
       "code": {
         "lang": "python",
         "code": "def max_subarray(ar):\n    n = len(ar)\n    c_sum = m_sum = ar[0]\n    c_start = 0\n    st = end = 0\n    for i in range(n):\n        x = ar[i]\n        if x > c_sum + x:\n            c_sum = x\n            c_start = i\n        else:\n            c_sum += x\n        if c_sum > m_sum:\n            m_sum = c_sum\n            st = c_start\n            end = i\n    return ar[st:end + 1]\n\nprint(max_subarray([2, -3, 3]))"
@@ -889,7 +889,7 @@
     },
     {
       "id": "e2",
-      "title": "Fix the repo's LIS",
+      "title": "Fix a broken LIS",
       "difficulty": 2,
       "kind": "debug",
       "objective": "Locate a wrong state definition and repair it.",
@@ -898,13 +898,13 @@
         "state definition",
         "debugging"
       ],
-      "statement": "The repo's `LISDP` gives the right answer for the README example but returns 2 for `[1, 2, 3]`. Find the cause and write a version that matches a brute-force checker on random lists.",
+      "statement": "The starter code is a copy of the ORIGINAL `LISDP` from the repo (now fixed). It gave the right answer for the README example but returns 2 for `[1, 2, 3]`. Find the cause and write a version that matches a brute-force checker on random lists.",
       "starter": {
         "lang": "python",
         "code": "def lis_dp(ar, n):\n    DP = [1 for _ in range(n + 1)]\n    for i in range(1, n + 1, 1):\n        for j in range(i - 1, -1, -1):\n            if ar[i - 1] > ar[j]:\n                DP[i] = max(DP[i], 1 + DP[j])\n            else:\n                DP[i] = max(DP[i], DP[j])\n    return DP[n]\n\nprint(lis_dp([1, 2, 3], 3))   # prints 2, but the answer is 3"
       },
       "hints": [
-        "What does DP[i] mean in the repo code? Does it say anything about the last element of the subsequence?",
+        "What does DP[i] mean in this code? Does it say anything about the last element of the subsequence?",
         "The second loop mixes ar[i-1] with ar[j] and DP[j]: do the indexes refer to the same element?",
         "Define best[i] as the longest increasing subsequence that ends exactly at index i."
       ],
@@ -921,7 +921,7 @@
           "code": "def lis(a):\n    best = [1] * len(a)               # best[i]: longest run that ENDS at index i\n    for i in range(len(a)):\n        for j in range(i):\n            if a[j] < a[i]:\n                best[i] = max(best[i], best[j] + 1)\n    return max(best, default=0)\n\nimport random\ndef brute(a):\n    from itertools import combinations\n    out = 0\n    for r in range(len(a) + 1):\n        for c in combinations(a, r):\n            if all(x < y for x, y in zip(c, c[1:])):\n                out = max(out, r)\n    return out\n\nassert lis([1, 2, 3]) == 3\nassert lis([10, 22, 9, 33, 21, 50, 41, 60]) == 5\nassert lis([]) == 0\nfor _ in range(300):\n    a = [random.randrange(8) for _ in range(random.randrange(0, 9))]\n    assert lis(a) == brute(a), a\nprint(\"ok\")"
         }
       ],
-      "explanation": "The repo's DP stores the best answer for a prefix and ties it to shifted indexes (DP[j] belongs to the prefix of length j, but ar[j] is the element after it). That cannot know whether the subsequence ends below the new element. Defining the state as 'ends exactly at i' makes the extension test a[j] < a[i] valid.",
+      "explanation": "The original repo DP (fixed on 2026-11-30) stored the best answer for a prefix and ties it to shifted indexes (DP[j] belongs to the prefix of length j, but ar[j] is the element after it). That cannot know whether the subsequence ends below the new element. Defining the state as 'ends exactly at i' makes the extension test a[j] < a[i] valid.",
       "extra": "Return the subsequence itself, not just its length. Store the predecessor index of each best[i]."
     },
     {
@@ -1174,7 +1174,7 @@
       "type": "debugging",
       "question": "Your memoized DP returns the right answers but is far too slow on inputs with many zero-valued results. What do you check first?",
       "hint": "How does the code decide that a state is already computed?",
-      "answer": "Check the cache test. `if not memo[i][j]:` treats a stored 0 as 'not computed', so all zero-valued states are recomputed and the recursion can become exponential. Use `memo[i][j] is None` (initialise with None) or a dictionary with `in`. I saw this in a real notes file: the memoized LCS made 5.4 million calls for two 12-letter strings with no common letters.",
+      "answer": "Check the cache test. `if not memo[i][j]:` treats a stored 0 as 'not computed', so all zero-valued states are recomputed and the recursion can become exponential. Use `memo[i][j] is None` (initialise with None) or a dictionary with `in`. I saw this in an earlier version of a real notes file (since fixed): the memoized LCS made 5.4 million calls for two 12-letter strings with no common letters.",
       "keyPoints": [
         "Truthiness versus None",
         "Zero and empty results are valid answers",

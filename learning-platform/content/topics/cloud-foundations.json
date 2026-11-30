@@ -197,8 +197,8 @@
     {
       "id": "advanced", "kind": "advanced", "title": "Going deeper", "level": "advanced", "origin": "repo",
       "blocks": [
-        { "t": "expand", "title": "Repo note is out of date: AWS Free Tier", "blocks": [
-          { "t": "callout", "tone": "warn", "title": "Check the repo note", "text": "`Cloud-Learnings/00-foundations/billing-basics.md` describes a 12-month Free Tier with 750 hours/month of t2.micro or t3.micro. When I fetched aws.amazon.com/free on 2026-11-30, the page offered new customers up to $200 in credits and said the Free plan account closes after 6 months or when credits run out, whichever comes first. The always-free items (for example Lambda's monthly free allowance) are a separate matter: re-check current terms before relying on any free-tier figure." }
+        { "t": "expand", "title": "Corrected in the repo: AWS Free Tier", "blocks": [
+          { "t": "callout", "tone": "note", "title": "Corrected in the repo", "text": "An earlier version of `Cloud-Learnings/00-foundations/billing-basics.md` described a 12-month Free Tier with 750 hours/month of t2.micro or t3.micro. That was out of date, and the note was rewritten on 2026-11-30 to describe the credit-based offer. When I fetched aws.amazon.com/free on 2026-11-30, the page offered new customers up to $200 in credits and said the Free plan account closes after 6 months or when credits run out, whichever comes first. The always-free items (for example Lambda's monthly free allowance) are a separate matter: re-check current terms before relying on any free-tier figure." }
         ] },
         { "t": "expand", "title": "Lock-in versus convenience", "blocks": [
           { "t": "md", "text": "The repo notes that proprietary services (such as AWS Lambda or Azure Cosmos DB) make migration harder, and suggests mitigations such as open standards and containerised workloads. Multi-cloud avoids single-vendor dependency but, as the repo's trade-off table says, adds operational complexity, skill requirements and egress fees. Many teams accept some lock-in for faster delivery." }

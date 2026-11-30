@@ -395,9 +395,9 @@
     },
     {
      "t": "callout",
-     "tone": "warn",
-     "title": "Verified typo in the repo README (ANN encoding)",
-     "text": "The README's encoding step reads `from sklean.preprocessing import LabelEncoder`. There is no module `sklean`, so copying it raises ModuleNotFoundError. The correct name is `sklearn` (and the repo's script `artificial_neural_network.py` spells it correctly)."
+     "tone": "note",
+     "title": "Corrected in the repo: a typo in the ANN encoding step",
+     "text": "An earlier version of the README's encoding step read `from sklean.preprocessing import LabelEncoder`. There is no module `sklean`, so copying it raised ModuleNotFoundError. The README now uses `sklearn` (corrected on 2026-11-30); the repo's script `artificial_neural_network.py` always spelled it correctly."
     }
    ]
   },
@@ -471,9 +471,15 @@
     },
     {
      "t": "callout",
+     "tone": "note",
+     "title": "Corrected in the repo: CNN notes and notebook",
+     "text": "Three issues in earlier versions were corrected on 2026-11-30.\n1) The README and `Convolution_neural_network.ipynb` created the test set with `test_set = train_datagen.flow_from_directory(...)`, so the validation images were also sheared, zoomed and flipped; they now use `test_datagen` (rescale only), as the script `convolutional_neural_network.py` always did.\n2) The prediction code checked `if result[0][0] == 1`. A sigmoid output is a probability strictly between 0 and 1, so exact equality with 1 is almost never true and the code said 'Cat' for nearly every image. The README and the notebook now use `> 0.5`.\n3) The README's 'simplified cross entropy' `H(p, q) = sum p(x) log q(x)` was missing a leading minus sign; it now reads `-sum p(x) log q(x)`.\nCheck for all three in your own code."
+    },
+    {
+     "t": "callout",
      "tone": "warn",
-     "title": "Verified issues in the repo's CNN notes and code",
-     "text": "1) README and `Convolution_neural_network.ipynb` create the test set with `test_set = train_datagen.flow_from_directory(...)`, so the validation images are also sheared, zoomed and flipped; `test_datagen` (rescale only) is the generator that was defined for this. The script `convolutional_neural_network.py` uses `test_datagen` correctly.\n2) The prediction code checks `if result[0][0] == 1`. A sigmoid output is a probability strictly between 0 and 1, so exact equality with 1 is almost never true and the code would say 'Cat' for nearly every image. Use `> 0.5`. This is in both the README and the script.\n3) The README's 'simplified cross entropy' `H(p, q) = sum p(x) log q(x)` is missing a leading minus sign: it should be `-sum p(x) log q(x)`."
+     "title": "Still open in the repo: the CNN script",
+     "text": "The script `convolutional_neural_network.py` (and the notebook under `Datasets/`, `convolutional_neural_network.ipynb`) still checks `if result[0][0] == 1`, which has the problem described above. Use `> 0.5` if you copy it."
     }
    ]
   },
@@ -726,7 +732,7 @@
    "type": "mcq",
    "kind": "debug",
    "difficulty": 2,
-   "prompt": "This CNN setup (from the README) gives a misleading validation score. What is wrong?",
+   "prompt": "This CNN setup (from an earlier version of the README) gives a misleading validation score. What is wrong?",
    "code": {
     "lang": "python",
     "code": "train_datagen = ImageDataGenerator(rescale=1./255, shear_range=0.2,\n                                   zoom_range=0.2, horizontal_flip=True)\ntest_datagen = ImageDataGenerator(rescale=1./255)\n\ntest_set = train_datagen.flow_from_directory('Datasets/dataset/test_set/',\n                                             target_size=(64, 64), batch_size=32,\n                                             class_mode='binary')"
@@ -829,7 +835,7 @@
    "type": "tf",
    "kind": "concept",
    "difficulty": 3,
-   "prompt": "The simplified cross-entropy formula H(p, q) = sum p(x) log q(x) in the repo README is correct as written.",
+   "prompt": "The simplified cross-entropy formula H(p, q) = sum p(x) log q(x), as it appeared in an earlier version of the repo README, is correct as written.",
    "answer": false,
    "explain": "Cross-entropy is -sum p(x) log q(x). Without the minus the value would be negative and minimising it would be wrong.",
    "hint": "Is a loss allowed to be negative here?"
@@ -957,7 +963,7 @@
     "sigmoid output",
     "threshold"
    ],
-   "statement": "The repo's prediction code does `if result[0][0] == 1: 'Dog' else: 'Cat'`. A trained model outputs `0.9997` for a clear dog photo. Show what the code prints, then fix it.",
+   "statement": "An earlier version of the README's prediction code (the script `convolutional_neural_network.py` still does this) was `if result[0][0] == 1: 'Dog' else: 'Cat'`. A trained model outputs `0.9997` for a clear dog photo. Show what the code prints, then fix it.",
    "starter": {
     "lang": "python",
     "code": "result = [[0.9997]]\nif result[0][0] == 1:\n    prediction = 'Dog'\nelse:\n    prediction = 'Cat'\nprint(prediction)"

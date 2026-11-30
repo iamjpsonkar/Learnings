@@ -629,9 +629,9 @@
         },
         {
           "t": "callout",
-          "tone": "warn",
-          "text": "I recomputed the comments in `Cloud-Learnings/16-sre/error-budgets.md`. At 14.4x, 1 hour consumes 14.4/720 = 2% of a 30-day budget, not the 5% the comment claims, and the whole budget lasts about 50 hours, not the '~2 hours' in the alert description. At 6x over 6 hours the budget spent is 5%, not 10%. The 14.4 and 6 thresholds and the 5-day figure are right; only those descriptions are off.",
-          "title": "Verify the notes: three numbers are wrong"
+          "tone": "note",
+          "text": "I recomputed the comments in an earlier version of `Cloud-Learnings/16-sre/error-budgets.md`. At 14.4x, 1 hour consumes 14.4/720 = 2% of a 30-day budget, not the 5% the comment claimed, and the whole budget lasts about 50 hours, not the '~2 hours' in the alert description. At 6x over 6 hours the budget spent is 5%, not 10%. The 14.4 and 6 thresholds and the 5-day figure were right; only those descriptions were off. The note was corrected on 2026-11-30 to 2% in 1h, 5% in 6h and about 50 hours, but descriptive comments drifting from the maths is a common mistake, so recompute the numbers in your own alerts.",
+          "title": "Corrected in the repo: three numbers"
         }
       ]
     },
@@ -718,7 +718,7 @@
       "blocks": [
         {
           "t": "md",
-          "text": "The repo's `logging.md` builds a JSON log handler. When I ran its filtering rule, `if key not in logging.LogRecord.__dict__`, every standard record attribute (`name`, `msg`, `args`, `levelname`, `pathname`, `process` and more) leaked into each JSON line, because those are *instance* attributes and are not in the class `__dict__`. A reliable way is to collect the standard attribute names once and exclude them."
+          "text": "The repo's `logging.md` builds a JSON log handler. An earlier version of its filtering rule, `if key not in logging.LogRecord.__dict__`, was wrong: when I ran it, every standard record attribute (`name`, `msg`, `args`, `levelname`, `pathname`, `process` and more) leaked into each JSON line, because those are *instance* attributes and are not in the class `__dict__`. A reliable way is to collect the standard attribute names once and exclude them; the note was corrected on 2026-11-30 to compare against `logging.makeLogRecord({}).__dict__`."
         },
         {
           "t": "code",
@@ -728,9 +728,9 @@
         },
         {
           "t": "callout",
-          "tone": "warn",
-          "text": "Two verified problems in `Cloud-Learnings/15-observability/logging.md`: the filter leaks LogRecord internals (shown above), and the middleware example imports `BaseHTTPMiddleware` from `fastapi.middleware.base`, a module that does not exist (`ModuleNotFoundError`). The class lives in `starlette.middleware.base`.",
-          "title": "Verify the notes"
+          "tone": "note",
+          "text": "Two verified problems in an earlier version of `Cloud-Learnings/15-observability/logging.md`, both corrected on 2026-11-30: the filter leaked LogRecord internals (shown above), and the middleware example imported `BaseHTTPMiddleware` from `fastapi.middleware.base`, a module that does not exist (`ModuleNotFoundError`). The class lives in `starlette.middleware.base`, which the note now imports.",
+          "title": "Corrected in the repo: logging note"
         },
         {
           "t": "reveal",
@@ -898,7 +898,7 @@
       "type": "mcq",
       "kind": "code",
       "difficulty": 2,
-      "prompt": "This is the 'error budget remaining' query from slos-slis.md (SLO 99.9%). With zero errors in 30 days, what number does it return, assuming the comment says 1.0 means 100% remaining?",
+      "prompt": "This is the 'error budget remaining' query as an earlier version of slos-slis.md wrote it (SLO 99.9%; the note now uses `1 - (error_ratio / 0.001)`). With zero errors in 30 days, what number does it return, assuming the comment says 1.0 means 100% remaining?",
       "code": {
         "lang": "text",
         "code": "(\n  1 - (\n    sum(increase(http_requests_total{job=\"order-api\",status_code=~\"5..\"}[30d]))\n    /\n    sum(increase(http_requests_total{job=\"order-api\"}[30d]))\n  )\n) / 0.001"
@@ -990,7 +990,7 @@
       "type": "mcq",
       "kind": "debug",
       "difficulty": 3,
-      "prompt": "A comment in the repo's fast-burn alert says it fires when 5% of a 30-day budget is consumed in 1 hour at 14.4x. What is the correct fraction?",
+      "prompt": "A comment in an earlier version of the repo's fast-burn alert said it fires when 5% of a 30-day budget is consumed in 1 hour at 14.4x. What is the correct fraction?",
       "code": {
         "lang": "text",
         "code": "# Burn rate > 14.4x for 2min in both 1h and 5m windows\n# 'consumes 5% of 30d budget in 1h'\nexpr: job:slo_error_ratio:1h > (14.4 * 0.001)"
@@ -1121,7 +1121,7 @@
         "error budget",
         "debugging"
       ],
-      "statement": "The `slos-slis.md` query returns `(1 - error_ratio) / 0.001`. Its comment says 1.0 should mean 100% of the budget remains and 0.0 means exhausted. Model the logic in Python, show that it returns 1000 for zero errors, then write the corrected formula and check three cases: no errors, an error ratio of 0.0005 and an error ratio of 0.001.",
+      "statement": "An earlier version of the `slos-slis.md` query (since corrected in the repo) returned `(1 - error_ratio) / 0.001`. Its comment says 1.0 should mean 100% of the budget remains and 0.0 means exhausted. Model the logic in Python, show that it returns 1000 for zero errors, then write the corrected formula and check three cases: no errors, an error ratio of 0.0005 and an error ratio of 0.001.",
       "starter": {
         "lang": "python",
         "code": "def remaining_buggy(error_ratio, slo=0.999):\n    return (1 - error_ratio) / (1 - slo)\n\ndef remaining_fixed(error_ratio, slo=0.999):\n    # your code here\n    pass\n\nprint(remaining_buggy(0.0))\n"

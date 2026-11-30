@@ -77,7 +77,7 @@
             { "t": "md", "text": "**Third normal form:** in 2NF, and non-key columns depend only on the key, not on other non-key columns. If `orders` stores `user_id` and `user_email`, the email depends on `user_id`, so it belongs in `users`." }
           ] }
         ] },
-        { "t": "callout", "tone": "warn", "title": "The repo's worked example is not actually normalized", "text": "In `SYSTEM_DESIGN/README.md` the e-commerce solution gives Order an attribute `product_ids: String` (the notes say the order contains a list of product IDs) and then concludes 'Already in Normalized form'. A list of ids in one string column violates 1NF, which the same note's normalization section warns against (repeating groups). The fix is an `order_items` table, shown in the next section. The same example also types money as Float; `relational.md` uses an integer `total_cents`, which avoids rounding error." }
+        { "t": "callout", "tone": "note", "title": "Corrected in the repo: the worked example was not normalized", "text": "An earlier version of the e-commerce solution in `SYSTEM_DESIGN/README.md` gave Order an attribute `product_ids: String` (a list of product IDs) and then concluded 'Already in Normalized form'. A list of ids in one string column violates 1NF, which the same note's normalization section warns against (repeating groups). The repo was corrected on 2026-11-30: it now has an `OrderItem` table (one row per order and product) and money fields typed `Decimal` instead of Float. The same fix is shown in the next section, with integer cents as in `relational.md`. Keep the lesson: a delimited id list in one column is a repeating group, and Float is a poor type for money because binary floating point cannot represent most decimal amounts exactly." }
       ]
     },
     {
@@ -131,7 +131,7 @@
           { "label": "Best for", "cells": ["Complex queries, joins, financial data", "Rapidly changing shapes, huge scale, simple lookups"] }
         ] },
         { "t": "md", "text": "The repo's own conclusion is that this is not a simple consistency-versus-scalability choice: pick from **access patterns, consistency and transaction needs, data shape, scale, operational maturity and cost**, and verify the guarantees of the specific product." },
-        { "t": "callout", "tone": "warn", "title": "Outdated limit in nosql.md", "text": "`Cloud-Learnings/18-databases/nosql.md` says DynamoDB transactions cover 'Up to 25 items'. AWS raised the limit to 100 actions per transaction in September 2022, and the current `TransactWriteItems` reference states a maximum of 100 (also a 4 MB aggregate size limit). I checked this against AWS documentation." },
+        { "t": "callout", "tone": "note", "title": "Corrected in the repo: DynamoDB transaction limit in nosql.md", "text": "An earlier version of `Cloud-Learnings/18-databases/nosql.md` said DynamoDB transactions cover 'Up to 25 items'. The note now says 100 (corrected on 2026-11-30). AWS raised the limit to 100 actions per transaction in September 2022, and the current `TransactWriteItems` reference states a maximum of 100 (also a 4 MB aggregate size limit). I checked this against AWS documentation." },
         { "t": "tabs", "tabs": [
           { "label": "Choose relational when", "blocks": [ { "t": "md", "text": "Data is structured, relationships matter, you need joins and multi-row ACID (orders, payments, ledgers). The repo's guide: structured data that needs ACID points to MySQL, Oracle, SQL Server or Postgres." } ] },
           { "label": "Choose document / key-value when", "blocks": [ { "t": "md", "text": "Shapes vary (a product catalogue) or access is mostly by key (sessions, profiles). The repo suggests document stores such as MongoDB or Couchbase for catalogues and Redis for sessions and rate limiting." } ] },
@@ -203,7 +203,7 @@
       "id": "e1", "title": "Fix the repo's Order table", "difficulty": 1, "kind": "concept",
       "objective": "Spot a 1NF violation and repair it with a child table.",
       "concepts": ["1NF", "join table", "foreign key"],
-      "statement": "The repo's e-commerce solution gives Order these attributes: `order_id, transaction_id, user_id, amount: Float, order_time, product_ids: String`. Name two problems and write the tables you would use instead.",
+      "statement": "The ORIGINAL version of the repo's e-commerce solution (now fixed with an OrderItem table and Decimal money) gave Order these attributes: `order_id, transaction_id, user_id, amount: Float, order_time, product_ids: String`. Name two problems and write the tables you would use instead.",
       "hints": ["What does product_ids hold, and can you join on it?", "What is a safer type for money?", "One row per product in an order."],
       "expected": "A normalized pair: orders plus order_items, with integer cents for money.",
       "checklist": ["I identified the repeating group", "I created order_items with foreign keys", "I replaced Float money", "I chose a composite primary key for the join table"],

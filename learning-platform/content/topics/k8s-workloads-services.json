@@ -592,13 +592,13 @@
       "blocks": [
         {
           "t": "expand",
-          "title": "Repo error: annotations placed under spec",
+          "title": "Corrected in the repo: annotations placed under spec",
           "blocks": [
             {
               "t": "callout",
-              "tone": "warn",
-              "title": "Check the repo note",
-              "text": "In `Cloud-Learnings/10-kubernetes/services-ingress.md`, the LoadBalancer example puts `annotations:` inside `spec:`. The Service API has no `spec.annotations` field (I checked the ServiceSpec properties in the Kubernetes OpenAPI spec). Annotations belong under `metadata.annotations`. As written, the manifest would be rejected or the annotations ignored depending on strictness."
+              "tone": "note",
+              "title": "Corrected in the repo",
+              "text": "An earlier version of the LoadBalancer example in `Cloud-Learnings/10-kubernetes/services-ingress.md` put `annotations:` inside `spec:`. The Service API has no `spec.annotations` field (I checked the ServiceSpec properties in the Kubernetes OpenAPI spec). Annotations belong under `metadata.annotations`. As written, that manifest would have been rejected or the annotations ignored depending on strictness. The note was corrected on 2026-11-30 and now places them under `metadata`, as in the manifest below; the same mistake is easy to make in your own manifests."
             },
             {
               "t": "code",

@@ -563,16 +563,16 @@
     {
      "t": "code",
      "lang": "python",
-     "code": "import logging\n\nfrom locust import HttpUser, between, events, task\n\n\nMAX_FAILURE_RATIO = 0.01\nMAX_AVERAGE_RESPONSE_TIME = 1_000\nMAX_P95_RESPONSE_TIME = 2_000\n\n\n@events.quitting.add_listener\ndef enforce_performance_thresholds(environment, **_kwargs):\n    stats = environment.stats.total\n\n    if stats.fail_ratio > MAX_FAILURE_RATIO:\n        logging.error(\"Failure ratio exceeded 1%%\")\n        environment.process_exit_code = 1\n    elif stats.avg_response_time > MAX_AVERAGE_RESPONSE_TIME:\n        logging.error(\"Average response time exceeded 1000 ms\")\n        environment.process_exit_code = 1\n    elif stats.get_response_time_percentile(0.95) > MAX_P95_RESPONSE_TIME:\n        logging.error(\"p95 response time exceeded 2000 ms\")\n        environment.process_exit_code = 1\n    else:\n        environment.process_exit_code = 0\n\n\nclass WebsiteUser(HttpUser):\n    wait_time = between(1, 3)\n\n    @task\n    def list_posts(self):\n        self.client.get(\"/posts\")",
+     "code": "import logging\n\nfrom locust import HttpUser, between, events, task\n\n\nMAX_FAILURE_RATIO = 0.01\nMAX_AVERAGE_RESPONSE_TIME = 1_000\nMAX_P95_RESPONSE_TIME = 2_000\n\n\n@events.quitting.add_listener\ndef enforce_performance_thresholds(environment, **_kwargs):\n    stats = environment.stats.total\n\n    if stats.fail_ratio > MAX_FAILURE_RATIO:\n        logging.error(\"Failure ratio exceeded 1%\")\n        environment.process_exit_code = 1\n    elif stats.avg_response_time > MAX_AVERAGE_RESPONSE_TIME:\n        logging.error(\"Average response time exceeded 1000 ms\")\n        environment.process_exit_code = 1\n    elif stats.get_response_time_percentile(0.95) > MAX_P95_RESPONSE_TIME:\n        logging.error(\"p95 response time exceeded 2000 ms\")\n        environment.process_exit_code = 1\n    else:\n        environment.process_exit_code = 0\n\n\nclass WebsiteUser(HttpUser):\n    wait_time = between(1, 3)\n\n    @task\n    def list_posts(self):\n        self.client.get(\"/posts\")",
      "caption": "locust_022: threshold gate for CI",
      "file": "Optimization_Learnings/locust_tests/locust_022/locustfile.py",
      "run": false
     },
     {
      "t": "callout",
-     "tone": "warn",
-     "text": "The repo's locust_022 logs `\"Failure ratio exceeded 1%%\"` with no format arguments. Python's logging only applies `%` formatting when arguments are passed, so I ran this and it prints the literal text `Failure ratio exceeded 1%%` (two percent signs). It should be `1%`. Cosmetic only; the exit code is unaffected. Also note the final `else` sets exit code 0, which overrides Locust's default nonzero exit for a few failed requests that stay under the 1% threshold (that is the intended policy, but it is worth knowing).",
-     "title": "Verified detail in the repo"
+     "tone": "note",
+     "text": "An earlier version of the repo's locust_022 logged `\"Failure ratio exceeded 1%%\"` with no format arguments. Python's logging only applies `%` formatting when arguments are passed, so I ran this and it printed the literal text `Failure ratio exceeded 1%%` (two percent signs). It was corrected to `1%` on 2026-11-30 (the code above is the fixed version). Cosmetic only; the exit code was unaffected. Also note the final `else` sets exit code 0, which overrides Locust's default nonzero exit for a few failed requests that stay under the 1% threshold (that is the intended policy, but it is worth knowing).",
+     "title": "Corrected in the repo: log message"
     },
     {
      "t": "diagram",
@@ -1028,7 +1028,7 @@
     "exit code",
     "percentiles"
    ],
-   "statement": "Review locust_022. Propose three improvements: the log message bug, a p99 check against an SLO, and making the failure ratio check robust when no requests ran. Write the changed listener (it cannot run without Locust, so reason carefully).",
+   "statement": "Review locust_022. An earlier version had a log message bug (a literal `%%`, now fixed in the repo), so the three improvements to propose are: guard against that kind of log-string slip, a p99 check against an SLO, and making the failure ratio check robust when no requests ran. Write the changed listener (it cannot run without Locust, so reason carefully).",
    "hints": [
     "Which call returns a percentile?",
     "What is fail_ratio when num_requests is 0?",
@@ -1036,7 +1036,7 @@
    ],
    "expected": "A listener with correct logging, a p99 check and a zero-request guard.",
    "checklist": [
-    "Fixed the %% literal",
+    "Wrote log messages without a stray %% literal",
     "Used get_response_time_percentile(0.99)",
     "Handled zero requests"
    ],

@@ -65,7 +65,7 @@
           { "label": "Stable?", "cells": ["Yes, if ties take the left item", "No when in place", "No"] },
           { "label": "Typical use", "cells": ["Linked lists, external sorting, when stability matters", "General in-memory sorting; fast in practice", "When worst-case time and O(1) space both matter"] }
         ] },
-        { "t": "callout", "tone": "warn", "title": "Check the repo note", "text": "The repo lists quick sort's best case as O(n). For standard quick sort the best case is O(n log n) (balanced splits). The three-way version shown in the repo does reach O(n), but only when all elements are equal." }
+        { "t": "callout", "tone": "note", "title": "Corrected in the repo", "text": "An earlier version of the repo note listed quick sort's best case as O(n). That was wrong: the best case is O(n log n), because balanced splits still partition the whole array at every level. The note was corrected on 2026-11-30. A three-way partition variant can reach O(n), but only when all elements are equal. The same mistake is common, so check best-case claims yourself." }
       ]
     },
     {
@@ -99,8 +99,8 @@
         { "t": "reveal", "prompt": "In the code above, why is the while condition `min_ele < ar[j]` and not `<=`? What would change?", "hint": "Think about two equal values.", "blocks": [
           { "t": "md", "text": "With `<`, an equal element stops the shifting, so equal items keep their original order. That makes this insertion sort **stable**. Using `<=` would move equal items past each other and break stability, with no benefit." }
         ] },
-        { "t": "code", "lang": "python", "caption": "Merge step from the repo, with the tie-breaking line explained", "code": "def merge(ar, low, mid, high):\n    left = ar[low:mid + 1]\n    right = ar[mid + 1:high + 1]\n    k = low\n    i = j = 0\n    while i < len(left) and j < len(right):\n        if left[i] < right[j]:   # on a tie this takes right[j] first\n            ar[k] = left[i]; i += 1\n        else:\n            ar[k] = right[j]; j += 1\n        k += 1\n    while i < len(left):\n        ar[k] = left[i]; i += 1; k += 1\n    while j < len(right):\n        ar[k] = right[j]; j += 1; k += 1" },
-        { "t": "callout", "tone": "warn", "title": "The notes call merge sort stable, but this code is not", "text": "I ran this exact `merge` on two items with equal keys, `[1a, 1b]`, and got `[1b, 1a]`. Changing `<` to `<=` makes ties take the left item and restores stability. Exercise 4 asks you to prove it." }
+        { "t": "code", "lang": "python", "caption": "Merge step from the repo (the `<=` makes it stable)", "code": "def merge(ar, low, mid, high):\n    left = ar[low:mid + 1]\n    right = ar[mid + 1:high + 1]\n    k = low\n    i = j = 0\n    while i < len(left) and j < len(right):\n        if left[i] <= right[j]:  # on a tie this takes left[i] first\n            ar[k] = left[i]; i += 1\n        else:\n            ar[k] = right[j]; j += 1\n        k += 1\n    while i < len(left):\n        ar[k] = left[i]; i += 1; k += 1\n    while j < len(right):\n        ar[k] = right[j]; j += 1; k += 1" },
+        { "t": "callout", "tone": "note", "title": "Corrected in the repo: the tie rule makes merge sort stable", "text": "An earlier version of the repo used `<` in this comparison while the notes called merge sort stable. With `<`, two items with equal keys, `[1a, 1b]`, came out as `[1b, 1a]`, so the claim was false for that code. It was corrected to `<=` on 2026-11-30, which makes ties take the left item. The same slip is easy to make in your own merge, so test it. Exercise 3 asks you to prove it." }
       ]
     },
     {
@@ -186,10 +186,10 @@
       "extra": "Count the inversions of `[3, 1, 2]` and confirm that insertion sort performs the same number of shifts."
     },
     {
-      "id": "e2", "title": "Debug the repo's heap sort", "difficulty": 2, "kind": "debug",
+      "id": "e2", "title": "Debug a broken heap sort", "difficulty": 2, "kind": "debug",
       "objective": "Find and fix defects in code you did not write.",
       "concepts": ["heap sort", "heap indexing", "debugging"],
-      "statement": "The heap sort in `DS_ALGO/README.md` is wrong. When I ran it on 200 random lists it produced a wrong result for 101 of them. Find the two defects and fix them. (Hint: both are one-line fixes.)",
+      "statement": "The starter code is a copy of the ORIGINAL heap sort from `DS_ALGO/README.md`, which has since been fixed in the repo. When it was run on 200 random lists it produced a wrong result for 101 of them. Find the two defects and fix them. (Hint: both are one-line fixes.)",
       "starter": { "lang": "python", "code": "def heapify(ar, n, i):\n    largest = i\n    left_child = 2**i\n    right_child = 2**i + 1\n\n    if left_child < n and ar[left_child] > ar[largest]:\n        largest = left_child\n    if right_child < n and ar[right_child] > ar[largest]:\n        largest = right_child\n\n    if i != largest:\n        ar[i], ar[largest] = ar[largest], ar[i]\n        heapify(ar, n, largest)\n\ndef heap_sort(arr):\n    n = len(ar)\n    for i in range(n // 2 - 1, -1, -1):\n        heapify(arr, n, i)\n    for i in range(n - 1, 0, -1):\n        arr[i], arr[0] = arr[0], arr[i]\n        heapify(arr, i, 0)\n    return arr" },
       "hints": ["In a 0-indexed array heap, where are the children of node i? Check i = 1 and i = 2.", "Look at the first line of heap_sort. Which name does it read?", "Test with random lists against Python's `sorted()`."],
       "expected": "`heap_sort(x) == sorted(x)` for any list x.",
@@ -197,21 +197,21 @@
       "solution": [
         { "t": "code", "lang": "python", "code": "def heapify(ar, n, i):\n    largest = i\n    left_child = 2 * i + 1     # was 2**i\n    right_child = 2 * i + 2    # was 2**i + 1\n    if left_child < n and ar[left_child] > ar[largest]:\n        largest = left_child\n    if right_child < n and ar[right_child] > ar[largest]:\n        largest = right_child\n    if i != largest:\n        ar[i], ar[largest] = ar[largest], ar[i]\n        heapify(ar, n, largest)\n\ndef heap_sort(arr):\n    n = len(arr)               # was len(ar), which only works if a global named ar exists\n    for i in range(n // 2 - 1, -1, -1):\n        heapify(arr, n, i)\n    for i in range(n - 1, 0, -1):\n        arr[i], arr[0] = arr[0], arr[i]\n        heapify(arr, i, 0)\n    return arr\n\nimport random\nfor _ in range(1000):\n    x = [random.randrange(100) for _ in range(random.randrange(15))]\n    assert heap_sort(x[:]) == sorted(x)\nprint('ok')" }
       ],
-      "explanation": "In a zero-indexed binary heap the children of node i are 2i+1 and 2i+2; 2**i happens to match only for i = 0. The `len(ar)` bug is easy to miss because the README's example code defines a global `ar` earlier, so it can appear to work there while failing as a standalone function.",
+      "explanation": "In a zero-indexed binary heap the children of node i are 2i+1 and 2i+2; 2**i happens to match only for i = 0. The `len(ar)` bug is easy to miss because the README's example code defines a global `ar` earlier, so it can appear to work there while failing as a standalone function. Both defects were fixed in the repo on 2026-11-30.",
       "extra": "Rewrite heapify iteratively so it does not use recursion, and explain the space-complexity difference."
     },
     {
-      "id": "e3", "title": "Make the repo's merge sort stable", "difficulty": 2, "kind": "debug",
+      "id": "e3", "title": "Make merge sort stable", "difficulty": 2, "kind": "debug",
       "objective": "Connect a stability definition to a one-character change.",
       "concepts": ["stability", "merge sort"],
-      "statement": "Sort records by key only, using the repo's `merge`. Show that `[(1, 'a'), (1, 'b')]` comes out reordered, then make the one-character change that keeps the original order. (Hint: compare using only the key.)",
+      "statement": "The original version of the repo's `merge` compared with `<` (it has since been fixed to `<=`). Sort records by key only, using a merge that compares with `<`. Show that `[(1, 'a'), (1, 'b')]` comes out reordered, then make the one-character change that keeps the original order. (Hint: compare using only the key.)",
       "hints": ["Look at which element is taken when left[i] and right[j] are equal.", "A tie must go to the left half."],
       "expected": "After the fix, items with equal keys remain in their original order.",
       "checklist": ["I reproduced the reorder", "I changed < to <= on the key comparison", "I re-ran and equal keys stayed in order"],
       "solution": [
         { "t": "code", "lang": "python", "code": "def merge(ar, low, mid, high, key=lambda x: x):\n    left, right = ar[low:mid + 1], ar[mid + 1:high + 1]\n    i = j = 0\n    k = low\n    while i < len(left) and j < len(right):\n        if key(left[i]) <= key(right[j]):   # <= keeps the left item on ties\n            ar[k] = left[i]; i += 1\n        else:\n            ar[k] = right[j]; j += 1\n        k += 1\n    while i < len(left):\n        ar[k] = left[i]; i += 1; k += 1\n    while j < len(right):\n        ar[k] = right[j]; j += 1; k += 1\n\ndef merge_sort(ar, low, high, key=lambda x: x):\n    if low < high:\n        mid = (low + high) // 2\n        merge_sort(ar, low, mid, key)\n        merge_sort(ar, mid + 1, high, key)\n        merge(ar, low, mid, high, key)\n\nrecords = [(1, 'a'), (1, 'b')]\nmerge_sort(records, 0, 1, key=lambda r: r[0])\nprint(records)  # [(1, 'a'), (1, 'b')]" }
       ],
-      "explanation": "With `<`, a tie falls through to the else branch and the right item is emitted first. With `<=` the left item (which came earlier in the input) wins.",
+      "explanation": "With `<`, a tie falls through to the else branch and the right item is emitted first. With `<=` the left item (which came earlier in the input) wins. The repo's merge now uses `<=`.",
       "extra": "Why does stability matter when you sort by name and then by department?"
     },
     {

@@ -398,9 +398,9 @@
         },
         {
           "t": "callout",
-          "tone": "warn",
-          "title": "A repo snippet that does not build",
-          "text": "`Cloud-Learnings/09-containers/dockerfile.md` (Layer Caching Best Practices) writes inline comments on instruction lines, for example `COPY requirements.txt .         # <- only this file invalidates pip cache`. In a Dockerfile a `#` only starts a comment at the beginning of a line; elsewhere it is passed as part of the instruction's arguments. I built a test Dockerfile with `COPY requirements.txt .   # only this file` and BuildKit failed with `cannot copy to non-directory`. Put comments on their own line."
+          "tone": "note",
+          "title": "Corrected in the repo: a snippet that did not build",
+          "text": "An earlier version of `Cloud-Learnings/09-containers/dockerfile.md` (Layer Caching Best Practices) wrote inline comments on instruction lines, for example `COPY requirements.txt .         # <- only this file invalidates pip cache`. In a Dockerfile a `#` only starts a comment at the beginning of a line; elsewhere it is passed as part of the instruction's arguments. I built a test Dockerfile with `COPY requirements.txt .   # only this file` and BuildKit failed with `cannot copy to non-directory`. The note was corrected on 2026-11-30 and now puts each comment on its own line, which is the rule to follow in your own Dockerfiles."
         },
         {
           "t": "reveal",
@@ -649,15 +649,15 @@
         {
           "t": "code",
           "lang": "yaml",
-          "caption": "DOCKER/web_app_v2/docker-compose.yml (exactly as in the repo)",
+          "caption": "DOCKER/web_app_v2/docker-compose.yml (as in the repo today; the obsolete version line was removed on 2026-11-30)",
           "file": "DOCKER/web_app_v2/docker-compose.yml",
-          "code": "version: \"1.0\"\n\nservices:\n  app:\n    build: .\n    container_name: web_app_v2\n    ports:\n      - \"5000:5000\"\n    networks:\n      - web_app_v2\n    environment:\n      DATABASE_URL: postgresql+psycopg://admin:admin123@postgres:5432/student_db\n    depends_on:\n      postgres:\n        condition: service_healthy\n    restart: unless-stopped\n\n  postgres:\n    image: postgres:18.6-alpine\n    container_name: postgres_db\n    environment:\n      POSTGRES_USER: admin\n      POSTGRES_PASSWORD: admin123\n      POSTGRES_DB: student_db\n    ports:\n      - \"5432:5432\"\n    networks:\n      - web_app_v2\n    volumes:\n      - postgres_data:/var/lib/postgresql\n    healthcheck:\n      test: [\"CMD-SHELL\", \"pg_isready -U admin -d student_db\"]\n      interval: 5s\n      timeout: 5s\n      retries: 10\n    restart: unless-stopped\n\nvolumes:\n  postgres_data:\n\nnetworks:\n  web_app_v2:\n    driver: bridge"
+          "code": "services:\n  app:\n    build: .\n    container_name: web_app_v2\n    ports:\n      - \"5000:5000\"\n    networks:\n      - web_app_v2\n    environment:\n      DATABASE_URL: postgresql+psycopg://admin:admin123@postgres:5432/student_db\n    depends_on:\n      postgres:\n        condition: service_healthy\n    restart: unless-stopped\n\n  postgres:\n    image: postgres:18.6-alpine\n    container_name: postgres_db\n    environment:\n      POSTGRES_USER: admin\n      POSTGRES_PASSWORD: admin123\n      POSTGRES_DB: student_db\n    ports:\n      - \"5432:5432\"\n    networks:\n      - web_app_v2\n    volumes:\n      - postgres_data:/var/lib/postgresql\n    healthcheck:\n      test: [\"CMD-SHELL\", \"pg_isready -U admin -d student_db\"]\n      interval: 5s\n      timeout: 5s\n      retries: 10\n    restart: unless-stopped\n\nvolumes:\n  postgres_data:\n\nnetworks:\n  web_app_v2:\n    driver: bridge"
         },
         {
           "t": "callout",
-          "tone": "warn",
-          "title": "The repo's own compose file uses the obsolete version field",
-          "text": "`DOCKER/web_app_v2/docker-compose.yml` starts with `version: \"1.0\"`, but `DOCKER/README.md` section 16.8 says to remove that field. I ran `docker compose config` in that directory (Compose 5.6.1) and it warned: `the attribute version is obsolete, it will be ignored, please remove it`. It still works, but delete the line. The README's own Compose example (section 15.8) omits it."
+          "tone": "note",
+          "title": "Corrected in the repo: the compose file used the obsolete version field",
+          "text": "The original `DOCKER/web_app_v2/docker-compose.yml` started with `version: \"1.0\"`, although `DOCKER/README.md` section 16.8 says to remove that field. I ran `docker compose config` in that directory (Compose 5.6.1) and it warned: `the attribute version is obsolete, it will be ignored, please remove it`. It still worked. The line was removed from the repo file on 2026-11-30, which is the right thing to do in your own files too. The README's own Compose example (section 15.8) always omitted it."
         },
         {
           "t": "stepper",

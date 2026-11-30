@@ -698,9 +698,9 @@
         },
         {
           "t": "callout",
-          "tone": "warn",
-          "text": "The log's three 'second highest marks' queries are not equivalent. With marks a=90, b=90, c=80, d=70 I ran them on MySQL 8.0.46: the nested `MAX(marks) WHERE marks < MAX` query returns **c** (second highest distinct mark); `ORDER BY marks DESC LIMIT 1 OFFSET 1` returns **b** (the second row, still 90); the `ROW_NUMBER() = 2` version also returns **b**. Separately, the log's CTE uses `AS rank`; on MySQL 8.0.46 that query fails with a syntax error (error 1064) because `rank` is reserved there. Rename the alias and use `DENSE_RANK()` for distinct-value semantics. Ask the interviewer whether ties count.",
-          "title": "Verified problems in the repo's SQL answer"
+          "tone": "note",
+          "text": "The log's three 'second highest marks' queries are not equivalent. With marks a=90, b=90, c=80, d=70 I ran them on MySQL 8.0.46: the nested `MAX(marks) WHERE marks < MAX` query returns **c** (second highest distinct mark); `ORDER BY marks DESC LIMIT 1 OFFSET 1` returns **b** (the second row, still 90); the `ROW_NUMBER() = 2` version also returns **b**. Separately, an earlier version of the log's CTE used `AS rank`; on MySQL 8.0.46 that query fails with a syntax error (error 1064) because `rank` is reserved there. The log was corrected on 2026-11-30: the alias is now `rnk`, and a note on ties recommends `DENSE_RANK()` for distinct-value semantics. The same pitfalls are common in interviews, so ask the interviewer whether ties count.",
+          "title": "Corrected in the repo: the SQL answer"
         },
         {
           "t": "code",
@@ -1416,7 +1416,7 @@
       "type": "coding",
       "question": "Write SQL for the student with the second highest marks. What if two students tie for the highest?",
       "hint": "Decide what 'second highest' means before coding.",
-      "answer": "If you mean the second highest **distinct** mark, use `DENSE_RANK() OVER (ORDER BY marks DESC)` and filter `= 2`, or the nested `MAX(marks) WHERE marks < (SELECT MAX(marks) ...)`. `LIMIT 1 OFFSET 1` and `ROW_NUMBER() = 2` return the second row, which is still the top mark if two rows tie. Avoid naming a CTE column `rank` on MySQL 8, where it is reserved. I ran all four on MySQL 8.0.46 to confirm.",
+      "answer": "If you mean the second highest **distinct** mark, use `DENSE_RANK() OVER (ORDER BY marks DESC)` and filter `= 2`, or the nested `MAX(marks) WHERE marks < (SELECT MAX(marks) ...)`. `LIMIT 1 OFFSET 1` and `ROW_NUMBER() = 2` return the second row, which is still the top mark if two rows tie. Avoid naming a CTE column `rank` on MySQL 8, where it is reserved (an earlier version of the repo's log did this and has since been corrected to `rnk`). I ran all four on MySQL 8.0.46 to confirm.",
       "keyPoints": [
         "Clarify tie semantics",
         "DENSE_RANK for distinct values",

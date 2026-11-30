@@ -1,6 +1,6 @@
 {
   "id": "flask-crud-mvc",
-  "summary": "Build a Book Management API in Flask: CRUD over HTTP verbs with functions, then MethodView classes, then SQLAlchemy and a models/controllers/views split, with the repo's bugs fixed.",
+  "summary": "Build a Book Management API in Flask: CRUD over HTTP verbs with functions, then MethodView classes, then SQLAlchemy and a models/controllers/views split, with the repo's original bugs explained and fixed.",
   "minutes": 45,
   "tags": [
     "flask",
@@ -111,7 +111,7 @@
         {
           "t": "callout",
           "tone": "note",
-          "text": "Sections marked *repo* follow `CRUD_Learnings/README.md` and the `BMS_Flask` / `UMS_Flask` code. Sections marked *supplement* are my additions. I ran the repo's code in a throw-away virtual environment (Flask 3.1.3, Flask-SQLAlchemy 3.1.1, SQLAlchemy 2.0.58, Python 3.9) using Flask's test client; findings marked verified come from those runs.",
+          "text": "Sections marked *repo* follow `CRUD_Learnings/README.md` and the `BMS_Flask` / `UMS_Flask` code. Sections marked *supplement* are my additions. I ran the original versions of the repo's code (before the 2026-11-30 fixes) in a throw-away virtual environment (Flask 3.1.3, Flask-SQLAlchemy 3.1.1, SQLAlchemy 2.0.58, Python 3.9) using Flask's test client; findings marked verified come from those runs.",
           "title": "How to read this lesson"
         }
       ]
@@ -214,27 +214,27 @@
         {
           "t": "code",
           "lang": "python",
-          "code": "from flask import Flask, request, jsonify\n\napp = Flask(__name__)\n\n@app.route(\"/<int:data_id>\", methods=[\"POST\"])\ndef post(data_id):\n    data = request.json\n    books[data_id] = data\n    return jsonify(books)\n\n@app.route(\"/<int:data_id>\", methods=[\"GET\"])\ndef get(data_id):\n    return jsonify(books.get(data_id))\n\n@app.route(\"/<int:data_id>\", methods=[\"PUT\"])\ndef put(data_id):\n    data = request.json\n    books[data_id].update(data)\n    return jsonify(books.get(data_id))\n\n@app.route(\"/<int:data_id>\", methods=[\"DELETE\"])\ndef delete(data_id):\n    books.pop(data_id, {})\n    return jsonify(books.get(data_id))\n\nif __name__ == '__main__':\n    books = {}                 # the \"database\": a dict, created only when run directly\n    app.run(debug=True)",
-          "caption": "Function-based CRUD, shortened from the README (PATCH omitted; it is identical to PUT in the repo)",
+          "code": "from flask import Flask, request, jsonify\n\napp = Flask(__name__)\n\n@app.route(\"/<int:data_id>\", methods=[\"POST\"])\ndef post(data_id):\n    data = request.json\n    books[data_id] = data\n    return jsonify(books)\n\n@app.route(\"/<int:data_id>\", methods=[\"GET\"])\ndef get(data_id):\n    return jsonify(books.get(data_id))\n\n@app.route(\"/<int:data_id>\", methods=[\"PUT\"])\ndef put(data_id):\n    data = request.json\n    books[data_id] = data      # PUT replaces the stored object (PATCH merges)\n    return jsonify(books.get(data_id))\n\n@app.route(\"/<int:data_id>\", methods=[\"PATCH\"])\ndef patch(data_id):\n    data = request.json\n    books[data_id].update(data)\n    return jsonify(books.get(data_id))\n\n@app.route(\"/<int:data_id>\", methods=[\"DELETE\"])\ndef delete(data_id):\n    books.pop(data_id, {})\n    return jsonify(books.get(data_id))\n\nif __name__ == '__main__':\n    books = {}                 # the \"database\": a dict, created only when run directly\n    app.run(debug=True)",
+          "caption": "Function-based CRUD, shortened from the README (PUT replaces and PATCH merges since the 2026-11-30 fix)",
           "file": "CRUD_Learnings/BMS_Flask/function_app.py",
           "run": false
         },
         {
           "t": "reveal",
-          "prompt": "A client sends `PUT /1` with body `{\"title\": \"y\"}`. The stored book is `{\"title\": \"x\", \"pages\": 5}`. What does the repo's `put` return, and is that what PUT should do?",
+          "prompt": "A client sends `PUT /1` with body `{\"title\": \"y\"}`. The stored book is `{\"title\": \"x\", \"pages\": 5}`. What did the ORIGINAL version of the repo's `put` (which used `books[data_id].update(data)`) return, and is that what PUT should do?",
           "hint": "Look at what dict.update does.",
           "blocks": [
             {
               "t": "md",
-              "text": "It returns `{\"pages\": 5, \"title\": \"y\"}`. `update` merges the new fields into the old record, which is PATCH behaviour. A true PUT **replaces** the record, so the result should be `{\"title\": \"y\"}` (or a 400 if required fields are missing). I confirmed this by running the repo's `function_app.py` with Flask's test client."
+              "text": "It returned `{\"pages\": 5, \"title\": \"y\"}`. `update` merges the new fields into the old record, which is PATCH behaviour. A true PUT **replaces** the record, so the result should be `{\"title\": \"y\"}` (or a 400 if required fields are missing). I confirmed this by running the original `function_app.py` with Flask's test client. The repo was fixed on 2026-11-30: `put` now assigns `books[data_id] = data`, and only `patch` merges."
             }
           ]
         },
         {
           "t": "callout",
           "tone": "warn",
-          "text": "Running the repo's function version, I found: (1) `GET /1` for a missing book returns `null` with status 200, not 404; (2) `PUT` or `PATCH` on a missing id raises `KeyError`, giving a 500 error; (3) `POST` to an existing id silently overwrites it; (4) the global `books` is created only inside `if __name__ == '__main__':`, so importing the module (for example `flask --app function_app run`, a WSGI server or a test) fails with `NameError: name 'books' is not defined`.",
-          "title": "Verified weaknesses in the function version"
+          "text": "Running the repo's function version, I found (the PUT-merges problem was fixed on 2026-11-30 and is no longer listed; the rest are still present, as far as I checked by reading the current file): (1) `GET /1` for a missing book returns `null` with status 200, not 404; (2) `PATCH` on a missing id raises `KeyError`, giving a 500 error (`PUT` now just assigns, so it no longer fails); (3) `POST` to an existing id silently overwrites it; (4) the global `books` is created only inside `if __name__ == '__main__':`, so importing the module (for example `flask --app function_app run`, a WSGI server or a test) fails with `NameError: name 'books' is not defined`.",
+          "title": "Remaining weaknesses in the function version"
         }
       ]
     },
@@ -283,8 +283,8 @@
         {
           "t": "callout",
           "tone": "warn",
-          "text": "The class version has the same weaknesses as the function version (null with 200, KeyError on PUT of a missing id, `books` only defined under `__main__`). Switching from functions to classes changes the structure, not the behaviour.",
-          "title": "Same bugs, different shape"
+          "text": "The class version has the same remaining weaknesses as the function version (null with 200, KeyError on PATCH of a missing id, `books` only defined under `__main__`). Its `put` was also fixed to replace on 2026-11-30. Switching from functions to classes changes the structure, not the behaviour.",
+          "title": "Same remaining weaknesses, different shape"
         }
       ]
     },
@@ -326,8 +326,8 @@
         {
           "t": "code",
           "lang": "python",
-          "code": "class Book(db.Model):\n    id = db.Column(db.Integer, primary_key=True)\n    bookName = db.Column(db.String(20), unique=True, nullable=False)\n    authorName = db.Column(db.String(120), unique=True, nullable=False)\n    createdAt = db.Column(db.DateTime, default=datetime.utcnow)\n    extra_data = db.Column(db.JSON)",
-          "caption": "The repo's Book model",
+          "code": "class Book(db.Model):\n    id = db.Column(db.Integer, primary_key=True)\n    bookName = db.Column(db.String(20), unique=True, nullable=False)\n    authorName = db.Column(db.String(120), nullable=False)  # an author can write many books, so not unique\n    createdAt = db.Column(db.DateTime, default=datetime.utcnow)\n    extra_data = db.Column(db.JSON)",
+          "caption": "The repo's Book model (authorName is no longer unique since the 2026-11-30 fix)",
           "file": "CRUD_Learnings/BMS_Flask/models.py",
           "run": false
         },
@@ -338,14 +338,14 @@
         {
           "t": "callout",
           "tone": "warn",
-          "text": "Checking the repo's database code I found (all verified by running it): (1) The install line `pip install Flask SQLAlchemy` does not install the `flask_sqlalchemy` package the code imports; I tried it and got `ModuleNotFoundError: No module named 'flask_sqlalchemy'`. The package is `Flask-SQLAlchemy`. (2) Every response, including errors, has status 200; a duplicate id, a missing `authorname` key and an unknown id all return HTTP 200 with an `Error` field. (3) `authorName` is declared `unique=True`, so a second book by the same author is rejected by the database.",
-          "title": "Verified issues in the database version"
+          "text": "Checking the ORIGINAL database code I found (all verified by running it), and three of the four items were fixed in the repo on 2026-11-30: (1) The install line `pip install Flask SQLAlchemy` did not install the `flask_sqlalchemy` package the code imports; I tried it and got `ModuleNotFoundError: No module named 'flask_sqlalchemy'`. The package is `Flask-SQLAlchemy`; the README now says `pip install Flask Flask-SQLAlchemy`. (2) Every response, including errors, had status 200, including an unknown id. Read, update and delete now let `get_or_404` raise, so an unknown id returns 404. Still present: `create` (duplicate id, missing `authorname` key) and a PUT with a missing key still return HTTP 200 with an `Error` field, because they use `except Exception`. (3) `authorName` was declared `unique=True`, so a second book by the same author was rejected by the database; the constraint was removed.",
+          "title": "Corrected in the repo, with one issue still open: the database version"
         },
         {
           "t": "code",
           "lang": "python",
           "code": "def read(self, book_id):\n    try:\n        book_data = Book.query.get_or_404(book_id)      # raises NotFound (an HTTPException)\n        return self.bookSuccess(\"Book Fetched\", book_data.to_dict())\n    except Exception as err:                            # ...which this also catches\n        return self.bookError(str(err), book_id)        # so the client gets HTTP 200 + an error body",
-          "caption": "Why a missing book gives 200: the 404 is caught by except Exception",
+          "caption": "Why the original gave 200 for a missing book: the 404 was caught by except Exception (the repo now re-raises HTTPException first)",
           "run": false
         },
         {
@@ -361,7 +361,7 @@
         {
           "t": "callout",
           "tone": "note",
-          "text": "`Book.query.get_or_404` and `datetime.utcnow` still work in the versions I tested, but the Flask-SQLAlchemy 3.x documentation prefers `db.get_or_404(Book, id)`, and `datetime.utcnow` is deprecated from Python 3.12. The UMS example (`UMS_Flask/controllers.py`) has the same try/except pattern around `get_or_404`.",
+          "text": "`Book.query.get_or_404` and `datetime.utcnow` still work in the versions I tested, but the Flask-SQLAlchemy 3.x documentation prefers `db.get_or_404(Book, id)`, and `datetime.utcnow` is deprecated from Python 3.12. The UMS example (`UMS_Flask/controllers.py`) had the same try/except pattern around `get_or_404` and received the same `except HTTPException: raise` fix.",
           "title": "Newer APIs"
         }
       ]
@@ -484,7 +484,7 @@
           "blocks": [
             {
               "t": "md",
-              "text": "`get_or_404` raises an HTTP exception that Flask already knows how to turn into a 404 response. Wrapping it in `except Exception` would swallow it (the repo's bug). Only catch the specific database error you can handle, like `IntegrityError` on commit."
+              "text": "`get_or_404` raises an HTTP exception that Flask already knows how to turn into a 404 response. Wrapping it in `except Exception` would swallow it (the bug an earlier version of the repo had). Only catch the specific database error you can handle, like `IntegrityError` on commit."
             }
           ]
         }
@@ -667,7 +667,7 @@
       "type": "mcq",
       "kind": "code",
       "difficulty": 2,
-      "prompt": "The stored book is {\"title\": \"x\", \"pages\": 5}. The client sends PUT /1 with {\"title\": \"y\"}. What does the repo's put function return?",
+      "prompt": "The stored book is {\"title\": \"x\", \"pages\": 5}. The client sends PUT /1 with {\"title\": \"y\"}. What does this put function (the original version of the repo's, now fixed) return?",
       "code": {
         "lang": "python",
         "code": "@app.route(\"/<int:data_id>\", methods=[\"PUT\"])\ndef put(data_id):\n    data = request.json\n    books[data_id].update(data)\n    return jsonify(books.get(data_id))"
@@ -717,7 +717,7 @@
       "type": "multi",
       "kind": "debug",
       "difficulty": 2,
-      "prompt": "The repo's BookDB.read wraps get_or_404 in try/except Exception, as shown. Which statements are true? Select all that apply.",
+      "prompt": "An earlier version of the repo's BookDB.read (now fixed) wrapped get_or_404 in try/except Exception, as shown. Which statements are true? Select all that apply.",
       "code": {
         "lang": "python",
         "code": "try:\n    book_data = Book.query.get_or_404(book_id)\n    return self.bookSuccess('Book Fetched', book_data.to_dict())\nexcept Exception as err:\n    return self.bookError(str(err), book_id)"
@@ -869,13 +869,13 @@
       "title": "Make PUT replace and PATCH merge",
       "difficulty": 2,
       "kind": "debug",
-      "objective": "Fix the repo's PUT semantics and its missing-id crash.",
+      "objective": "Fix the original PUT semantics and the missing-id crash.",
       "concepts": [
         "PUT",
         "PATCH",
         "error handling"
       ],
-      "statement": "The repo's `put` uses `books[data_id].update(data)`, which merges, and raises KeyError for an unknown id. Write framework-free `put(book_id, data)` and `patch(book_id, data)` functions that return `(status, body)` tuples: PUT replaces, PATCH merges, and both return `(404, {...})` for an unknown id.",
+      "statement": "The original `put` in the repo (fixed on 2026-11-30, for the replace part) used `books[data_id].update(data)`, which merges, and raises KeyError for an unknown id. Write framework-free `put(book_id, data)` and `patch(book_id, data)` functions that return `(status, body)` tuples: PUT replaces, PATCH merges, and both return `(404, {...})` for an unknown id.",
       "starter": {
         "lang": "python",
         "code": "books = {1: {\"title\": \"Dune\", \"pages\": 412}}\n\ndef put(book_id, data):\n    books[book_id].update(data)\n    return 200, books[book_id]"

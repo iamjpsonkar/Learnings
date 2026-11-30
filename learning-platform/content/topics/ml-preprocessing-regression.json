@@ -278,9 +278,9 @@
     },
     {
      "t": "callout",
-     "tone": "warn",
-     "title": "Verified error in the repo README (Feature Scaling)",
-     "text": "The note gives the normalisation formula as `(x - mean) / (max - min)` and says it scales to [0, 1]. That is *mean normalisation*, whose output lies roughly in [-1, 1]. For x = 10 in the column [10, 20, 30, 40] it gives (10 - 25) / 30 = -0.5. The [0, 1] formula is `(x - min) / (max - min)`, which gives 0. The runnable snippet below shows both."
+     "tone": "note",
+     "title": "Corrected in the repo: the min-max formula",
+     "text": "An earlier version of the note gave the normalisation formula as `(x - mean) / (max - min)` while saying it scales to [0, 1]. That is *mean normalisation*, whose output lies roughly in [-1, 1]. For x = 10 in the column [10, 20, 30, 40] it gives (10 - 25) / 30 = -0.5. The [0, 1] formula is `(x - min) / (max - min)`, which gives 0. The README was corrected to the min-max formula on 2026-11-30; mixing the two up is still a common slip. The runnable snippet below shows both."
     }
    ]
   },
@@ -360,9 +360,9 @@
     },
     {
      "t": "callout",
-     "tone": "warn",
-     "title": "Verified typo in the repo README",
-     "text": "The README's plotting snippets for simple linear regression (lines 218 and 229) call `plt.ylable('Salary')`. matplotlib's function is `plt.ylabel`, so copying the README code raises an AttributeError. The repo's real script `simple_linear_regression.py` uses the correct `plt.ylabel`."
+     "tone": "note",
+     "title": "Corrected in the repo: a plotting typo",
+     "text": "An earlier version of the README's plotting snippets for simple linear regression called `plt.ylable('Salary')`. matplotlib's function is `plt.ylabel`, so copying that code raised an AttributeError. The README (and the Simple_linear_regression notebook) were corrected to `plt.ylabel` on 2026-11-30; the repo's real script `simple_linear_regression.py` already used it."
     }
    ]
   },
@@ -487,9 +487,9 @@
     },
     {
      "t": "callout",
-     "tone": "warn",
-     "title": "Verified error in the repo README (Adjusted R-squared)",
-     "text": "The note says that adding a variable makes SS_res 'either going to increase or be the same', so R-squared will always increase. These contradict each other. On the training data, adding a feature to an ordinary least squares fit with an intercept makes SS_res *decrease or stay the same*, so R-squared never decreases. Adjusted R-squared fixes this by penalising p, so it can drop when a feature adds nothing."
+     "tone": "note",
+     "title": "Corrected in the repo: adjusted R-squared wording",
+     "text": "An earlier version of the note said that adding a variable makes SS_res 'either going to increase or be the same', so R-squared will always increase. Those two claims contradict each other. The wording was corrected to 'decrease or be the same' on 2026-11-30. On the training data, adding a feature to an ordinary least squares fit with an intercept makes SS_res *decrease or stay the same*, so R-squared never decreases. Adjusted R-squared fixes this by penalising p, so it can drop when a feature adds nothing."
     },
     {
      "t": "reveal",
@@ -682,7 +682,7 @@
    "type": "mcq",
    "kind": "debug",
    "difficulty": 2,
-   "prompt": "Copying the README's plotting snippet fails. What is the bug?",
+   "prompt": "This plotting snippet, copied from an earlier version of the README, fails. What is the bug?",
    "code": {
     "lang": "python",
     "code": "plt.scatter(X_train, y_train, color='red')\nplt.plot(X_train, regressor.predict(X_train), color='blue')\nplt.title('Experience vs Salary')\nplt.xlabel('Years of Experience')\nplt.ylable('Salary')\nplt.show()"

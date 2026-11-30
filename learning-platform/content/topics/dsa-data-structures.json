@@ -708,9 +708,9 @@
         },
         {
           "t": "callout",
-          "tone": "warn",
-          "text": "Some links in `Interview_PREP/interview_room.md` do not match their labels. Binary Tree #9 and #11 are labelled InterviewBit but point to leetcode.com; BST #4 is labelled LeetCode but points to practice.geeksforgeeks.org; Array #11 labels an interviewbit.com URL as GFG; and Binary Tree #14 ('two Binary Tree are mirror image') links to a GFG page named check-mirror-in-n-ary-tree. I verified these by reading the file, not by opening the URLs.",
-          "title": "Check the repo note"
+          "tone": "note",
+          "text": "An earlier version of `Interview_PREP/interview_room.md` had link labels that did not match their hosts: Binary Tree #9 and #11 were labelled InterviewBit but pointed to leetcode.com; BST #4 was labelled LeetCode but pointed to practice.geeksforgeeks.org; and Array #11 labelled an interviewbit.com URL as GFG. Those labels were corrected on 2026-11-30 (the file also had a duplicate row number in the Array table, now fixed). One item was not part of that fix: Binary Tree #14 ('two Binary Tree are mirror image') links to a GFG page named check-mirror-in-n-ary-tree, so check that link yourself. I verified this by reading the file, not by opening the URLs.",
+          "title": "Corrected in the repo"
         }
       ]
     },

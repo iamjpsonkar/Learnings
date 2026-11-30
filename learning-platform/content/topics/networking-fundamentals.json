@@ -874,9 +874,9 @@
     },
     {
      "t": "callout",
-     "tone": "warn",
-     "title": "Check the repo note: resolver comment",
-     "text": "In troubleshooting.md the step labelled 'bypass local resolver - query authoritative directly' runs `dig @8.8.8.8 ...`. 8.8.8.8 is Google's public recursive resolver, not an authoritative server. To query authoritative servers directly, use the NS records from `dig NS example.com` or `dig +trace`."
+     "tone": "note",
+     "title": "Corrected in the repo: resolver comment",
+     "text": "An earlier version of troubleshooting.md labelled a step 'bypass local resolver - query authoritative directly' while running `dig @8.8.8.8 ...`. The comment was corrected on 2026-11-30 (it now says 8.8.8.8 is recursive, not authoritative), but the confusion is common. 8.8.8.8 is Google's public recursive resolver, not an authoritative server. To query authoritative servers directly, use the NS records from `dig NS example.com` or `dig +trace`."
     },
     {
      "t": "reveal",

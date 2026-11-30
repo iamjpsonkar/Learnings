@@ -227,9 +227,9 @@
         },
         {
           "t": "callout",
-          "tone": "warn",
-          "text": "README.md says load balancing is 'essential for achieving both vertical and horizontal scalability'. That is not right for vertical scaling: with one bigger machine there is nothing to balance across. A load balancer matters once you have more than one server, i.e. horizontal scaling.",
-          "title": "Verify the notes"
+          "tone": "note",
+          "text": "An earlier version of README.md said load balancing is 'essential for achieving both vertical and horizontal scalability'. That was not right for vertical scaling: with one bigger machine there is nothing to balance across. The README was corrected on 2026-11-30 and now ties load balancing to horizontal scaling only. A load balancer matters once you have more than one server.",
+          "title": "Corrected in the repo: load balancing and scaling"
         },
         {
           "t": "reveal",
@@ -511,9 +511,9 @@
         },
         {
           "t": "callout",
-          "tone": "warn",
-          "text": "In `06-layer-7-load-balancer/SOLUTION.md` the assumption says '10x busiest-to-average regional skew' but the planned busy-region peak is 300,000 requests/s, which is 3x the 100,000 average, not 10x. A true 10x skew would be 1,000,000 requests/s and about 20 GB/s at 20 KB each (the repo's 6 GB/s matches the 300K figure). Treat the 300K number as the plan and the '10x' as a wording slip.",
-          "title": "Verify the notes: skew arithmetic"
+          "tone": "note",
+          "text": "An earlier version of `06-layer-7-load-balancer/SOLUTION.md` said '10x busiest-to-average regional skew', but the planned busy-region peak is 300,000 requests/s, which is 3x the 100,000 average, not 10x. The assumption was corrected to 3x on 2026-11-30. A true 10x skew would be 1,000,000 requests/s and about 20 GB/s at 20 KB each (the repo's 6 GB/s matches the 300K figure). Always check that a stated ratio matches the numbers beside it.",
+          "title": "Corrected in the repo: skew arithmetic"
         },
         {
           "t": "reveal",

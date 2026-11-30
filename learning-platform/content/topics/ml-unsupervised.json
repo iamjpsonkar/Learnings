@@ -398,9 +398,9 @@
     },
     {
      "t": "callout",
-     "tone": "warn",
-     "title": "Verified inconsistency in the repo README (Apriori worked example)",
-     "text": "The README computes 'Confidence for M1 -> M2 = 7/40 = 17.5%'. By the repo's own formula (and diagram) confidence(M1 -> M2) = 7/10 = 70%; 7/40 is confidence(M2 -> M1). It then writes 'Lift = 17.5% / 10% = 1.75%'. The value 1.75 is right (it is confidence(M2 -> M1) / support(M1), and lift is symmetric) but lift is a ratio, not a percentage."
+     "tone": "note",
+     "title": "Corrected in the repo: the Apriori worked example",
+     "text": "An earlier version of the README computed 'Confidence for M1 -> M2 = 7/40 = 17.5%'. By the repo's own formula (and diagram) confidence(M1 -> M2) = 7/10 = 70%; 7/40 is confidence(M2 -> M1). It then wrote 'Lift = 17.5% / 10% = 1.75%'. The value 1.75 was right (it is confidence(M2 -> M1) / support(M1), and lift is symmetric) but lift is a ratio, not a percentage. On 2026-11-30 the README was rewritten as M2 -> M1 with lift 1.75 (a plain ratio). Confusing the direction of a rule is a common slip, so check which side you divide by."
     },
     {
      "t": "md",
@@ -415,8 +415,8 @@
     {
      "t": "callout",
      "tone": "warn",
-     "title": "Verified counting slip and a code note in the Eclat section",
-     "text": "The README says 'On the basis of above 6 sets' but lists 5, and says A and B are '100% times in the same set'. Basket S3 contains neither, so the pair appears in 4 of 5 baskets (support 0.8). It is true that every basket with A also has B (confidence 1.0). Also, both the README and `eclat.py` call apyori's `apriori(...)` function (with min_support, min_confidence, min_lift) and report only the support column; apyori is an Apriori implementation, not Eclat."
+     "title": "Corrected counting slip, and a code note that is still open in the Eclat section",
+     "text": "An earlier version of the README said 'On the basis of above 6 sets' but listed 5, and said A and B are '100% times in the same set'. Basket S3 contains neither, so the pair appears in 4 of 5 baskets (support 0.8); the README now says 5 sets and 80% (4 out of 5). It is true that every basket with A also has B (confidence 1.0). Still open: both the README and `eclat.py` call apyori's `apriori(...)` function (with min_support, min_confidence, min_lift) and report only the support column; apyori is an Apriori implementation, not Eclat."
     }
    ]
   },
@@ -496,9 +496,9 @@
     },
     {
      "t": "callout",
-     "tone": "warn",
-     "title": "Verified typo in the README's LDA steps",
-     "text": "Step 5 of LDA says the transformation is 'Y = X*Y'. It should be `Y = X W`, where W is the d x k matrix of the chosen eigenvectors; Y cannot appear on both sides."
+     "tone": "note",
+     "title": "Corrected in the repo: a typo in the LDA steps",
+     "text": "Step 5 of LDA in an earlier version of the README said the transformation is 'Y = X*Y'. It should be `Y = X W`, where W is the d x k matrix of the chosen eigenvectors; Y cannot appear on both sides. The README now says Y = X*W (corrected on 2026-11-30)."
     }
    ]
   },

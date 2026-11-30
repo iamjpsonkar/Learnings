@@ -175,7 +175,7 @@
        "flow"
       ]
      ],
-     "caption": "The repo also lists transformers (GPT, BERT) as a model type; see the callout below."
+     "caption": "The repo also lists transformers (e.g. GPT) as a model type; see the callout below."
     },
     {
      "t": "compare",
@@ -227,9 +227,9 @@
     },
     {
      "t": "callout",
-     "tone": "warn",
-     "title": "Verified inaccuracies in the repo README",
-     "text": "1) The 'Neural Networks and Deep Learning Foundations' section says RNNs (or 'more advanced variants like transformers') power GPT-3. Transformers are not a variant of RNNs: they replace recurrence with self-attention, and GPT models are transformers. 2) 'Transformers (GPT, BERT)' is listed under generative models, but BERT is an encoder trained to fill in masked tokens and is used for understanding tasks, not free-form generation (the repo's own `test_0003.ipynb` uses a BERT-family reader for extractive QA). 3) The README says DALL-E 2 'combines deep learning techniques like transformers with generative concepts like VAEs and GANs'. The DALL-E 2 paper's abstract (arXiv 2204.06125) describes a prior that produces a CLIP image embedding and a **diffusion** decoder, and mentions neither VAEs nor GANs. 4) The claim that training a large model has the 'carbon footprint equivalent to that of multiple cars' has no source in the repo; I could not verify it, so treat it as unconfirmed."
+     "tone": "note",
+     "title": "Corrected in the repo: four README inaccuracies",
+     "text": "Four statements in earlier versions of the README were corrected on 2026-11-30. 1) The 'Neural Networks and Deep Learning Foundations' section said RNNs (or 'more advanced variants like transformers') power GPT-3. Transformers are not a variant of RNNs: they replace recurrence with self-attention, and GPT models are transformers. The README now says transformers power GPT-3. 2) 'Transformers (GPT, BERT)' was listed under generative models, but BERT is an encoder trained to fill in masked tokens and is used for understanding tasks, not free-form generation (the repo's own `test_0003.ipynb` uses a BERT-family reader for extractive QA). The heading is now 'Transformers (e.g., GPT)' with a note that BERT is encoder-only and not generative. 3) The README said DALL-E 2 'combines deep learning techniques like transformers with generative concepts like VAEs and GANs'. The DALL-E 2 paper's abstract (arXiv 2204.06125) describes a prior that produces a CLIP image embedding and a **diffusion** decoder, and mentions neither VAEs nor GANs; the README now describes CLIP text embeddings plus a diffusion-based image decoder. 4) The claim that training a large model has the 'carbon footprint equivalent to that of multiple cars' had no source in the repo and I could not verify it; the README now says only that energy use and carbon footprint depend on the hardware, training duration and energy sources. Unsourced claims like these are common, so check them before repeating them."
     }
    ]
   },
@@ -898,7 +898,7 @@
    "difficulty": 3,
    "prompt": "GPT-style models are a kind of recurrent neural network.",
    "answer": false,
-   "explain": "They are transformers that use self-attention instead of recurrence. The repo's statement that RNNs power GPT is inaccurate.",
+   "explain": "They are transformers that use self-attention instead of recurrence. An earlier version of the repo said RNNs power GPT, which was inaccurate (since corrected).",
    "hint": "Which mechanism does the repo itself credit to GPT-3?"
   },
   {

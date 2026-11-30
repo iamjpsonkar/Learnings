@@ -393,8 +393,8 @@
         {
           "t": "code",
           "lang": "html",
-          "code": "{# macro_todo_li.jinja2 (as in the repo) #}\n{% macro todo_li(text,done=False) %}\n    <li>{{ \"[]\" if done else \"[X]\" }} - {{ text }} </li>\n{% endmacro %}\n\n{# jinja_macro.html / jinja_inheritance_extend.html use it like this #}\n{% from \"macro_todo_li.jinja2\" import todo_li %}\n{% for x in todos %}\n  {{ todo_li(x[0],x[1]) }}\n{% endfor %}",
-          "caption": "The repo's macro file and how pages import it",
+          "code": "{# macro_todo_li.jinja2 (as in the repo today) #}\n{% macro todo_li(text,done=False) %}\n    <li>{{ \"[X]\" if done else \"[ ]\" }} - {{ text|e }} </li>\n{% endmacro %}\n\n{# jinja_macro.html / jinja_inheritance_extend.html use it like this #}\n{% from \"macro_todo_li.jinja2\" import todo_li %}\n{% for x in todos %}\n  {{ todo_li(x[0],x[1]) }}\n{% endfor %}",
+          "caption": "The repo's macro file (corrected 2026-11-30) and how pages import it",
           "file": "FLASK_Learn/templates/macro_todo_li.jinja2"
         },
         {
@@ -407,8 +407,8 @@
         {
           "t": "callout",
           "tone": "warn",
-          "text": "I rendered the repo's pages and found two real defects. (1) The macro prints `[X]` when `done` is **false** and `[]` when it is true, which is inverted: in the output the finished task \"Create some project\" shows `[]`. (2) `macro_todo_li.jinja2` does not end in `.html`, so Flask does not autoescape it. I rendered `jinja_inheritance_extend.html` with a todo text of `<b>x</b>` and the page contained raw `<b>x</b>`, whereas the `.html` templates escaped it. If todo text ever came from users, that is a cross-site scripting hole. Also, `jinja_macro.html` wraps a second copy of the macro in an HTML comment (`<!-- {% macro ... %} -->`); Jinja still executes tags inside HTML comments, so the comment does not disable it.",
-          "title": "Verified bugs in FLASK_Learn"
+          "text": "When I rendered the ORIGINAL version of the repo's pages I found two real defects, both fixed in the repo on 2026-11-30. (1) The macro printed `[X]` when `done` was **false** and `[]` when it was true, which is inverted: the finished task \"Create some project\" showed `[]`. The macro now prints `[X]` if done else `[ ]`. (2) `macro_todo_li.jinja2` does not end in `.html`, so Flask does not autoescape it. With a todo text of `<b>x</b>` the original page contained raw `<b>x</b>`, whereas the `.html` templates escaped it. If todo text ever came from users, that is a cross-site scripting hole. The macro now applies `|e` explicitly. The file is still named `.jinja2`, so the explicit `|e` is what protects it. One thing is still present: `jinja_macro.html` wraps a second copy of the macro in an HTML comment (`<!-- {% macro ... %} -->`); Jinja still executes tags inside HTML comments, so the comment does not disable it.",
+          "title": "Corrected in the repo: two bugs in the FLASK_Learn macro"
         },
         {
           "t": "code",
@@ -643,7 +643,7 @@
         "text must be passed with the safe filter"
       ],
       "answer": 1,
-      "explain": "The expression returns the first string when done is true, so it should be \"[X]\" if done else \"[]\" (or \"[ ]\"). This is the inverted macro in the repo.",
+      "explain": "The expression returns the first string when done is true, so it should be \"[X]\" if done else \"[]\" (or \"[ ]\"). This is the inverted macro that an earlier version of the repo had (now fixed).",
       "wrong": {
         "0": "Macros live in templates, not in Python view code.",
         "2": "Macro parameters can have defaults, like Python functions.",
@@ -672,7 +672,7 @@
         "2": "The setting depends on the file name, so a .jinja2 file is not escaped.",
         "3": "set only assigns a variable; nothing is printed until you use {{ x }}."
       },
-      "hint": "Remember what happened with the .jinja2 macro file."
+      "hint": "Remember what the original .jinja2 macro file taught."
     },
     {
       "id": "q6",
@@ -808,7 +808,7 @@
     },
     {
       "id": "e2",
-      "title": "Fix the repo's todo macro",
+      "title": "Fix the original todo macro",
       "difficulty": 2,
       "kind": "debug",
       "objective": "Find a logic bug and a missing-escape risk in a macro.",
@@ -817,7 +817,7 @@
         "autoescape",
         "conditional expressions"
       ],
-      "statement": "The macro below is from `FLASK_Learn/templates/macro_todo_li.jinja2`. Done tasks show the wrong marker, and a task text such as `<b>x</b>` is printed as real HTML when the file is imported from a `.jinja2` file. Fix both.",
+      "statement": "The macro below is a copy of the ORIGINAL `FLASK_Learn/templates/macro_todo_li.jinja2`; the repo version was fixed on 2026-11-30. Done tasks show the wrong marker, and a task text such as `<b>x</b>` is printed as real HTML when the file is imported from a `.jinja2` file. Fix both.",
       "starter": {
         "lang": "html",
         "code": "{% macro todo_li(text,done=False) %}\n    <li>{{ \"[]\" if done else \"[X]\" }} - {{ text }} </li>\n{% endmacro %}"
