@@ -9,7 +9,7 @@ A static, no-backend web app that turns the notes in this repository into a lear
 | | |
 |---|---|
 | **Curated topics** | <!-- n:topics -->70<!-- /n:topics --> topics in <!-- n:categories -->8<!-- /n:categories --> categories, each grounded in specific repo files: <!-- n:sections -->858<!-- /n:sections --> lesson sections, <!-- n:quiz -->708<!-- /n:quiz --> quiz questions, <!-- n:exercises -->257<!-- /n:exercises --> exercises, <!-- n:interview -->408<!-- /n:interview --> interview questions, <!-- n:flashcards -->718<!-- /n:flashcards --> flashcards, <!-- n:diagrams -->154<!-- /n:diagrams --> diagrams/step-throughs, <!-- n:simulators -->8<!-- /n:simulators --> interactive simulators (used <!-- n:demoUses -->17<!-- /n:demoUses --> times across lessons), in <!-- n:paths -->12<!-- /n:paths --> guided learning paths |
-| **Library** | All <!-- n:notes -->780<!-- /n:notes --> Markdown notes and <!-- n:notebooks -->83<!-- /n:notebooks --> notebooks from the repository, searchable and browsable (notebook code and text only; outputs omitted) |
+| **Library** | All <!-- n:notes -->781<!-- /n:notes --> Markdown notes and <!-- n:notebooks -->83<!-- /n:notebooks --> notebooks from the repository, searchable and browsable (notebook code and text only; outputs omitted) |
 | **Revision** | Spaced queue (1, 3, 7, 14, 30 days) built from your mistakes and marks; focused revision sessions |
 | **Practice mode** | Configurable sessions (topics, weak topics, due topics, random, all) with adaptive difficulty, hints and summaries |
 | **Interview simulator** | One question at a time, answer first, tick the key points you covered, follow-ups, replay what you missed |
