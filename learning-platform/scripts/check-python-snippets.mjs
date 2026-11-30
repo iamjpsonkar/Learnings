@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Executes every python code block (lessons + exercise solutions) in the given topic files with `python3 -I`
 // and reports failures. A block that cannot run standalone (needs Flask/Django/a DB/the network, or is a fragment) must set "run": false.
-//   node scripts/check-python-snippets.mjs content/topics/<id>.json [...]
+//   node scripts/check-python-snippets.mjs content/topics/<id>.json [...]   (PYTHON=/path/to/python3.12 to choose the interpreter)
 import fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
 
@@ -22,7 +22,7 @@ for (const file of process.argv.slice(2)) {
   for (const [where, code] of snippets) {
     total++;
     try {
-      execFileSync('python3', ['-I', '-c', code], { stdio: 'pipe', timeout: 20000 });
+      execFileSync(process.env.PYTHON || 'python3', ['-I', '-c', code], { stdio: 'pipe', timeout: 20000 });
     } catch (e) {
       bad++;
       console.log(`FAIL ${topic.id} ${where}: ${String(e.stderr).trim().split('\n').slice(-2).join(' | ')}`);

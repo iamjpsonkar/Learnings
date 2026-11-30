@@ -37,6 +37,19 @@ test('validator rejects representative broken content', () => {
   assert.ok(r.errors.some((e) => /must not define "title"/.test(e)));
 });
 
+test('validator rejects runnable snippets that read machine-specific paths, but allows remote paths in shell', () => {
+  const good = JSON.parse(fs.readFileSync(path.join(root, 'content/topics/dsa-sorting-searching.json'), 'utf8'));
+  const withCode = (lang, code) => {
+    const t = structuredClone(good);
+    t.sections[3].blocks.push({ t: 'code', lang, code });
+    return validateTopic(t, index, repoRoot).errors.filter((e) => /machine-specific/.test(e));
+  };
+  assert.equal(withCode('python', "open('/Users/someone/notes/README.md').read()").length, 1);
+  assert.equal(withCode('javascript', "require('fs').readFileSync('/private/tmp/x')").length, 1);
+  assert.equal(withCode('bash', 'scp a.txt ubuntu@server:/home/ubuntu/').length, 0);
+  assert.equal(withCode('python', "print('/home/ubuntu is a server path')").length, 0);
+});
+
 test('catalog validator detects prerequisite cycles', () => {
   const bad = structuredClone(catalog);
   bad.topics.find((t) => t.id === 'docker-fundamentals').prerequisites = ['k8s-architecture'];

@@ -9,6 +9,8 @@ export { validateQuestion };
 export const DEMO_IDS = ['sorting', 'binary-search', 'token-bucket', 'lru-cache', 'load-balancer', 'cidr', 'dp-grid', 'reconcile-loop'];
 export const SECTION_KINDS = ['intro', 'why', 'concepts', 'how', 'example', 'code', 'mistakes', 'best-practices', 'advanced', 'related'];
 export const LEVELS = ['beginner', 'intermediate', 'advanced'];
+// Paths that only exist on one developer machine; a snippet using one fails in CI.
+const LOCAL_PATH = /(?:\/Users\/|\/private\/tmp|\/opt\/homebrew|[A-Z]:\\Users\\)/;
 const BLOCK_TYPES = ['md', 'code', 'callout', 'tabs', 'reveal', 'expand', 'compare', 'diagram', 'stepper', 'timeline', 'image', 'demo'];
 const MIN = { quiz: 8, exercises: 3, interview: 5, flashcards: 8, sections: 8, mistakes: 3 };
 
@@ -99,6 +101,7 @@ function checkBlocks(blocks, where, ctx) {
         if (!isStr(b.code)) E(`${w}: code needs code`);
         if (!LANGS.includes(b.lang)) E(`${w}: lang "${b.lang}" not in ${LANGS.join(',')}`);
         if (b.file !== undefined && !exists(repoRoot, b.file)) E(`${w}: file "${b.file}" does not exist in repo`);
+        if (isStr(b.code) && (b.lang === 'python' || b.lang === 'javascript') && LOCAL_PATH.test(b.code)) E(`${w}: code mentions a machine-specific path (a snippet must not read files from this machine)`);
         break;
       case 'callout':
         if (!['tip', 'warn', 'note'].includes(b.tone)) E(`${w}: tone must be tip|warn|note`);
