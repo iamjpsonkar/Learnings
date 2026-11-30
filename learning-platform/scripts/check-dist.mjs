@@ -10,7 +10,10 @@ const dist = path.resolve(here, '..', 'dist');
 const errors = [];
 const err = (m) => errors.push(m);
 if (!fs.existsSync(dist)) { console.error('dist/ not found; run the build first'); process.exit(1); }
-const exists = (rel) => fs.existsSync(path.join(dist, rel));
+const exists = (rel) => fs.existsSync(path.join(dist, rel.split('?')[0]));
+const info = JSON.parse(fs.readFileSync(path.join(dist, 'data/build-info.json'), 'utf8'));
+const vId = info.id;
+if (!/^[0-9a-f]{10}$/.test(String(vId))) err('build-info.json: missing cache-busting id');
 
 // 1. index.html assets
 const html = fs.readFileSync(path.join(dist, 'index.html'), 'utf8');
@@ -19,6 +22,7 @@ for (const m of html.matchAll(/(?:src|href)="([^"#]+)"/g)) {
   if (/^(https?:|data:|mailto:)/.test(u)) continue;
   if (u.startsWith('/')) err(`index.html: root-absolute URL ${u}`);
   else if (!exists(u)) err(`index.html: missing asset ${u}`);
+  else if (/^(js|css)\//.test(u) && !u.endsWith(`?v=${vId}`)) err(`index.html: ${u} is not stamped with the build id (stale-cache risk)`);
 }
 
 // 1b. security headers delivered via <meta>: strict CSP and no inline scripts
@@ -36,8 +40,11 @@ for (const f of walk('js')) {
   for (const m of src.matchAll(/(?:import|export)[^'"`;]*?from\s*['"]([^'"]+)['"]|import\(\s*['"]([^'"]+)['"]\s*\)/g)) {
     const spec = m[1] || m[2];
     if (!spec.startsWith('.')) { err(`${f}: bare import "${spec}" (no bundler, so it cannot resolve)`); continue; }
-    if (!fs.existsSync(path.resolve(path.dirname(path.join(dist, f)), spec))) err(`${f}: unresolved import ${spec}`);
+    if (!fs.existsSync(path.resolve(path.dirname(path.join(dist, f)), spec.split('?')[0]))) err(`${f}: unresolved import ${spec}`);
+    if (!spec.endsWith(`?v=${vId}`)) err(`${f}: import ${spec} is not stamped with the build id ${vId} (stale-cache risk)`);
   }
+  if (src.includes('__BUILD_ID__') && f !== 'js/core/data.js') err(`${f}: unreplaced build-id placeholder`);
+  if (f === 'js/core/data.js' && src.includes("BUILD_ID = '__BUILD_ID__'")) err('data.js: build-id placeholder was not replaced');
   for (const m of src.matchAll(/fetch\(\s*['"`](\/[^'"`]*)['"`]/g)) err(`${f}: root-absolute fetch ${m[1]}`);
 }
 

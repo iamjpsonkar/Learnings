@@ -3,8 +3,11 @@ import { log } from './log.js';
 
 export const D = { ready: false, catalog: null, topics: {}, list: [], categories: [], catById: {}, paths: [], pathById: {}, repo: { url: '', branch: 'main' }, notes: null, notesSearch: null, noteSet: null, imageSet: null };
 
+// Replaced by scripts/build.mjs with an id derived from the built files, so data and code always match (see scripts/lib/cachebust.mjs).
+const BUILD_ID = '__BUILD_ID__';
+
 async function getJson(url) {
-  const res = await fetch(url, { cache: 'no-cache' });
+  const res = await fetch(`${url}${url.includes('?') ? '&' : '?'}v=${BUILD_ID}`, { cache: 'no-cache' });
   if (!res.ok) throw new Error(`${url} -> HTTP ${res.status}`);
   return res.json();
 }

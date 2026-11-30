@@ -10,6 +10,7 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { validateCatalog, validateTopic } from './lib/validate.mjs';
 import { tokenize } from '../web/js/engine/search.js';
+import { bustModuleImports, bustHtml, buildId } from './lib/cachebust.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const platformRoot = path.resolve(here, '..');
@@ -123,6 +124,19 @@ const repoName = repoUrl.split('/').pop();
 fs.writeFileSync(path.join(dist, 'data/content.json'), JSON.stringify({ catalog: shippedCatalog, topics, repo: { url: repoUrl, branch } }));
 log(`bundled ${Object.keys(topics).length} topics (${(fs.statSync(path.join(dist, 'data/content.json')).size / 1024).toFixed(0)} KB)`);
 
+// ------------------------------------------------------------------ 2b. cache-busting
+// Every module/stylesheet/data URL gets ?v=<id> so a deploy is one consistent set of files (see scripts/lib/cachebust.mjs).
+const listFiles = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? listFiles(path.join(dir, e.name)) : [path.join(dir, e.name)]));
+const stampTargets = [...listFiles(path.join(dist, 'js')), ...listFiles(path.join(dist, 'css')), path.join(dist, 'index.html'), path.join(dist, 'data/content.json')];
+const siteId = buildId(stampTargets.map((f) => ({ name: path.relative(dist, f), bytes: fs.readFileSync(f) })));
+for (const f of stampTargets.filter((x) => x.endsWith('.js'))) {
+  let src = fs.readFileSync(f, 'utf8');
+  src = bustModuleImports(src, siteId).replace(/__BUILD_ID__/g, siteId);
+  fs.writeFileSync(f, src);
+}
+fs.writeFileSync(path.join(dist, 'index.html'), bustHtml(fs.readFileSync(path.join(dist, 'index.html'), 'utf8'), siteId));
+log(`cache-busting id ${siteId} applied to ${stampTargets.length} files`);
+
 // ------------------------------------------------------------------ 3. notes library
 const files = repoFiles().filter((f) => !EXCLUDE_DIR.test(f));
 const fileSet = new Set(files);
@@ -230,7 +244,7 @@ log(`library: ${docs.length} notes (${notebookCount} notebooks), ${imageCount} i
 // ------------------------------------------------------------------ 4. base path, 404, build info
 const base = baseArg ? (baseArg.endsWith('/') ? baseArg : `${baseArg}/`) : `/${repoName}/`;
 fs.writeFileSync(path.join(dist, '404.html'), `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Redirecting…</title><meta http-equiv="refresh" content="0; url=${base}"><link rel="canonical" href="${base}"></head><body><p>Page not found. <a href="${base}">Open the learning platform</a>.</p><script>location.replace(${JSON.stringify(base)});</script></body></html>\n`);
-fs.writeFileSync(path.join(dist, 'data/build-info.json'), JSON.stringify({ commit, builtAt: new Date().toISOString(), topics: Object.keys(topics).length, notes: docs.length }));
+fs.writeFileSync(path.join(dist, 'data/build-info.json'), JSON.stringify({ commit, id: siteId, builtAt: new Date().toISOString(), topics: Object.keys(topics).length, notes: docs.length }));
 
 const total = dirSize(dist);
 log(`done: dist is ${(total / 1048576).toFixed(1)} MB`);

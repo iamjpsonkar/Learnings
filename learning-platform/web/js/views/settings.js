@@ -21,7 +21,7 @@ export async function settingsView(ctx) {
     toast(r.ok ? 'Progress imported.' : r.error, r.ok ? 'info' : 'warn');
   } });
   const diag = h('pre', { class: 'code', hidden: true });
-  const info = await fetch('data/build-info.json').then((r) => r.json()).catch(() => null);
+  const info = await fetch('data/build-info.json', { cache: 'no-cache' }).then((r) => r.json()).catch(() => null);
   return h('div', { class: 'view narrow' }, h('h1', null, 'Settings'),
     !app.store.persistent ? h('div', { class: 'callout warn' }, h('div', { class: 'callout-title' }, 'Progress is not being saved'), h('p', null, 'This browser blocked local storage (private mode or a full quota). Progress will be lost when you close the tab. Use Export below to keep a copy.')) : null,
     h('section', { class: 'block' }, h('h2', null, 'Learning'),
