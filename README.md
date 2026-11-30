@@ -6,6 +6,8 @@ This repository brings together practical code samples, implementation exercises
 
 > **Learning approach:** Understand the concept → explore a working example → experiment with it → document the important details.
 
+**Interactive version:** https://iamjpsonkar.github.io/Learnings/ — lessons, simulators, quizzes, spaced revision and interview practice built from these notes ([details](#interactive-learning-platform)).
+
 ## Repository at a glance
 
 | Area | What you'll find |
@@ -35,7 +37,7 @@ This repository brings together practical code samples, implementation exercises
 
 This repository also builds into an interactive study site (GitHub Pages): 44 curated topics with lessons, simulators, quizzes, exercises, interview practice and flashcards, a spaced-revision queue, a prerequisite map, and a searchable library of every note and notebook here. Progress stays in your browser. An optional AI quiz can generate extra questions from any lesson: with Chrome's built-in on-device AI (no key, nothing leaves your device) or with your own API key (Gemini and Groq have free tiers; the key is kept encrypted or per-tab, never in your progress).
 
-- **Open it:** `https://iamjpsonkar.github.io/Learnings/` (after enabling **Settings → Pages → Source: GitHub Actions**)
+- **Open it:** https://iamjpsonkar.github.io/Learnings/ (deployed automatically from `main` by GitHub Actions; to host your own copy, set **Settings → Pages → Source: GitHub Actions**)
 - **Run it locally:** `node learning-platform/scripts/build.mjs && node learning-platform/scripts/serve.mjs --base /Learnings/`, then open `http://localhost:4173/Learnings/`. Needs only Node 18+; there is nothing to install.
 - **Details, tests and how to add content:** [learning-platform/README.md](learning-platform/README.md). While writing the lessons, mistakes in some original notes were found and catalogued in [learning-platform/docs/REPO-NOTES-ISSUES.md](learning-platform/docs/REPO-NOTES-ISSUES.md).
 
