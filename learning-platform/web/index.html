@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <!-- Content-Security-Policy: no inline or third-party scripts, no plugins, no <base>, no form posts. This is the main defence against
        script injection stealing an API key. connect-src allows https (the AI providers the learner chooses) and localhost (Ollama). -->
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' https: http://localhost:* http://127.0.0.1:*; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="referrer" content="no-referrer">
   <title>Learnings</title>
   <meta name="description" content="An interactive learning platform built from the Learnings repository: lessons, simulators, quizzes, spaced revision and interview practice.">
@@ -25,6 +25,7 @@
         <a href="#/topics" data-nav="topics">Topics</a>
         <a href="#/map" data-nav="map">Map</a>
         <a href="#/practice" data-nav="practice">Practice</a>
+        <a href="#/exam" data-nav="exam">Exam</a>
         <a href="#/ai-quiz" data-nav="ai-quiz">AI Quiz</a>
         <a href="#/interview" data-nav="interview">Interview</a>
         <a href="#/revision" data-nav="revision">Revision<span class="nav-badge" id="rev-badge" hidden></span></a>

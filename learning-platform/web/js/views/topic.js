@@ -13,6 +13,7 @@ import { buildDeck } from '../engine/sessions.js';
 import { topicStats, masteryScore, masteryLevel, itemKey } from '../engine/mastery.js';
 import { suggestExercises } from '../engine/adaptive.js';
 import { masteryChip, neighbours, topicHref, MASTERY_TEXT } from './shared.js';
+import { renderSectionNote } from '../ui/sectionNote.js';
 import { log } from '../core/log.js';
 
 const TABS = [['learn', 'Learn'], ['quiz', 'Quiz'], ['exercises', 'Exercises'], ['interview', 'Interview'], ['cards', 'Flashcards'], ['sources', 'Sources']];
@@ -85,6 +86,7 @@ export async function topicView(ctx) {
         renderBlocks(s.blocks, {}));
       if (s.kind === 'mistakes') sec.appendChild(mistakesList());
       if (s.kind === 'related') sec.appendChild(relatedList());
+      sec.appendChild(renderSectionNote(topic.id, s));
       main.appendChild(sec);
     }
     main.appendChild(footerNav());

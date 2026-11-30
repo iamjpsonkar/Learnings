@@ -49,16 +49,18 @@ export function buildPracticeSession(state, topicsById, cfg, rng = Math.random, 
   }
   const entries = [];
   for (const topic of scope) {
-    const target = cfg.difficulty === 'auto' || cfg.difficulty === undefined ? targetDifficulty(state, topic) : null;
+    const target = !cfg.exam && (cfg.difficulty === 'auto' || cfg.difficulty === undefined) ? targetDifficulty(state, topic) : null;
     for (const q of topic.quiz) {
       if (cfg.types && cfg.types.length && !cfg.types.includes(q.type)) continue;
       if (cfg.kinds && cfg.kinds.length && !cfg.kinds.includes(q.kind)) continue;
       if (typeof cfg.difficulty === 'number' && q.difficulty !== cfg.difficulty) continue;
       const it = state.items[itemKey(topic.id, 'q', q.id)];
       let w = 1;
-      if (!it || !it.att) w += 1.5;
-      if (it && it.last === 'bad') w += 6; // missed questions come back sooner
-      if (it && it.last === 'ok' && it.att >= 2) w *= 0.5;
+      if (!cfg.exam) { // an exam is a fair sample of the material: no weighting toward weak or unseen questions
+        if (!it || !it.att) w += 1.5;
+        if (it && it.last === 'bad') w += 6; // missed questions come back sooner
+        if (it && it.last === 'ok' && it.att >= 2) w *= 0.5;
+      }
       if (target !== null) w *= q.difficulty === target ? 2 : Math.abs(q.difficulty - target) === 1 ? 1 : 0.35;
       entries.push({ item: { topicId: topic.id, q, key: itemKey(topic.id, 'q', q.id) }, weight: w });
     }

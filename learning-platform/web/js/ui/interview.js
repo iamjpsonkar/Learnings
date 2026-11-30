@@ -8,6 +8,9 @@ import { app, act } from '../app.js';
 import { itemKey } from '../engine/mastery.js';
 import { setInterviewMark } from '../engine/recorder.js';
 import { liveInterval } from './demos/kit.js';
+import { aiAssistWidget } from './aiAssist.js';
+import { buildInterviewFeedbackPrompt } from '../ai/assist.js';
+import { D } from '../core/data.js';
 
 const TYPE = { conceptual: 'Conceptual', coding: 'Coding', scenario: 'Scenario', debugging: 'Debugging' };
 export const RESULT_TEXT = { good: 'Strong answer', partial: 'Partly there', bad: 'Needs work' };
@@ -20,7 +23,7 @@ export function renderInterviewCard(q, opts) {
   let graded = false;
   let secs = 0;
   const timer = h('span', { class: 'timer', 'aria-label': 'Elapsed time' }, '0:00');
-  const answerBox = h('textarea', { class: 'scratch', rows: 5, placeholder: 'Answer out loud or type here before revealing. Nothing is saved or sent.', 'aria-label': 'Your answer' });
+  const answerBox = h('textarea', { class: 'scratch', rows: 5, placeholder: 'Answer out loud or type here before revealing. Nothing is saved. Only if you later press "Ask AI for feedback" is this text sent, to the provider you chose.', 'aria-label': 'Your answer' });
   const hintEl = h('p', { class: 'hint', hidden: true }, h('strong', null, 'Hint: '), q.hint);
   const hintBtn = h('button', { class: 'btn small ghost', type: 'button', onClick: () => { hintEl.hidden = false; hintBtn.disabled = true; } }, 'Hint');
   const reveal = h('div', { class: 'iv-reveal', hidden: true });
@@ -54,7 +57,8 @@ export function renderInterviewCard(q, opts) {
       const b = h('button', { class: 'btn small ghost', type: 'button', onClick: () => { a.hidden = !a.hidden; b.textContent = a.hidden ? 'Show answer' : 'Hide answer'; } }, 'Show answer');
       return h('div', { class: 'followup' }, h('div', { class: 'prose', html: md(`**${f.q}**`) }), b, a);
     })) : null;
-    setChildren(reveal, h('h4', null, 'Model answer'), mdNode(q.answer), points, h('div', { class: 'row' }, submit), result, wrong, follow);
+    const aiFeedback = answerBox.value.trim().length >= 20 && D.topics[opts.topicId] ? aiAssistWidget({ label: 'Ask AI for feedback on my answer', note: 'Sends the question, the key points and the text you typed to the provider you set up on the AI Quiz page (nothing leaves this device with Chrome\'s on-device AI). It does not change your progress.', build: () => buildInterviewFeedbackPrompt({ topic: D.topics[opts.topicId], q, answerText: answerBox.value }) }) : null;
+    setChildren(reveal, h('h4', null, 'Model answer'), mdNode(q.answer), points, h('div', { class: 'row' }, submit), result, aiFeedback, wrong, follow);
     if (stop) stop();
   }
 

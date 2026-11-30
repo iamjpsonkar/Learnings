@@ -123,3 +123,20 @@ pre.code, .table-wrap, .diagram-scroll { max-width: 100%; }
 .ai-form input[type="text"], .ai-form input[type="password"], .ai-form select { width: 100%; max-width: none; } .ai-form .row input { flex: 1 1 14rem; width: auto; }
 input[type="password"] { font: inherit; font-size: .95rem; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: .5rem .7rem; max-width: 100%; }
 .demo-status.ok { color: var(--ok); font-weight: 600; } .demo-status.error { color: var(--bad); font-weight: 600; }
+
+/* ---------- exam, glossary, notes, goals ---------- */
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+.exam-bar { position: sticky; top: var(--header-h); z-index: 5; display: flex; flex-wrap: wrap; gap: .6rem 1.4rem; align-items: center; justify-content: space-between; padding: .7rem 0; background: var(--bg); border-bottom: 1px solid var(--border); margin-bottom: 1rem; }
+.exam-clock { display: flex; flex-direction: column; line-height: 1.1; } .exam-timer { font-size: 1.8rem; font-weight: 800; font-variant-numeric: tabular-nums; } .exam-timer.low { color: var(--bad); }
+.exam-nav { display: flex; flex-wrap: wrap; gap: .35rem; margin: .4rem 0 1.1rem; }
+.nav-q { min-width: 2.3rem; height: 2.3rem; border-radius: 8px; border: 1.5px solid var(--border); background: var(--surface); color: var(--text); font: inherit; font-weight: 650; cursor: pointer; position: relative; }
+.nav-q.done { background: var(--accent-soft); border-color: var(--accent); } .nav-q.cur { outline: 3px solid var(--accent); outline-offset: 1px; } .nav-q.flag::after { content: "⚑"; position: absolute; top: -.45rem; right: -.2rem; font-size: .75rem; color: var(--warn); }
+.review-item > summary { display: flex; gap: .4rem; align-items: baseline; } .review-item .verdict { margin: 0; min-width: 1.2em; }
+.goal-ring { display: flex; align-items: center; gap: .9rem; } .ring-bg { fill: none; stroke: var(--surface-2); stroke-width: 7; } .ring-fg { fill: none; stroke: var(--accent); stroke-width: 7; stroke-linecap: round; transition: stroke-dasharray .4s; } .ring-fg.met { stroke: var(--ok); }
+.letters { display: flex; flex-wrap: wrap; gap: .3rem; margin: .8rem 0 1.2rem; position: sticky; top: var(--header-h); background: var(--bg); padding: .4rem 0; z-index: 4; } .letters a { min-width: 2rem; text-align: center; padding: .25rem .4rem; border-radius: 6px; text-decoration: none; font-weight: 700; background: var(--surface-2); color: var(--text); } .letters a:hover { background: var(--accent-soft); color: var(--accent); }
+.gloss-group h2 { border-bottom: 2px solid var(--border); padding-bottom: .2rem; margin-top: 1.8rem; } .gloss-entry { padding: .6rem 0; border-bottom: 1px solid var(--border); } .gloss-entry dt { font-weight: 750; } .gloss-entry dd { margin: .25rem 0 .4rem; }
+.section-note { margin-top: 1.2rem; border: 1px dashed var(--border); border-radius: var(--radius); padding: .4rem .9rem; } .section-note summary { cursor: pointer; font-weight: 600; color: var(--muted); } .note-area { margin-top: .6rem; }
+.note-card { border-left: 3px solid var(--accent); padding: .2rem 0 .2rem 1rem; margin: 1rem 0; } .note-text { white-space: pre-wrap; }
+
+/* ---------- AI helper ---------- */
+.ai-assist { margin-top: .9rem; padding-top: .7rem; border-top: 1px dashed var(--border); } .ai-answer { margin-top: .6rem; } .ai-answer .callout { margin: .3rem 0; }

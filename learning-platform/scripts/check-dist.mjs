@@ -58,11 +58,26 @@ let imgRefs = 0;
 for (const t of Object.values(bundle.topics)) {
   const visit = (blocks) => { for (const b of blocks || []) { if (b.t === 'image') { imgRefs++; if (!exists(`notes/${b.src}`)) err(`${t.id}: image not shipped ${b.src}`); } visit(b.blocks); (b.tabs || []).forEach((x) => visit(x.blocks)); } };
   t.sections.forEach((s) => visit(s.blocks));
-  for (const s of t.sources) if (!noteSet.has(s.path) && !/\.(py|js|yaml|yml|sh|sql|json|html|conf|txt|tf|pgsql|jinja2|png|jpe?g|gif|svg|pdf|ipynb|cfg|ini|toml|css|jsx|env)$/i.test(s.path) && !/\/[^/.]+$/.test(s.path)) err(`${t.id}: source ${s.path} is neither a library note nor a recognised code file`);
+  for (const s of t.sources) if (!noteSet.has(s.path) && !/\.(py|js|yaml|yml|sh|sql|json|html|conf|txt|tf|pgsql|jinja2|png|jpe?g|gif|svg|pdf|ipynb|cfg|ini|toml|css|jsx|env|csv|tsv|pgsql|db)$/i.test(s.path) && !/\/[^/.]+$/.test(s.path)) err(`${t.id}: source ${s.path} is neither a library note nor a recognised code file`);
   for (const id of [...t.prerequisites, ...t.related]) if (!bundle.topics[id]) err(`${t.id}: references missing topic ${id}`);
 }
 for (const p of bundle.catalog.paths) for (const id of p.topics) if (!bundle.topics[id]) err(`path ${p.id}: missing topic ${id}`);
 for (const f of ['data/notes-search.json', 'data/build-info.json', '404.html', '.nojekyll']) if (!exists(f)) err(`missing ${f}`);
+
+// 4. service worker: same id as the build, every precache entry exists, all stamped assets are covered, relative URLs only
+const swSrc = exists('sw.js') ? fs.readFileSync(path.join(dist, 'sw.js'), 'utf8') : '';
+if (!swSrc) err('missing sw.js');
+else {
+  const swId = (swSrc.match(/const BUILD_ID = '([0-9a-f]+)'/) || [])[1];
+  if (swId !== vId) err(`sw.js build id ${swId} does not match build-info ${vId}`);
+  let list = [];
+  try { list = JSON.parse((swSrc.match(/const PRECACHE = (\[[\s\S]*?\n\]);/) || [])[1].replace(/;$/, '')); } catch { err('sw.js: cannot read the PRECACHE list'); }
+  for (const u of list) { if (u.startsWith('/') || /^[a-z]+:/i.test(u)) err(`sw.js: non-relative precache URL ${u}`); else if (!exists(u)) err(`sw.js: precache entry missing from dist: ${u}`); }
+  for (const m of html.matchAll(/(?:src|href)="((?:js|css)\/[^"]+)"/g)) if (!list.includes(m[1])) err(`sw.js: ${m[1]} (used by index.html) is not precached`);
+  for (const must of ['index.html', `data/content.json?v=${vId}`]) if (!list.includes(must)) err(`sw.js: precache is missing ${must}`);
+  if (/__SW_/.test(swSrc)) err('sw.js: unreplaced template placeholder');
+  if (!/SKIP_WAITING/.test(swSrc) || /skipWaiting\(\)\s*;?\s*\}\s*\)\s*;\s*self\.addEventListener\('message/.test(swSrc)) err('sw.js: must only skipWaiting on request');
+}
 
 console.log(`dist check: ${jsFiles} JS modules, ${Object.keys(bundle.topics).length} topics, ${notes.docs.length} notes, ${notes.images.length} images, ${imgRefs} topic image refs -> ${errors.length} problem(s)`);
 for (const e of errors) console.error(`  ${e}`);

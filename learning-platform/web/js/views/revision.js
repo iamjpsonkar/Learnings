@@ -7,7 +7,7 @@ import { ymd } from '../core/util.js';
 import { empty, toast, confirmDialog } from '../ui/components.js';
 import { topicHref } from './shared.js';
 
-const REASON = { marked: 'You marked it', difficult: 'Marked difficult', quiz: 'Missed quiz answers', exercise: 'Exercise unsolved', interview: 'Interview answer missed', practice: 'Missed in practice', flashcard: 'Difficult flashcard', manual: 'Manual revision went badly' };
+const REASON = { marked: 'You marked it', difficult: 'Marked difficult', quiz: 'Missed quiz answers', exercise: 'Exercise unsolved', interview: 'Interview answer missed', practice: 'Missed in practice', exam: 'Missed in an exam', flashcard: 'Difficult flashcard', manual: 'Manual revision went badly' };
 const HIST = { enqueued: 'Added to queue', good: 'Revised: good', hard: 'Revised: hard', again: 'Revised: forgot', graduated: 'Graduated (5 of 5)', postponed: 'Postponed', dismissed: 'Removed from queue', regress: 'Slipped back a stage', relapse: 'Relapsed after graduating', 'early-good': 'Practised early (schedule unchanged)', 'manual-good': 'Manual revision: good', 'manual-hard': 'Manual revision: hard', 'manual-again': 'Manual revision: forgot' };
 
 const dots = (stage) => h('span', { class: 'stage', role: 'img', 'aria-label': `${stage} of ${GRADUATE_STAGE} revisions completed` }, Array.from({ length: GRADUATE_STAGE }, (_, i) => h('i', { class: i < stage ? 'on' : '' })));

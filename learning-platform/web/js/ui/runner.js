@@ -17,7 +17,7 @@ export function runQuestions(items, opts) {
     const it = items[i];
     const bar = progressBar(i, items.length, 'Session progress');
     const qr = renderQuestion(it.q, {
-      index: i + 1, total: items.length,
+      index: i + 1, total: items.length, topicId: it.topicId,
       onResult: ({ correct, hintUsed }) => {
         if (opts.record !== false) act((s) => recordQuiz(s, it.topicId, it.q.id, { correct, hintUsed, difficulty: it.q.difficulty, source: opts.source }, app.now()));
         answers.push({ topicId: it.topicId, q: it.q, correct, hintUsed });

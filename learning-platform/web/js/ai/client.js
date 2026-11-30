@@ -140,10 +140,11 @@ async function exchange(cfg, { url, init }, { fetchImpl = fetch, timeoutMs = REQ
 }
 
 /** Run a chat completion and return the model's text. Retries once without JSON mode if the server rejects it. */
-export async function complete(rawCfg, { system, user, maxTokens }, deps = {}) {
+export async function complete(rawCfg, { system, user, maxTokens, jsonMode = true }, deps = {}) {
   const cfg = normalizeConfig(rawCfg);
   registerSecret(cfg.key);
   const attempt = async (jsonMode) => extractText(cfg, await exchange(cfg, buildRequest(cfg, { system, user, maxTokens, jsonMode }), deps));
+  if (!jsonMode) return attempt(false); // free-text replies (tutoring): never ask the server for JSON mode
   try {
     return await attempt(true);
   } catch (e) {

@@ -8,6 +8,7 @@ import { log } from './core/log.js';
 import { revisionBuckets } from './engine/srs.js';
 import { buildTopicIndex, searchTopics } from './engine/search.js';
 import { debounce } from './core/util.js';
+import { setupOffline } from './offline.js';
 
 import { homeView } from './views/home.js';
 import { topicsView } from './views/topics.js';
@@ -23,12 +24,20 @@ import { mapView } from './views/map.js';
 import { dashboardView } from './views/dashboard.js';
 import { notesIndexView, noteView } from './views/notes.js';
 import { aiQuizView } from './views/aiQuiz.js';
+import { examView } from './views/exam.js';
+import { glossaryView } from './views/glossary.js';
+import { myNotesView } from './views/myNotes.js';
 
 window.addEventListener('error', (e) => log.error('window.error', { message: e.message, at: `${(e.filename || '').split('/').pop()}:${e.lineno}` }));
 window.addEventListener('unhandledrejection', (e) => log.error('window.unhandled_rejection', { reason: String(e.reason && e.reason.message || e.reason) }));
 
 const banner = document.getElementById('banner');
 function showBanner(text) { banner.hidden = false; banner.textContent = text; }
+
+function showUpdateBanner(apply) {
+  banner.hidden = false;
+  banner.replaceChildren('A new version of this site is ready. ', h('button', { class: 'btn small primary', type: 'button', onClick: apply }, 'Reload now'), ' ', h('button', { class: 'btn small ghost', type: 'button', onClick: () => { banner.hidden = true; } }, 'Later'));
+}
 
 function updateTheme() {
   const pref = state().prefs.theme;
@@ -50,7 +59,7 @@ function updateBadge() {
 
 function markNav() {
   const seg = parseHash().path.split('/')[1] || '';
-  const map = { topic: 'topics', topics: 'topics', notes: 'notes', search: 'topics' };
+  const map = { topic: 'topics', topics: 'topics', notes: 'notes', search: 'topics', glossary: 'notes', 'my-notes': 'notes' };
   document.querySelectorAll('[data-nav]').forEach((a) => { const on = a.dataset.nav === (map[seg] || seg); if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
 }
 
@@ -112,6 +121,9 @@ async function main() {
   route('/practice', practiceView);
   route('/interview', interviewView);
   route('/ai-quiz', aiQuizView);
+  route('/exam', examView);
+  route('/glossary', glossaryView);
+  route('/my-notes', myNotesView);
   route('/flashcards', flashcardsView);
   route('/map', mapView);
   route('/dashboard', dashboardView);
@@ -120,6 +132,7 @@ async function main() {
   setNotFound(() => h('section', { class: 'view narrow' }, h('h1', null, 'Page not found'), h('p', null, 'There is nothing at this address. ', h('a', { href: '#/' }, 'Go to the home page'), ' or ', h('a', { href: '#/topics' }, 'browse topics'), '.')));
   await start(main);
   log.info('boot.ready', { topics: D.list.length });
+  setupOffline({ enabled: state().prefs.offline !== false, onUpdateReady: showUpdateBanner });
 }
 
 main();

@@ -16,6 +16,8 @@ export function defaultPrefs() {
     goals: [], // category ids the learner cares about
     theme: 'auto', // 'auto' | 'light' | 'dark'
     interviewTimer: false,
+    dailyGoal: 0, // learning actions per day (0 = off); see engine/activity.js
+    offline: true, // cache the app on this device so it works offline (service worker); Settings can turn it off
   };
 }
 
@@ -27,6 +29,7 @@ export function defaultState() {
     items: {}, // `${topic}:${q|e|i|f}:${id}` -> { att, ok, wrong, last, lastAt, hint, box, due, rating, done }
     revisions: {}, // topic -> { active, stage, due, reasons[], since, history[], postponed }
     results: [], // session summaries (capped)
+    exams: [], // finished exam-mode attempts (capped), see engine/exam.js
     activity: {}, // YYYY-MM-DD -> number of learning actions
     notes: {}, // exercise scratchpads
   };
@@ -44,6 +47,7 @@ export function normalizeState(raw) {
   if (isObj(raw.prefs)) s.prefs = { ...base.prefs, ...raw.prefs };
   for (const k of ['topics', 'items', 'revisions', 'activity', 'notes']) if (isObj(raw[k])) s[k] = raw[k];
   if (Array.isArray(raw.results)) s.results = raw.results.slice(-200);
+  if (Array.isArray(raw.exams)) s.exams = raw.exams.slice(-100);
   s.v = STATE_VERSION;
   return s;
 }

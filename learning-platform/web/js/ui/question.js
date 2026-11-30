@@ -3,6 +3,9 @@ import { h, setChildren } from '../core/dom.js';
 import { gradeQuestion } from '../engine/sessions.js';
 import { md, codeBlock } from './blocks.js';
 import { levelBadge } from './components.js';
+import { aiAssistWidget } from './aiAssist.js';
+import { buildExplainPrompt } from '../ai/assist.js';
+import { D } from '../core/data.js';
 
 const KIND = { concept: 'Concept', code: 'Code', debug: 'Debugging', scenario: 'Scenario' };
 const TYPE = { mcq: 'Multiple choice', multi: 'Select all that apply', tf: 'True or false', short: 'Short answer' };
@@ -52,6 +55,7 @@ export function renderQuestion(q, opts = {}) {
     checkBtn.hidden = true;
     if (hintBtn) hintBtn.disabled = true;
     optionEls.forEach((el) => { el.disabled = true; });
+    if (!correct && opts.topicId && D.topics[opts.topicId]) feedback.appendChild(aiAssistWidget({ label: 'Ask AI to explain my mistake', build: () => buildExplainPrompt({ topic: D.topics[opts.topicId], q, response }) }));
     if (opts.onResult) opts.onResult({ correct, hintUsed, response });
   }
 

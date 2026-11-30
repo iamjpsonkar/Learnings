@@ -29,7 +29,7 @@ export async function notesIndexView(ctx) {
     docs.sort((x, y) => x.p.localeCompare(y.p));
     tree.appendChild(h('details', { class: 'area' }, h('summary', null, AREA_NAME(a), h('span', { class: 'count' }, String(docs.length))), h('ul', { class: 'plain' }, docs.map((d) => h('li', null, h('a', { href: noteHref(d.p) }, d.t), h('span', { class: 'muted small' }, ` ${d.p.split('/').slice(1, -1).join(' / ')}${d.k === 'nb' ? ' · notebook' : ''}`))))));
   }
-  return h('div', { class: 'view narrow' }, h('h1', null, 'Notes library'), h('p', { class: 'lede' }, `All ${idx.docs.length} Markdown notes and notebooks from the repository, exactly as written (including any mistakes the curated lessons call out). Notebook outputs and images are omitted; code files open on GitHub.`), input, results, tree);
+  return h('div', { class: 'view narrow' }, h('h1', null, 'Notes library'), h('p', { class: 'row' }, h('a', { class: 'btn small', href: '#/glossary' }, 'Glossary of key terms'), h('a', { class: 'btn small', href: '#/my-notes' }, 'My notes')), h('p', { class: 'lede' }, `All ${idx.docs.length} Markdown notes and notebooks from the repository, exactly as written (including any mistakes the curated lessons call out). Notebook outputs and images are omitted; code files open on GitHub.`), input, results, tree);
 }
 
 function dirOf(p) { const i = p.lastIndexOf('/'); return i < 0 ? '' : p.slice(0, i); }

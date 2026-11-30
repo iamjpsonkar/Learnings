@@ -15,7 +15,7 @@ import { log } from '../core/log.js';
 
 export const INTERVALS = [1, 3, 7, 14, 30];
 export const GRADUATE_STAGE = INTERVALS.length; // 5
-export const FAILURE_REASONS = new Set(['quiz', 'exercise', 'interview', 'practice', 'flashcard']);
+export const FAILURE_REASONS = new Set(['quiz', 'exercise', 'interview', 'practice', 'exam', 'flashcard']);
 
 function stamp(now) {
   return now.toISOString();

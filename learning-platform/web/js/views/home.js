@@ -5,6 +5,9 @@ import { recommend, overallProgress, nextInPath } from '../engine/adaptive.js';
 import { revisionBuckets } from '../engine/srs.js';
 import { progressBar } from '../ui/components.js';
 import { topicHref } from './shared.js';
+import { goalProgress, streak } from '../engine/activity.js';
+import { goalRing } from '../ui/goalRing.js';
+import { ymd } from '../core/util.js';
 
 const ACTION = { revise: 'Revise', practice: 'Practise', continue: 'Continue', start: 'Start', prereq: 'Learn first' };
 const CYCLE = [['Learn', '#/topics'], ['Practice', '#/practice'], ['Test', '#/interview'], ['Find weak spots', '#/dashboard'], ['Revise', '#/revision'], ['Retest', '#/practice?scope=due'], ['Master', '#/map']];
@@ -34,6 +37,10 @@ export async function homeView(ctx) {
       h('a', { class: 'btn', href: '#/topics' }, 'Explore all topics'),
       due ? h('a', { class: 'btn warn', href: '#/revision' }, `${due} revision${due === 1 ? '' : 's'} due`) : null));
 
+  const today = ymd(app.now());
+  const goal = st.prefs.dailyGoal ? goalProgress(st.activity, today, st.prefs.dailyGoal) : null;
+  const sk = streak(st.activity, today);
+  const todayBlock = goal || sk ? h('section', { class: 'block today' }, h('h2', null, 'Today'), h('div', { class: 'row' }, goal ? goalRing(goal) : null, sk ? h('p', { class: 'muted' }, `${sk}-day streak. `, goal ? null : h('a', { href: '#/settings' }, 'Set a daily goal')) : null)) : null;
   const next = h('section', { class: 'block' }, h('h2', null, touched ? 'What to do next' : 'Good places to begin'),
     recs.length ? h('ol', { class: 'rec-list' }, recs.map((r) => h('li', null, h('a', { href: r.action === 'revise' ? `#/revision/session/${r.topicId}` : r.action === 'practice' ? `#/practice?topic=${r.topicId}` : topicHref(r.topicId) }, h('span', { class: 'rec-action' }, ACTION[r.action]), h('span', { class: 'rec-title' }, D.topics[r.topicId].title), h('span', { class: 'rec-why muted' }, r.reason))))) : h('p', { class: 'muted' }, 'Nothing pressing. Pick any topic to continue.'));
 
@@ -42,7 +49,7 @@ export async function homeView(ctx) {
 
   const features = h('section', { class: 'block features' }, h('h2', null, 'Signature tools'),
     h('div', { class: 'feature-grid' },
-      [['Revision', 'A spaced queue built from your mistakes, with short focused sessions.', '#/revision'], ['Learning map', 'See prerequisites and where you stand, then jump straight in.', '#/map'], ['Practice mode', 'Configurable sessions that adapt to your weak topics and level.', '#/practice'], ['Interview simulator', 'One question at a time, answer first, score yourself on key points.', '#/interview'], ['Flashcards', 'Concepts, mistakes and interview questions with spaced recall.', '#/flashcards'], ['Notes library', `All ${'repository'} notes and notebooks, searchable.`, '#/notes']]
+      [['Revision', 'A spaced queue built from your mistakes, with short focused sessions.', '#/revision'], ['Learning map', 'See prerequisites and where you stand, then jump straight in.', '#/map'], ['Practice mode', 'Configurable sessions that adapt to your weak topics and level.', '#/practice'], ['Interview simulator', 'One question at a time, answer first, score yourself on key points.', '#/interview'], ['Flashcards', 'Concepts, mistakes and interview questions with spaced recall.', '#/flashcards'], ['Exam mode', 'A timed mock test with no hints; review everything at the end.', '#/exam'], ['Glossary', 'Every key term from every lesson in one searchable list.', '#/glossary'], ['Notes library', 'All repository notes and notebooks, searchable.', '#/notes']]
         .map(([t, d, href]) => h('a', { class: 'feature', href }, h('strong', null, t), h('span', null, d)))));
 
   const paths = h('section', { class: 'block' }, h('h2', null, 'Guided learning paths'),
@@ -52,5 +59,5 @@ export async function homeView(ctx) {
         h('button', { class: 'btn small ghost', type: 'button', onClick: () => { act((s) => { s.prefs.pathId = p.id; s.prefs.mode = 'guided'; }); location.reload(); } }, st.prefs.pathId === p.id ? 'Selected' : 'Set as my path'))); })));
 
   const snapshot = touched ? h('section', { class: 'block' }, h('h2', null, 'Your progress'), h('p', null, `${prog.completed} of ${prog.total} lessons completed, ${prog.mastery.mastered} mastered. `, h('a', { href: '#/dashboard' }, 'Open the dashboard'))) : null;
-  return h('div', { class: 'view home' }, hero, next, snapshot, cycle, features, paths);
+  return h('div', { class: 'view home' }, hero, todayBlock, next, snapshot, cycle, features, paths);
 }

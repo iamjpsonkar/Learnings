@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Build the static site into learning-platform/dist (never committed; GitHub Actions builds it on every deploy).
-//   node scripts/build.mjs [--strict] [--base /Learnings/]
+//   node scripts/build.mjs [--strict] [--lenient] [--base /Learnings/]
 // --strict : fail unless every catalog topic has an authored file (the deploy workflow uses this)
 // Steps: validate content -> copy web/ -> bundle topics -> convert repo notes/notebooks to a browsable library
 //        (+ referenced images only) -> build full-text index -> write build info.
@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { validateCatalog, validateTopic } from './lib/validate.mjs';
 import { tokenize } from '../web/js/engine/search.js';
 import { bustModuleImports, bustHtml, buildId } from './lib/cachebust.mjs';
+import { buildServiceWorker, precacheList } from './lib/swgen.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const platformRoot = path.resolve(here, '..');
@@ -18,6 +19,7 @@ const repoRoot = path.resolve(platformRoot, '..');
 const dist = path.join(platformRoot, 'dist');
 const args = process.argv.slice(2);
 const strict = args.includes('--strict');
+const lenient = args.includes('--lenient'); // local development only: skip topic files that do not validate yet instead of failing
 const baseArg = args.includes('--base') ? args[args.indexOf('--base') + 1] : process.env.PAGES_BASE;
 
 const log = (m) => console.log(`[build] ${m}`);
@@ -86,7 +88,8 @@ for (const f of fs.readdirSync(topicsDir).filter((x) => x.endsWith('.json')).sor
   if (r.errors.length) problems.push(...r.errors);
   else topics[topic.id] = { ...catIndex.get(topic.id), ...topic };
 }
-if (problems.length) fail(`content invalid (${problems.length}):\n  ${problems.join('\n  ')}`);
+if (problems.length && lenient && !strict) log(`WARNING --lenient: skipped invalid topic files (${problems.length} problem(s)); first: ${problems[0]}`);
+else if (problems.length) fail(`content invalid (${problems.length}):\n  ${problems.join('\n  ')}`);
 const missing = catalog.topics.filter((t) => !topics[t.id]).map((t) => t.id);
 if (missing.length) {
   if (strict) fail(`strict: missing topic files: ${missing.join(', ')}`);
@@ -245,6 +248,11 @@ log(`library: ${docs.length} notes (${notebookCount} notebooks), ${imageCount} i
 const base = baseArg ? (baseArg.endsWith('/') ? baseArg : `${baseArg}/`) : `/${repoName}/`;
 fs.writeFileSync(path.join(dist, '404.html'), `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Redirecting…</title><meta http-equiv="refresh" content="0; url=${base}"><link rel="canonical" href="${base}"></head><body><p>Page not found. <a href="${base}">Open the learning platform</a>.</p><script>location.replace(${JSON.stringify(base)});</script></body></html>\n`);
 fs.writeFileSync(path.join(dist, 'data/build-info.json'), JSON.stringify({ commit, id: siteId, builtAt: new Date().toISOString(), topics: Object.keys(topics).length, notes: docs.length }));
+
+// ------------------------------------------------------------------ 5. service worker (offline use)
+const rel = (f) => path.relative(dist, f).split(path.sep).join('/');
+fs.writeFileSync(path.join(dist, 'sw.js'), buildServiceWorker({ id: siteId, precache: precacheList({ id: siteId, jsFiles: listFiles(path.join(dist, 'js')).map(rel), cssFiles: listFiles(path.join(dist, 'css')).map(rel) }) }));
+log('wrote sw.js (offline precache of the app shell, scripts, styles and content bundle)');
 
 const total = dirSize(dist);
 log(`done: dist is ${(total / 1048576).toFixed(1)} MB`);

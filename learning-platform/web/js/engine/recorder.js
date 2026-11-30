@@ -80,7 +80,7 @@ export function recordQuiz(state, topicId, qid, result, now = new Date()) {
   t.recent.push({ d: result.difficulty || 2, r: credit });
   if (t.recent.length > RECENT_MAX) t.recent.splice(0, t.recent.length - RECENT_MAX);
   touchActivity(state, now);
-  if (!result.correct) enqueue(state, topicId, result.source === 'practice' ? 'practice' : 'quiz', now);
+  if (!result.correct) enqueue(state, topicId, result.source === 'practice' ? 'practice' : result.source === 'exam' ? 'exam' : 'quiz', now);
   log.debug('record.quiz', { topic: topicId, q: qid, correct: !!result.correct, hint: !!result.hintUsed, src: result.source || 'quiz' });
   return it;
 }
