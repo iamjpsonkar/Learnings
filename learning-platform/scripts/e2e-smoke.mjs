@@ -5,11 +5,34 @@
 //   BASE_URL=http://localhost:4173/Learnings/ node scripts/e2e-smoke.mjs
 // Serve first:  node scripts/serve.mjs --base /Learnings/ --port 4173
 import { createRequire } from 'node:module';
+import http from 'node:http';
 
 const BASE = process.env.BASE_URL || 'http://localhost:4173/Learnings/';
 const CHROME = process.env.CHROME || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 const require = createRequire(import.meta.url);
 const puppeteer = require(process.env.PUPPETEER_CORE || 'puppeteer-core');
+
+
+// ---------- fake OpenAI-compatible provider (so the AI quiz can be tested end to end with no real key or network)
+const fake = { requests: [], mode: 'ok', delayMs: 0 };
+const FAKE_PORT = 4599;
+const fakeQuestions = JSON.stringify({ questions: [1, 2, 3].map((i) => ({ prompt: `Generated question ${i} about containers?`, options: ['Right answer', 'Wrong one', 'Wrong two', 'Wrong three'], answerIndex: 0, explanation: 'Because the lesson says so.', wrongExplanations: ['', 'No.', 'No.', 'No.'], hint: 'Think about the lesson.', difficulty: 1, kind: 'concept' })) });
+const fakeServer = http.createServer((req, res) => {
+  const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': 'authorization,content-type', 'access-control-allow-methods': 'GET,POST,OPTIONS' };
+  if (req.method === 'OPTIONS') { res.writeHead(204, cors).end(); return; }
+  let body = '';
+  req.on('data', (c) => { body += c; });
+  req.on('end', () => {
+    fake.requests.push({ method: req.method, url: req.url, auth: req.headers.authorization, body });
+    const send = (code, obj) => res.writeHead(code, { ...cors, 'content-type': 'application/json' }).end(JSON.stringify(obj));
+    setTimeout(() => {
+      if (req.url.endsWith('/models')) return send(200, { data: [{ id: 'fake-model' }, { id: 'text-embedding-x' }] });
+      if (fake.mode === '429') return send(429, { error: { message: 'quota exceeded for e2e' } });
+      return send(200, { choices: [{ message: { content: fakeQuestions } }] });
+    }, fake.delayMs);
+  });
+});
+await new Promise((r) => fakeServer.listen(FAKE_PORT, r));
 
 const problems = [];
 const passed = [];
@@ -21,10 +44,10 @@ const browser = await puppeteer.launch({ executablePath: CHROME, headless: true,
 const page = await browser.newPage();
 await page.setViewport({ width: 1280, height: 900 });
 const consoleIssues = [];
-page.on('console', (m) => { if (['error', 'warning'].includes(m.type())) consoleIssues.push(`[console.${m.type()}] ${m.text()} @ ${page.url().split('#')[1] || '/'}`); });
+page.on('console', (m) => { if (['error', 'warning'].includes(m.type()) && !(/ 429|ERR_ABORTED/.test(m.text()) && fake.expectFailures)) consoleIssues.push(`[console.${m.type()}] ${m.text()} @ ${page.url().split('#')[1] || '/'}`); });
 page.on('pageerror', (e) => consoleIssues.push(`[pageerror] ${e.message} @ ${page.url().split('#')[1] || '/'}`));
-page.on('requestfailed', (r) => consoleIssues.push(`[requestfailed] ${r.url()} ${r.failure() && r.failure().errorText}`));
-page.on('response', (r) => { if (r.status() >= 400) consoleIssues.push(`[http ${r.status()}] ${r.url()}`); });
+page.on('requestfailed', (r) => { if (fake.expectFailures && r.url().includes(`:${FAKE_PORT}`)) return; consoleIssues.push(`[requestfailed] ${r.url()} ${r.failure() && r.failure().errorText}`); });
+page.on('response', (r) => { if (r.status() >= 400 && !(fake.expectFailures && r.url().includes(`:${FAKE_PORT}`))) consoleIssues.push(`[http ${r.status()}] ${r.url()}`); });
 
 async function go(hash) {
   await page.goto(`${BASE}#${hash}`, { waitUntil: 'networkidle0' });
@@ -118,6 +141,7 @@ try {
   // first question is a true/false whose answer is true: choose False (wrong)
   await clickText('.option', 'False');
   await clickText('.btn', 'Check answer');
+  check('Check answer button disappears after answering', await page.evaluate(() => { const b = [...document.querySelectorAll('.runner .btn')].find((x) => x.textContent === 'Check answer'); return !b || b.offsetParent === null; }));
   check('quiz gives feedback on a wrong answer', (await text('.feedback .verdict')) === 'Not quite');
   check('wrong option is marked', (await $count('.option.incorrect')) === 1 && (await $count('.option.correct')) === 1);
   await nav('/revision');
@@ -202,6 +226,102 @@ try {
   await sleep(80);
   check('flashcard rated with keyboard', (await text('.deck-progress')).includes('Card 2'));
 
+
+  // ---------- AI quiz (against the fake provider)
+  await nav('/ai-quiz');
+  check('AI quiz page asks for provider setup first', (await text('main h1')) === 'AI quiz' && (await page.$eval('.ai-settings', (e) => e.open)));
+  check('provider URL field is hidden for a preset provider', await page.$eval('input[aria-label="Provider URL"]', (e) => e.offsetParent === null));
+  check('Generate is disabled until configured', await page.$eval('button.primary:not(.small)', (b) => b.disabled));
+  await page.select('.ai-form select', 'custom');
+  await page.type('input[aria-label="Provider URL"]', `http://localhost:${FAKE_PORT}/v1`);
+  await page.type('input[aria-label="Model"]', 'fake-model');
+  await page.type('input[aria-label="API key"]', 'e2e-secret-key');
+  await clickText('.ai-form .btn', 'Load models');
+  await page.waitForFunction(() => /1 models available/.test(document.querySelector('.demo-status').textContent), { timeout: 5000 });
+  check('Load models lists chat models only', (await $count('#ai-models option')) === 1);
+  await clickText('.ai-form .btn', 'Test connection');
+  await page.waitForFunction(() => /Connected/.test(document.querySelector('.demo-status').textContent), { timeout: 5000 });
+  check('Test connection succeeds', true);
+  await page.select('select[aria-label="Topic"]', 'docker-fundamentals');
+  await clickText('.seg button', '3');
+  await clickText('.btn', 'Generate quiz');
+  await page.waitForSelector('.runner .question', { timeout: 8000 });
+  check('Cancel button is hidden when idle', await page.evaluate(() => { const b = [...document.querySelectorAll('.btn')].find((x) => x.textContent === 'Cancel'); return !b || b.offsetParent === null; }));
+  check('AI quiz shows the AI-generated warning', (await text('.callout.warn .callout-title')) === 'AI-generated questions');
+  const gen = fake.requests.filter((r) => r.url.endsWith('/chat/completions')).pop();
+  const sent = JSON.parse(gen.body);
+  check('request carries the key as a bearer token and the chosen model', gen.auth === 'Bearer e2e-secret-key' && sent.model === 'fake-model');
+  check('request contains the lesson text as delimited data', /<lesson>[\s\S]*Docker[\s\S]*<\/lesson>/.test(sent.messages[1].content));
+  check('request contains no learner data or key in the body', !/learnings\.progress|e2e-secret-key/.test(gen.body));
+  await answerWholeRunner();
+  await page.waitForSelector('.summary', { timeout: 5000 });
+  check('AI quiz summary says it does not change progress', /does not change your progress/.test(await text('.summary')));
+  const afterAi = await page.evaluate(() => { const s = JSON.parse(localStorage.getItem('learnings.progress.v1')); return { aiItems: Object.keys(s.items).filter((k) => k.includes(':q:ai-')).length, hasKey: JSON.stringify(s).includes('e2e-secret-key'), prefsHaveKey: (localStorage.getItem('learnings.ai.prefs.v1') || '').includes('e2e-secret-key'), localKey: localStorage.getItem('learnings.ai.key.v1'), sessionKey: (() => { try { return JSON.parse(sessionStorage.getItem('learnings.ai.key.v1')).key; } catch { return null; } })() }; });
+  check('AI answers are not recorded in progress', afterAi.aiItems === 0);
+  check('key is kept in sessionStorage only by default', afterAi.sessionKey === 'e2e-secret-key' && afterAi.localKey === null && !afterAi.prefsHaveKey && !afterAi.hasKey);
+  // rate-limit error is shown clearly
+  fake.expectFailures = true; fake.mode = '429';
+  await page.waitForFunction(() => { const b = [...document.querySelectorAll('.btn')].find((x) => x.textContent === 'Generate another set'); return !!b; });
+  await clickText('.btn', 'Generate another set');
+  await page.waitForFunction(() => /Rate limit/i.test(document.querySelector('.demo-status').textContent), { timeout: 8000 });
+  check('429 shows a rate-limit message', true);
+  // cancel while waiting
+  fake.mode = 'ok'; fake.delayMs = 4000;
+  await page.waitForFunction(() => !document.querySelector('button.primary:not(.small)').disabled, { timeout: 8000 });
+  await clickText('.btn', 'Generate quiz');
+  await sleep(300);
+  await clickText('.btn', 'Cancel');
+  await page.waitForFunction(() => /Cancelled/.test(document.querySelector('.demo-status').textContent), { timeout: 5000 });
+  check('Cancel aborts a slow request', true);
+  fake.delayMs = 0; fake.expectFailures = false;
+  // provider change must clear a typed key (it must never be sent to a different endpoint)
+  await nav('/ai-quiz');
+  await page.select('.ai-form select', 'custom');
+  await page.type('input[aria-label="API key"]', 'typed-for-custom-1234');
+  await page.select('.ai-form select', 'groq');
+  check('changing provider clears the typed key', (await page.$eval('input[aria-label="API key"]', (e) => e.value)) === '');
+  await page.select('.ai-form select', 'custom');
+  await page.$eval('input[aria-label="Provider URL"]', (e) => { e.value = ''; });
+  await page.type('input[aria-label="Provider URL"]', `http://localhost:${FAKE_PORT}/v1`);
+  await page.type('input[aria-label="API key"]', 'e2e-secret-key');
+  await page.$eval('input[aria-label="Provider URL"]', (e) => { e.value = 'http://localhost:4600/v1'; e.dispatchEvent(new Event('input', { bubbles: true })); });
+  check('changing the provider URL to another origin clears the typed key', (await page.$eval('input[aria-label="API key"]', (e) => e.value)) === '');
+  await page.$eval('input[aria-label="Provider URL"]', (e) => { e.value = ''; e.dispatchEvent(new Event('input', { bubbles: true })); });
+  await page.type('input[aria-label="Provider URL"]', `http://localhost:${FAKE_PORT}/v1`);
+  await page.type('input[aria-label="Model"]', 'fake-model');
+  await page.type('input[aria-label="API key"]', 'e2e-secret-key');
+  // remember on device -> passphrase required, key stored encrypted only
+  await page.evaluate(() => { document.querySelector('.ai-form input[type=checkbox]').click(); });
+  await clickText('.ai-form .btn', 'Save');
+  check('saving with Remember but no passphrase is refused', (await $count('.toast.warn')) >= 1 && (await page.evaluate(() => localStorage.getItem('learnings.ai.vault.v1'))) === null);
+  await page.type('input[aria-label="Passphrase to encrypt the saved key"]', 'correct horse battery staple');
+  await clickText('.ai-form .btn', 'Save');
+  await sleep(1500); // PBKDF2 key derivation
+  const stored = await page.evaluate(() => ({ all: JSON.stringify({ ...localStorage }) + JSON.stringify({ ...sessionStorage }), vault: localStorage.getItem('learnings.ai.vault.v1') }));
+  check('encrypted vault is stored', !!stored.vault && JSON.parse(stored.vault).ct.length > 20);
+  check('the plaintext key appears nowhere in localStorage or sessionStorage', !stored.all.includes('e2e-secret-key'));
+  // reload = new page load: locked until unlocked
+  await page.reload({ waitUntil: 'networkidle0' });
+  await nav('/ai-quiz');
+  check('after reload the saved key is locked', (await page.$eval('.ai-form .callout', (e) => e.offsetParent !== null)) && (await page.$eval('button.primary:not(.small)', (b) => b.disabled)));
+  await page.type('input[aria-label="Passphrase to unlock the saved key"]', 'definitely the wrong one');
+  await clickText('.ai-form .btn', 'Unlock');
+  await page.waitForFunction(() => /Could not unlock/.test(document.querySelector('.demo-status').textContent), { timeout: 8000 });
+  check('wrong passphrase does not unlock', await page.$eval('button.primary:not(.small)', (b) => b.disabled));
+  await page.$eval('input[aria-label="Passphrase to unlock the saved key"]', (e) => { e.value = ''; });
+  await page.type('input[aria-label="Passphrase to unlock the saved key"]', 'correct horse battery staple');
+  await clickText('.ai-form .btn', 'Unlock');
+  await page.waitForFunction(() => /unlocked/i.test(document.querySelector('.demo-status').textContent), { timeout: 8000 });
+  check('right passphrase unlocks the key for this page only', !(await page.$eval('button.primary:not(.small)', (b) => b.disabled)) && !(await page.evaluate(() => JSON.stringify({ ...localStorage }) + JSON.stringify({ ...sessionStorage })).then((t) => t.includes('e2e-secret-key'))));
+  // diagnostics never contain the key
+  await nav('/settings');
+  await clickText('.btn', 'Show diagnostics');
+  check('diagnostics panel does not contain the key', !(await text('pre.code')).includes('e2e-secret-key'));
+  // forget everywhere
+  await nav('/ai-quiz');
+  await clickText('.ai-form .btn', 'Forget key');
+  check('Forget key clears the vault and session', await page.evaluate(() => localStorage.getItem('learnings.ai.vault.v1') === null && sessionStorage.getItem('learnings.ai.key.v1') === null));
+
   // ---------- learning map
   await nav('/map');
   const nodes = await $count('.mnode');
@@ -216,7 +336,8 @@ try {
   check('dashboard shows next actions', (await $count('.rec-list li')) >= 1);
   check('dashboard shows weak/mastery sections', (await $count('.stack-bar')) === 1);
   await nav('/settings');
-  check('settings has export/import/reset', (await $count('.btn.danger')) === 1);
+  const settingsBtns = await page.$$eval('.btn', (bs) => bs.map((b) => b.textContent.trim()));
+  check('settings has export/import/reset and forget-key', ['Export progress', 'Import progress', 'Reset all progress', 'Forget my API key'].every((t) => settingsBtns.includes(t)));
 
   // ---------- notes library + a note with images + search
   await nav('/notes');
@@ -255,6 +376,7 @@ try {
   await page.waitForSelector('dialog[open]');
   await page.evaluate(() => [...document.querySelectorAll('dialog[open] .btn')].find((b) => b.textContent === 'Reset everything').click());
   await sleep(300);
+  check('reset also removed AI settings', await page.evaluate(() => ['learnings.ai.vault.v1', 'learnings.ai.prefs.v1'].every((k) => localStorage.getItem(k) === null) && sessionStorage.getItem('learnings.ai.key.v1') === null));
   check('reset clears progress', (await page.evaluate(() => { const s = JSON.parse(localStorage.getItem('learnings.progress.v1')); return Object.keys(s.items).length + Object.keys(s.topics).length; })) === 0);
 
   // ---------- 404 and keyboard
@@ -291,6 +413,7 @@ try {
 }
 
 await browser.close();
+fakeServer.close();
 const unique = [...new Set(consoleIssues)];
 check('no console errors, warnings or failed requests', unique.length === 0, `\n  ${unique.slice(0, 20).join('\n  ')}`);
 console.log(`\n${passed.length} checks passed, ${problems.length} problem(s)`);

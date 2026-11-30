@@ -22,6 +22,7 @@ import { flashcardsView } from './views/flashcardsView.js';
 import { mapView } from './views/map.js';
 import { dashboardView } from './views/dashboard.js';
 import { notesIndexView, noteView } from './views/notes.js';
+import { aiQuizView } from './views/aiQuiz.js';
 
 window.addEventListener('error', (e) => log.error('window.error', { message: e.message, at: `${(e.filename || '').split('/').pop()}:${e.lineno}` }));
 window.addEventListener('unhandledrejection', (e) => log.error('window.unhandled_rejection', { reason: String(e.reason && e.reason.message || e.reason) }));
@@ -110,6 +111,7 @@ async function main() {
   route('/revision/session/:id', revisionSessionView);
   route('/practice', practiceView);
   route('/interview', interviewView);
+  route('/ai-quiz', aiQuizView);
   route('/flashcards', flashcardsView);
   route('/map', mapView);
   route('/dashboard', dashboardView);

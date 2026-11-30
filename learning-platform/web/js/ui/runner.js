@@ -6,7 +6,7 @@ import { app, act } from '../app.js';
 import { recordQuiz } from '../engine/recorder.js';
 
 /**
- * items: [{topicId, q}]; opts: { source: 'quiz'|'practice'|'revision', onDone(answers), finishLabel?, topicTitle?(id) }
+ * items: [{topicId, q}]; opts: { source: 'quiz'|'practice'|'revision', record?: false to skip progress tracking, onDone(answers), finishLabel?, topicTitle?(id) }
  * answers: [{topicId, q, correct, hintUsed}]
  */
 export function runQuestions(items, opts) {
@@ -19,7 +19,7 @@ export function runQuestions(items, opts) {
     const qr = renderQuestion(it.q, {
       index: i + 1, total: items.length,
       onResult: ({ correct, hintUsed }) => {
-        act((s) => recordQuiz(s, it.topicId, it.q.id, { correct, hintUsed, difficulty: it.q.difficulty, source: opts.source }, app.now()));
+        if (opts.record !== false) act((s) => recordQuiz(s, it.topicId, it.q.id, { correct, hintUsed, difficulty: it.q.difficulty, source: opts.source }, app.now()));
         answers.push({ topicId: it.topicId, q: it.q, correct, hintUsed });
         const last = i === items.length - 1;
         const next = h('button', { class: 'btn primary', type: 'button', onClick: () => { if (last) opts.onDone(answers); else { i++; show(); } } }, last ? (opts.finishLabel || 'See results') : 'Next question');

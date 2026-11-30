@@ -8,7 +8,7 @@ A static, no-backend web app that turns the notes in this repository into a lear
 
 | | |
 |---|---|
-| **Curated topics** | 44 topics in 8 categories, each grounded in specific repo files: 548 lesson sections, 453 quiz questions, 161 exercises, 256 interview questions, 456 flashcards, 133 diagrams/step-throughs, 15 interactive demos |
+| **Curated topics** | 44 topics in 8 categories, each grounded in specific repo files: 548 lesson sections, 453 quiz questions, 161 exercises, 256 interview questions, 456 flashcards, 133 diagrams/step-throughs, 8 interactive simulators (used 15 times across lessons) |
 | **Library** | All 780 Markdown notes and 83 notebooks from the repository, searchable and browsable (notebook code and text only; outputs omitted) |
 | **Revision** | Spaced queue (1, 3, 7, 14, 30 days) built from your mistakes and marks; focused revision sessions |
 | **Practice mode** | Configurable sessions (topics, weak topics, due topics, random, all) with adaptive difficulty, hints and summaries |
@@ -16,6 +16,7 @@ A static, no-backend web app that turns the notes in this repository into a lear
 | **Learning map** | Pan/zoom prerequisite graph coloured by your progress; list view for keyboard and screen-reader use |
 | **Dashboard** | What to do next, due/overdue revisions, weak areas, quiz performance, mastery, activity |
 | **Flashcards** | Concepts, definitions, common mistakes and interview questions with Leitner-style spacing |
+| **AI quiz** (optional) | Generate fresh multiple-choice questions from any lesson with your own free or paid AI key: Gemini, Groq, OpenRouter, DeepSeek, OpenAI or a local Ollama. See [AI quiz](#ai-quiz-bring-your-own-key) |
 
 Lessons mark every section as **From the repo** or **Supplement**, so original material is never confused with background the platform added. Where the repo's notes contain errors, the lesson says so in a warning callout (see [docs/REPO-NOTES-ISSUES.md](docs/REPO-NOTES-ISSUES.md)).
 
@@ -25,7 +26,7 @@ Lessons mark every section as **From the repo** or **Supplement**, so original m
 - **"Mark mastered" is gated:** the lesson must be complete and you need 70% accuracy over at least 5 different quiz questions. A failed revision removes the flag.
 - **Revision schedule:** a topic enters the queue 1 day after you flag it or miss something. A successful revision that was actually due moves it to the next interval (3, 7, 14, 30 days); after the fifth it graduates. "Hard" retries after half the interval; "forgot" steps back two stages. Practising early is logged but never advances the schedule. A weak in-session quiz overrides an optimistic self-grade.
 - **Adaptive difficulty:** practice aims each topic at your recent accuracy: up above 85%, down below 50%. Questions you missed are picked far more often.
-- Nothing is sent anywhere. Settings has export, import and reset.
+- Progress never leaves your browser. The only feature that makes network calls to a third party is the optional AI quiz, and only after you add a key (see below). Settings has export, import and reset.
 
 ## Develop
 
@@ -34,7 +35,7 @@ Requires Node 18+ (no `npm install` needed).
 ```bash
 cd learning-platform
 node scripts/validate-content.mjs          # validate catalog + topics (add --strict to require all topics)
-node --test tests/                          # unit tests (engine, markdown, store, search, content, demo logic)
+node --test tests/                          # unit tests (engine, markdown, store, search, content, demos, AI client and key protection)
 node scripts/build.mjs                      # builds ./dist (gitignored)
 node scripts/check-dist.mjs                 # asset, import and content-reference integrity
 node scripts/serve.mjs --base /Learnings/   # serve dist at http://localhost:4173/Learnings/ (mirrors Pages)
@@ -50,7 +51,7 @@ PUPPETEER_CORE=/tmp/e2e/node_modules/puppeteer-core CHROME="/Applications/Google
   BASE_URL=http://localhost:4173/Learnings/ node scripts/e2e-smoke.mjs
 ```
 
-It visits every topic and tab, drives quizzes, exercises, revision, practice, interviews, flashcards, the map, search and reset, checks for console errors and failed requests, and checks full-width layout with no horizontal overflow at five viewport sizes.
+It visits every topic and tab, drives quizzes, exercises, revision, practice, interviews, flashcards, the map, search and reset, and the AI quiz against a local fake provider (including rate-limit, cancel, the encrypted vault and unlock flow, and checks that the key never appears in storage, request bodies or diagnostics). It also checks for console errors (which includes any CSP violation) and failed requests, and checks full-width layout with no horizontal overflow at five viewport sizes.
 
 ## Deploy to GitHub Pages
 
@@ -59,6 +60,31 @@ It visits every topic and tab, drives quizzes, exercises, revision, practice, in
 3. The workflow validates content (strict), runs the lesson Python samples and unit tests, builds with the correct base path, checks the output, runs the browser smoke test (non-blocking), and deploys `learning-platform/dist`.
 
 The site is about 60 MB, mostly images that the notes already reference (only referenced images are copied; the 10,000 CNN training images and datasets are not published). The GitHub Pages limit is 1 GB. The workflow has not been run on GitHub from this checkout: the first run is the real test.
+
+## AI quiz (bring your own key)
+
+`#/ai-quiz` asks an AI model to write multiple-choice questions **from a lesson's text**, validates them, and runs them like a normal quiz. There is no server: your browser calls the provider directly with a key you supply. AI results are practice only; they never change mastery or the revision schedule.
+
+| Provider | Cost (as researched 2026-11-30; verify before relying on it) |
+|---|---|
+| Google Gemini | Has a free tier; limits are per project and shown in AI Studio. Default model `gemini-flash-latest` is Google's documented alias for the newest Flash model |
+| Groq | Free tier without a card, rate-limited |
+| OpenRouter | Routes to many models; some are offered free |
+| DeepSeek | Pay-as-you-go; a free starter credit could not be confirmed from an official page |
+| OpenAI | The API is billed separately from ChatGPT; no free API tier was confirmed |
+| Ollama / any OpenAI-compatible URL | Free and local; start Ollama with `OLLAMA_ORIGINS` allowing this site |
+
+ChatGPT (the app) and Gemini (the app) are not APIs: you need an API key from the provider's developer console. Browser access (CORS) was checked with unauthenticated preflight requests from the Pages origin for Gemini, DeepSeek, Groq, OpenRouter and OpenAI; Ollama must be configured to allow the site's origin.
+
+**How your key is protected**
+
+- Sent only to the provider endpoint it was saved for: the saved key is bound to the provider and origin, and changing either clears the field. Requests carry the key in a header (never the URL), with no cookies, no referrer, caching off, and redirects refused.
+- By default the key lives in `sessionStorage` for the current tab only. "Remember on this device" stores it **encrypted** (AES-256-GCM, key derived from your passphrase with PBKDF2-SHA-256, 600,000 iterations); the decrypted key is held in memory only and you unlock it per page load. Encryption matters here because all GitHub Pages sites under one user share an origin and therefore share `localStorage`.
+- Never written to progress, exports or backups; never logged (the logger scrubs it, and provider error text is masked); never rendered into the page. Resetting all progress removes it too.
+- A strict Content-Security-Policy (no inline or third-party scripts, no plugins) blocks the usual way a script-injection bug would steal a key. Model output is untrusted: it must pass the same validator as authored questions and is only shown through the escaping Markdown renderer.
+- Only the chosen lesson's text and your settings are sent; never your progress, notes or answers. Free tiers of some providers may use prompts to improve their products, so read their terms.
+
+Use a key with a low spending limit, and revoke it in the provider's console if you ever suspect exposure. A browser extension or a compromised device can still read what you type; no web page can fully defend against that.
 
 ## Repository layout
 
@@ -82,6 +108,7 @@ Edit or add `content/topics/<id>.json` following [docs/CONTENT-SCHEMA.md](docs/C
 ## Known limitations
 
 - Exercises and short answers are self-assessed (with checklists and key-point ticking); code is not executed in the browser.
+- AI-generated questions can be wrong. They are grounded in the lesson and validated for format, not for truth; the lesson is the source of truth. The AI quiz needs your own key and could not be tested here against real providers, only against a local fake that speaks the same wire formats.
 - Notebook outputs and remote images in library notes are not shown; code files open on GitHub.
 - Progress lives in one browser profile; use Export/Import to move it between devices.
 - Library notes are shown as written, including the mistakes catalogued in `docs/REPO-NOTES-ISSUES.md`.

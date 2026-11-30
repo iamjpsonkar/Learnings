@@ -153,7 +153,8 @@ export async function topicView(ctx) {
           setChildren(box, renderSummary(answers, { actions: [
             missed.length ? h('button', { class: 'btn primary', type: 'button', onClick: () => start(missed) }, `Retry the ${missed.length} you missed`) : null,
             h('button', { class: 'btn', type: 'button', onClick: () => start(topic.quiz) }, 'Take the full quiz again'),
-            h('a', { class: 'btn', href: `#/practice?topic=${topic.id}` }, 'Practice this topic adaptively')] }));
+            h('a', { class: 'btn', href: `#/practice?topic=${topic.id}` }, 'Practice this topic adaptively'),
+            h('a', { class: 'btn', href: `#/ai-quiz?topic=${topic.id}` }, 'AI-generated quiz')] }));
           paintHero();
         },
       }));
@@ -162,6 +163,7 @@ export async function topicView(ctx) {
       stat.quiz.distinct ? h('p', { class: 'muted' }, `So far: ${stat.quiz.distinct} of ${topic.quiz.length} questions attempted, ${Math.round(stat.quiz.accuracy * 100)}% accuracy.`) : null,
       h('div', { class: 'row' }, h('button', { class: 'btn primary', type: 'button', onClick: () => start(topic.quiz) }, 'Start quiz'),
         h('button', { class: 'btn', type: 'button', onClick: () => start([...topic.quiz].sort((a, b) => a.difficulty - b.difficulty).filter((q) => q.difficulty <= 2)) }, 'Easier questions only'),
+        h('a', { class: 'btn', href: `#/ai-quiz?topic=${topic.id}` }, 'AI-generated quiz (bring your own key)'),
         (() => { const missed = topic.quiz.filter((q) => (st.items[itemKey(topic.id, 'q', q.id)] || {}).last === 'bad'); return missed.length ? h('button', { class: 'btn', type: 'button', onClick: () => start(missed) }, `Retry missed (${missed.length})`) : null; })()));
     box.append(intro);
     return box;

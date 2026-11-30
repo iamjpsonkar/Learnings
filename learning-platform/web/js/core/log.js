@@ -5,6 +5,19 @@
 const LEVELS = { debug: 10, info: 20, warn: 30, error: 40 };
 const RING_SIZE = 200;
 const ring = [];
+const secrets = new Set();
+
+/** Register a secret (API key) so it is scrubbed from any log entry. Short strings are ignored to avoid mangling logs. */
+export function registerSecret(value) {
+  if (typeof value === 'string' && value.length >= 6) secrets.add(value);
+}
+export function forgetSecrets() { secrets.clear(); }
+
+function scrub(text) {
+  let out = text;
+  for (const s of secrets) if (out.includes(s)) out = out.split(s).join('***');
+  return out;
+}
 
 function debugEnabled() {
   try {
@@ -21,13 +34,15 @@ export function setLogLevel(name) {
 }
 
 function emit(level, event, ctx) {
-  const entry = { t: new Date().toISOString(), level, event, ...(ctx ? { ctx } : {}) };
+  let safeCtx = ctx;
+  if (secrets.size) { try { safeCtx = JSON.parse(scrub(JSON.stringify(ctx === undefined ? null : ctx))); } catch { safeCtx = '[unloggable]'; } if (ctx === undefined) safeCtx = undefined; }
+  const entry = { t: new Date().toISOString(), level, event: secrets.size ? scrub(String(event)) : event, ...(safeCtx ? { ctx: safeCtx } : {}) };
   ring.push(entry);
   if (ring.length > RING_SIZE) ring.shift();
   if (LEVELS[level] >= minLevel) {
     const fn = level === 'debug' ? 'log' : level;
     // eslint-disable-next-line no-console
-    console[fn](`[learn] ${event}`, ctx || '');
+    console[fn](`[learn] ${entry.event}`, safeCtx || '');
   }
 }
 

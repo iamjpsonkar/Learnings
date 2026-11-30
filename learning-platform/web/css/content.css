@@ -117,3 +117,9 @@ pre.code, .table-wrap, .diagram-scroll { max-width: 100%; }
 }
 @media (max-width: 480px) { .stats { grid-template-columns: repeat(2, 1fr); } .cells { grid-template-columns: repeat(auto-fit, minmax(38px, 1fr)); } .lru-slot { width: 64px; } .seg.wrap button, .chip { padding-block: .4rem; } .btn { padding: .6rem .9rem; } .topic-picker { grid-template-columns: 1fr; } }
 @media (hover: none) { pre.code .copy { opacity: 1; } .btn, .chip:not(.static), .tab, .option { min-height: 40px; } }
+
+/* ---------- AI quiz ---------- */
+.ai-settings { margin: 1.2rem 0; } .ai-form { display: grid; gap: .4rem; padding-bottom: 1rem; max-width: 46rem; }
+.ai-form input[type="text"], .ai-form input[type="password"], .ai-form select { width: 100%; max-width: none; } .ai-form .row input { flex: 1 1 14rem; width: auto; }
+input[type="password"] { font: inherit; font-size: .95rem; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: .5rem .7rem; max-width: 100%; }
+.demo-status.ok { color: var(--ok); font-weight: 600; } .demo-status.error { color: var(--bad); font-weight: 600; }

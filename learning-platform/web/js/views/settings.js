@@ -4,6 +4,7 @@ import { app, act, state } from '../app.js';
 import { confirmDialog, toast } from '../ui/components.js';
 import { applyTheme } from '../theme.js';
 import { log } from '../core/log.js';
+import { forgetKey, forgetAll, hasKey } from '../ai/client.js';
 
 export async function settingsView(ctx) {
   ctx.setTitle('Settings');
@@ -37,7 +38,9 @@ export async function settingsView(ctx) {
       h('div', { class: 'row' },
         h('button', { class: 'btn', type: 'button', onClick: () => { const blob = new Blob([app.store.exportJson()], { type: 'application/json' }); const a = h('a', { href: URL.createObjectURL(blob), download: `learnings-progress-${new Date().toISOString().slice(0, 10)}.json` }); document.body.appendChild(a); a.click(); a.remove(); } }, 'Export progress'),
         h('button', { class: 'btn', type: 'button', onClick: () => fileIn.click() }, 'Import progress'), fileIn,
-        h('button', { class: 'btn danger', type: 'button', onClick: async () => { if (await confirmDialog('This permanently deletes your progress, revision schedule, bookmarks and preferences in this browser. Export first if you want a backup.', { okText: 'Reset everything', danger: true, title: 'Reset all progress?' })) { app.store.reset(); applyTheme('auto'); toast('All progress cleared.', 'info'); location.hash = '#/'; } } }, 'Reset all progress'))),
+        h('button', { class: 'btn danger', type: 'button', onClick: async () => { if (await confirmDialog('This permanently deletes your progress, revision schedule, bookmarks, preferences and any saved AI key in this browser. Export first if you want a backup.', { okText: 'Reset everything', danger: true, title: 'Reset all progress?' })) { app.store.reset(); forgetAll(); applyTheme('auto'); toast('All progress cleared.', 'info'); location.hash = '#/'; } } }, 'Reset all progress'))),
+    h('section', { class: 'block' }, h('h2', null, 'AI quiz key'), h('p', { class: 'muted' }, 'Your API key is stored separately from your progress (session only unless you chose to remember it) and is never part of an export. Resetting all progress also removes it.'),
+      h('div', { class: 'row' }, h('a', { class: 'btn', href: '#/ai-quiz' }, 'Open AI quiz settings'), h('button', { class: 'btn danger', type: 'button', onClick: () => { forgetKey(); toast(hasKey() ? 'Could not remove the key.' : 'API key removed from this browser.', 'info'); } }, 'Forget my API key'))),
     h('section', { class: 'block' }, h('h2', null, 'About'), h('p', null, info ? `Built from commit ${info.commit} on ${info.builtAt.slice(0, 10)}: ${info.topics} curated topics and ${info.notes} library notes.` : 'Build information is unavailable.'),
       h('p', null, h('a', { href: D.repo.url, target: '_blank', rel: 'noopener noreferrer' }, 'View the repository on GitHub')),
       h('button', { class: 'btn small ghost', type: 'button', onClick: () => { diag.hidden = !diag.hidden; diag.textContent = log.recent().slice(-60).map((e) => `${e.t.slice(11, 19)} ${e.level.toUpperCase().padEnd(5)} ${e.event} ${e.ctx ? JSON.stringify(e.ctx) : ''}`).join('\n') || 'No events yet.'; } }, 'Show diagnostics'), diag));

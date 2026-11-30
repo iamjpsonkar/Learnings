@@ -3,13 +3,14 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <!-- Content-Security-Policy: no inline or third-party scripts, no plugins, no <base>, no form posts. This is the main defence against
+       script injection stealing an API key. connect-src allows https (the AI providers the learner chooses) and localhost (Ollama). -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' https: http://localhost:* http://127.0.0.1:*; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta name="referrer" content="no-referrer">
   <title>Learnings</title>
   <meta name="description" content="An interactive learning platform built from the Learnings repository: lessons, simulators, quizzes, spaced revision and interview practice.">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%234f46e5'/%3E%3Cpath d='M9 22V10l7 8 7-8v12' fill='none' stroke='white' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
-  <script>
-    // Apply the saved theme before first paint to avoid a flash.
-    try { var s = JSON.parse(localStorage.getItem('learnings.progress.v1') || '{}'); var t = s.prefs && s.prefs.theme; if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t); } catch (e) {}
-  </script>
+  <script src="js/theme-init.js"></script>
   <link rel="stylesheet" href="css/base.css">
   <link rel="stylesheet" href="css/components.css">
   <link rel="stylesheet" href="css/content.css">
@@ -24,6 +25,7 @@
         <a href="#/topics" data-nav="topics">Topics</a>
         <a href="#/map" data-nav="map">Map</a>
         <a href="#/practice" data-nav="practice">Practice</a>
+        <a href="#/ai-quiz" data-nav="ai-quiz">AI Quiz</a>
         <a href="#/interview" data-nav="interview">Interview</a>
         <a href="#/revision" data-nav="revision">Revision<span class="nav-badge" id="rev-badge" hidden></span></a>
         <a href="#/flashcards" data-nav="flashcards">Flashcards</a>

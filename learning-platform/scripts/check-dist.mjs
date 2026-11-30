@@ -21,6 +21,12 @@ for (const m of html.matchAll(/(?:src|href)="([^"#]+)"/g)) {
   else if (!exists(u)) err(`index.html: missing asset ${u}`);
 }
 
+// 1b. security headers delivered via <meta>: strict CSP and no inline scripts
+const csp = (html.match(/Content-Security-Policy"\s+content="([^"]+)"/) || [])[1] || '';
+if (!/script-src 'self'(;|$)/.test(csp) || /unsafe-eval|script-src[^;]*unsafe-inline/.test(csp)) err('index.html: missing or weak Content-Security-Policy (script-src must be \'self\' only)');
+if (!/object-src 'none'/.test(csp) || !/base-uri 'none'/.test(csp)) err('index.html: CSP must set object-src and base-uri to none');
+if ((html.match(/<script\b(?![^>]*\bsrc=)/g) || []).length) err('index.html: inline <script> found (blocked by the CSP)');
+
 // 2. JS module graph + absolute URL scan
 let jsFiles = 0;
 const walk = (d) => fs.readdirSync(path.join(dist, d), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? (e.name === 'notes' ? [] : walk(path.join(d, e.name))) : [path.join(d, e.name)]));

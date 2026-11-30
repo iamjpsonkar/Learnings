@@ -22,6 +22,8 @@
   }
 }
 *, *::before, *::after { box-sizing: border-box; }
+/* the hidden attribute must win over component display rules (.btn, .field, ... set display) */
+[hidden] { display: none !important; }
 html { scroll-behavior: smooth; scroll-padding-top: calc(var(--header-h) + 12px); -webkit-text-size-adjust: 100%; }
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; } }
 html, body { height: 100%; }
