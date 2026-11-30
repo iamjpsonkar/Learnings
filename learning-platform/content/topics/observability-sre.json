@@ -1,0 +1,1419 @@
+{
+  "id": "observability-sre",
+  "summary": "How metrics, logs and traces reveal system behaviour, and how SLOs, error budgets and burn-rate alerts turn that data into reliability decisions.",
+  "minutes": 45,
+  "tags": [
+    "observability",
+    "SRE",
+    "SLO",
+    "error budget",
+    "Prometheus",
+    "OpenTelemetry"
+  ],
+  "sources": [
+    {
+      "path": "Cloud-Learnings/15-observability/README.md",
+      "note": "Three pillars, RED, USE, golden signals"
+    },
+    {
+      "path": "Cloud-Learnings/15-observability/metrics.md",
+      "note": "Metric types, labels, PromQL"
+    },
+    {
+      "path": "Cloud-Learnings/15-observability/logging.md",
+      "note": "Structured logging and request context"
+    },
+    {
+      "path": "Cloud-Learnings/15-observability/tracing.md",
+      "note": "Spans, traces, sampling"
+    },
+    {
+      "path": "Cloud-Learnings/15-observability/opentelemetry.md",
+      "note": "SDK, Collector architecture"
+    },
+    {
+      "path": "Cloud-Learnings/15-observability/alerting.md",
+      "note": "Alert principles, Alertmanager, dead man's switch"
+    },
+    {
+      "path": "Cloud-Learnings/15-observability/dashboards.md",
+      "note": "Dashboard design principles"
+    },
+    {
+      "path": "Cloud-Learnings/15-observability/prometheus-grafana.md",
+      "note": "Prometheus Operator and queries"
+    },
+    {
+      "path": "Cloud-Learnings/16-sre/README.md",
+      "note": "SRE principles"
+    },
+    {
+      "path": "Cloud-Learnings/16-sre/slos-slis.md",
+      "note": "SLI/SLO/SLA definitions and queries"
+    },
+    {
+      "path": "Cloud-Learnings/16-sre/error-budgets.md",
+      "note": "Budget math, burn rate alerts, policy"
+    },
+    {
+      "path": "Cloud-Learnings/16-sre/toil-reduction.md",
+      "note": "Toil definition and inventory"
+    },
+    {
+      "path": "Cloud-Learnings/16-sre/on-call.md",
+      "note": "On-call health metrics, escalation"
+    },
+    {
+      "path": "Cloud-Learnings/16-sre/capacity-planning.md",
+      "note": "Capacity cycle and formula"
+    },
+    {
+      "path": "Cloud-Learnings/16-sre/chaos-engineering.md",
+      "note": "Chaos principles"
+    },
+    {
+      "path": "Cloud-Learnings/16-sre/postmortems.md",
+      "note": "Blameless culture and template"
+    }
+  ],
+  "recap": {
+    "summary": "Observability combines metrics, logs and traces so you can detect, localise and explain failures. SRE turns user-centred SLIs into SLOs, spends the error budget deliberately and alerts on burn rate rather than raw thresholds.",
+    "keyPoints": [
+      "Metrics detect, traces localise, logs explain; link them with trace_id.",
+      "Error budget = 1 - SLO; 99.9% over 30 days is 43.2 minutes or 0.1% of requests.",
+      "Burn rate = error ratio / (1 - SLO); 14.4x spends 2% of a 30-day budget per hour.",
+      "Page on fast burn, ticket on slow burn, using a long and a short window together.",
+      "Keep metric labels low-cardinality; IDs belong in logs and spans.",
+      "Toil is capped at 50% of SRE time; automate the biggest repeated tasks.",
+      "Postmortems are blameless and their action items are tracked."
+    ],
+    "definitions": [
+      {
+        "term": "SLI",
+        "meaning": "A measurement of service behaviour that reflects user experience, such as the ratio of successful requests."
+      },
+      {
+        "term": "SLO",
+        "meaning": "The target value for an SLI over a window, for example 99.9% over 30 days."
+      },
+      {
+        "term": "Burn rate",
+        "meaning": "How many times faster than sustainable the error budget is being consumed."
+      },
+      {
+        "term": "Span",
+        "meaning": "One unit of work within a trace, with a parent, start time and duration."
+      },
+      {
+        "term": "Toil",
+        "meaning": "Manual, repetitive, automatable work that scales with service growth and leaves nothing permanently better."
+      }
+    ]
+  },
+  "sections": [
+    {
+      "id": "intro",
+      "kind": "intro",
+      "title": "Observability and SRE in one picture",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "**Observability** is the ability to understand what a system is doing inside from the data it emits: **metrics**, **logs** and **traces**. **Site Reliability Engineering (SRE)** uses that data to set a measurable reliability target and then manage the trade-off between reliability and shipping speed.\n\nThe repository's `Cloud-Learnings/15-observability` notes cover the data (Prometheus, logging, tracing, OpenTelemetry, alerting, dashboards). The `16-sre` notes cover the practice (SLOs, error budgets, toil, on-call, capacity planning, chaos engineering, postmortems)."
+        },
+        {
+          "t": "diagram",
+          "title": "From telemetry to decisions",
+          "direction": "LR",
+          "nodes": [
+            {
+              "id": "app",
+              "label": "Service",
+              "detail": "Your code emits metrics, logs and spans, ideally through OpenTelemetry.",
+              "group": "emit"
+            },
+            {
+              "id": "col",
+              "label": "OTel Collector",
+              "detail": "Receives OTLP data, processes it and exports it to the storage backends.",
+              "group": "emit"
+            },
+            {
+              "id": "prom",
+              "label": "Metrics store",
+              "detail": "Prometheus keeps numeric time series that are cheap to store and alert on.",
+              "group": "store"
+            },
+            {
+              "id": "logs",
+              "label": "Log store",
+              "detail": "Loki, ELK or CloudWatch Logs keep the event narrative.",
+              "group": "store"
+            },
+            {
+              "id": "trace",
+              "label": "Trace store",
+              "detail": "Jaeger or Tempo keep end-to-end request journeys.",
+              "group": "store"
+            },
+            {
+              "id": "slo",
+              "label": "SLO + burn rate",
+              "detail": "SLIs computed from metrics are compared with the objective.",
+              "group": "decide"
+            },
+            {
+              "id": "alert",
+              "label": "Alert",
+              "detail": "Alertmanager routes pages and tickets to humans.",
+              "group": "decide"
+            },
+            {
+              "id": "human",
+              "label": "On-call + postmortem",
+              "detail": "A person investigates using all three pillars and the system improves afterwards.",
+              "group": "decide"
+            }
+          ],
+          "edges": [
+            [
+              "app",
+              "col",
+              "OTLP"
+            ],
+            [
+              "col",
+              "prom",
+              ""
+            ],
+            [
+              "col",
+              "logs",
+              ""
+            ],
+            [
+              "col",
+              "trace",
+              ""
+            ],
+            [
+              "prom",
+              "slo",
+              "SLI"
+            ],
+            [
+              "slo",
+              "alert",
+              "burn rate"
+            ],
+            [
+              "alert",
+              "human",
+              "page / ticket"
+            ]
+          ],
+          "caption": "Simplified from the repo's OpenTelemetry architecture and SRE overview."
+        }
+      ]
+    },
+    {
+      "id": "why",
+      "kind": "why",
+      "title": "Why it matters",
+      "level": "beginner",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "- **You cannot fix what you cannot see.** In a distributed system a request crosses many services; without telemetry an outage is guesswork.\n- **100% reliability is the wrong goal.** It is extremely expensive and users cannot tell the difference between 99.99% and 99.999% when their own network is flakier. An explicit target lets a team spend the remaining slack on features.\n- **Alert fatigue burns people out.** Poor alerts wake engineers for things that do not matter and hide the ones that do.\n- **Interviews:** SLO and error-budget arithmetic, the three pillars, and how you would debug a latency spike are standard senior backend and SRE questions."
+        }
+      ]
+    },
+    {
+      "id": "pillars",
+      "kind": "concepts",
+      "title": "The three pillars",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Each pillar answers a different question. The repo's advice is to combine them: an alert on a metric leads you to the relevant logs, and a trace ID inside a log line links to the distributed trace."
+        },
+        {
+          "t": "compare",
+          "title": "Metrics vs logs vs traces",
+          "columns": [
+            "Metrics",
+            "Logs",
+            "Traces"
+          ],
+          "rows": [
+            {
+              "label": "Answers",
+              "cells": [
+                "Is it healthy? What are the numbers?",
+                "What happened? What was the error?",
+                "Where did this request spend its time?"
+              ]
+            },
+            {
+              "label": "Shape",
+              "cells": [
+                "Numbers over time, with labels",
+                "Timestamped events (structured JSON)",
+                "A tree of spans for one request"
+              ]
+            },
+            {
+              "label": "Cost",
+              "cells": [
+                "Cheap; grows with label combinations",
+                "Grows with traffic and verbosity",
+                "Often sampled (for example 10%) to control cost"
+              ]
+            },
+            {
+              "label": "Best for",
+              "cells": [
+                "Alerting and dashboards",
+                "Root-causing a specific event",
+                "Finding the slow or failing hop"
+              ]
+            },
+            {
+              "label": "Example tools",
+              "cells": [
+                "Prometheus, CloudWatch, Datadog",
+                "Loki, ELK, CloudWatch Logs",
+                "Jaeger, Tempo, AWS X-Ray"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "md",
+          "text": "A **trace** is made of **spans**. Each span is one unit of work (an HTTP call, a DB query, a queue publish) with a parent. The `traceparent` HTTP header carries the trace context from one service to the next, which is how spans from different services join into one trace."
+        },
+        {
+          "t": "reveal",
+          "prompt": "An alert fires: error ratio is high. Which pillar do you open first, then second, then third?",
+          "hint": "Think: detect, localise, explain.",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "**Metrics** detect the problem (the alert came from them) and show which endpoint or version is affected. **Traces** localise it to the slow or failing hop. **Logs** explain it, with the exact error message. Carrying a `trace_id` in every log line lets you jump from a span to the matching logs."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "signals",
+      "kind": "concepts",
+      "title": "What to measure: RED, USE and golden signals",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Do not collect everything; start with a checklist. The repo lists three:\n\n- **RED** (for services): **R**ate (requests/s), **E**rrors (error %), **D**uration (p50, p95, p99).\n- **USE** (for resources): **U**tilisation (% time busy), **S**aturation (queue depth), **E**rrors.\n- **Four golden signals** (Google SRE): latency, traffic, errors, saturation."
+        },
+        {
+          "t": "md",
+          "text": "Prometheus has four metric types. A **counter** only goes up (and resets to 0 on restart), a **gauge** goes up and down, a **histogram** counts observations in buckets so you can compute percentiles such as p99 with `histogram_quantile`, and a **summary** pre-computes quantiles (the repo says prefer histograms because they can be aggregated and re-sliced). Every series is `name{label=\"value\"}`; labels let you slice by status or endpoint."
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "text": "Never use high-cardinality values (user IDs, request IDs, UUIDs) as metric labels. Each distinct value creates a new time series, and millions of series can crash Prometheus. Put those values in logs or span attributes instead.",
+          "title": "Label cardinality"
+        },
+        {
+          "t": "code",
+          "lang": "text",
+          "code": "# Error ratio (RED: Errors), from the repo's metrics notes\nsum(rate(http_requests_total{status_code=~\"5..\"}[5m]))\n/\nsum(rate(http_requests_total[5m]))\n\n# p99 latency (RED: Duration) - needs a histogram\nhistogram_quantile(0.99, sum by (le, endpoint) (\n    rate(http_request_duration_seconds_bucket[5m])\n))",
+          "caption": "PromQL for the E and D of RED"
+        },
+        {
+          "t": "reveal",
+          "prompt": "Why compute `rate(...[5m])` on a counter instead of graphing the raw counter?",
+          "hint": "What does a raw counter look like over a day?",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "A raw counter is a number that only climbs, so it tells you nothing about *current* traffic and it drops to zero on a restart. `rate()` converts it into per-second change over a window and handles the resets, which is what you actually want on a graph or in an alert."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "otel",
+      "kind": "how",
+      "title": "How OpenTelemetry fits in",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "**OpenTelemetry (OTel)** is the CNCF standard for generating, collecting and exporting traces, metrics and logs. It replaces vendor-specific agents with one portable layer: the app uses the OTel SDK (plus auto-instrumentation for FastAPI, HTTPX, SQLAlchemy and others) and sends data over **OTLP** to a **Collector**, which receives, processes and exports to your backends."
+        },
+        {
+          "t": "stepper",
+          "title": "One request, traced end to end",
+          "diagram": {
+            "direction": "LR",
+            "nodes": [
+              {
+                "id": "gw",
+                "label": "api-gateway",
+                "detail": "Starts the root span and injects traceparent into outgoing calls.",
+                "group": "svc"
+              },
+              {
+                "id": "ord",
+                "label": "order-service",
+                "detail": "Extracts the trace context and creates a child span.",
+                "group": "svc"
+              },
+              {
+                "id": "inv",
+                "label": "inventory-service",
+                "detail": "Another child span; its DB query is a grandchild span.",
+                "group": "svc"
+              },
+              {
+                "id": "sdk",
+                "label": "OTel SDK",
+                "detail": "Batches finished spans and exports them via OTLP.",
+                "group": "otel"
+              },
+              {
+                "id": "col",
+                "label": "Collector",
+                "detail": "Receivers, processors and exporters in a pipeline.",
+                "group": "otel"
+              },
+              {
+                "id": "ui",
+                "label": "Jaeger / Tempo",
+                "detail": "Shows the full tree of spans.",
+                "group": "store"
+              }
+            ],
+            "edges": [
+              [
+                "gw",
+                "ord",
+                "traceparent"
+              ],
+              [
+                "ord",
+                "inv",
+                "traceparent"
+              ],
+              [
+                "gw",
+                "sdk",
+                ""
+              ],
+              [
+                "ord",
+                "sdk",
+                ""
+              ],
+              [
+                "inv",
+                "sdk",
+                ""
+              ],
+              [
+                "sdk",
+                "col",
+                "OTLP"
+              ],
+              [
+                "col",
+                "ui",
+                ""
+              ]
+            ]
+          },
+          "steps": [
+            {
+              "title": "Root span",
+              "text": "The gateway receives the request and starts a trace with a new trace ID and a root span.",
+              "highlight": [
+                "gw"
+              ]
+            },
+            {
+              "title": "Propagate context",
+              "text": "When it calls order-service it adds the traceparent header so the next service can continue the same trace.",
+              "highlight": [
+                "gw",
+                "ord"
+              ]
+            },
+            {
+              "title": "Child spans",
+              "text": "Each service creates spans for its own work and for downstream calls and DB queries.",
+              "highlight": [
+                "ord",
+                "inv"
+              ]
+            },
+            {
+              "title": "Export",
+              "text": "Each process batches spans and sends them over OTLP to the Collector.",
+              "highlight": [
+                "sdk",
+                "col"
+              ]
+            },
+            {
+              "title": "View",
+              "text": "The Collector exports to a trace backend where you see the whole request as one tree.",
+              "highlight": [
+                "col",
+                "ui"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "text": "The repo's sampling example uses `TraceIdRatioBased(0.1)` (10% of traces). Sampling controls cost but means a given failing request may have no trace, so keep metrics and logs for complete coverage.",
+          "title": "Sampling trade-off"
+        }
+      ]
+    },
+    {
+      "id": "slo",
+      "kind": "concepts",
+      "title": "SLIs, SLOs, SLAs and the error budget",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "- **SLI** (indicator): a measurement of what users feel, for example the fraction of requests that succeed or finish in under 300 ms.\n- **SLO** (objective): the target for that SLI, for example 99.9% over 30 days.\n- **SLA** (agreement): an external contract with penalties. Set the SLO tighter than the SLA so you notice before you breach it.\n- **Error budget** = 1 - SLO: the amount of unreliability you are allowed."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "def budget_seconds(slo, days):\n    return days * 86400 * (1 - slo)\n\ndef budget_requests(slo, requests):\n    return requests * (1 - slo)\n\nprint(round(budget_seconds(0.999, 30), 1))      # 2592.0 s = 43.2 min\nprint(round(budget_seconds(0.999, 7), 1))       # 604.8 s  = about 10.1 min\nprint(round(budget_seconds(0.9999, 30), 1))     # 259.2 s  = 4.32 min\nprint(round(budget_requests(0.999, 43_200_000)))  # 43200 failed requests allowed",
+          "caption": "Budget arithmetic (matches the repo's 30-day figures)"
+        },
+        {
+          "t": "compare",
+          "title": "Monthly downtime allowed",
+          "columns": [
+            "30 days (exact)",
+            "Repo table (about 30.44-day month)"
+          ],
+          "rows": [
+            {
+              "label": "99.0%",
+              "cells": [
+                "7 h 12 min",
+                "7 h 18 min"
+              ]
+            },
+            {
+              "label": "99.9%",
+              "cells": [
+                "43.2 min",
+                "43 min 48 s"
+              ]
+            },
+            {
+              "label": "99.95%",
+              "cells": [
+                "21.6 min",
+                "21 min 54 s"
+              ]
+            },
+            {
+              "label": "99.99%",
+              "cells": [
+                "4.32 min",
+                "4 min 22 s"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "text": "The repo uses two month lengths. `error-budgets.md` computes a 30-day window (2,592 s, about 43 min) while its table and `slos-slis.md` quote 43.8 min, which is a 30.44-day average month. Both are fine; just state which window you mean.",
+          "title": "30 days or 30.44 days?"
+        },
+        {
+          "t": "reveal",
+          "prompt": "Two services in a request chain each have a 99.9% availability SLO. What availability can the user-facing chain promise at best?",
+          "hint": "Probabilities multiply when both must succeed.",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "0.999 x 0.999 = 0.998001, so **99.8001%**. Dependencies in series always make the combined availability worse than each part, which is why a 99.9% SLO on a service with several critical dependencies needs headroom."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "burn",
+      "kind": "how",
+      "title": "Burn rate and multi-window alerts",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "**Burn rate** = current error ratio / budget ratio. For a 99.9% SLO the budget ratio is 0.001, so a 5% error ratio is a burn rate of 50. At burn rate B a 30-day budget lasts 30 days / B. At 50x that is 14.4 hours.\n\nAlerting on a single threshold is noisy or slow. The Google SRE Workbook pattern the repo uses checks a **long window** (is a lot of budget really being spent?) AND a **short window** (is it still happening right now?). Both must be true, so the alert fires quickly and also resets quickly after a fix."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "def burn_rate(error_ratio, slo):\n    return error_ratio / (1 - slo)\n\ndef hours_to_exhaust(rate, window_days=30):\n    return window_days * 24 / rate\n\ndef budget_spent(rate, hours, window_days=30):\n    return rate * hours / (window_days * 24)\n\nprint(round(burn_rate(0.05, 0.999), 1))       # 50.0\nprint(round(hours_to_exhaust(50), 1))         # 14.4 hours\nprint(round(budget_spent(14.4, 1), 4))        # 0.02  -> 2% of the budget in 1 hour\nprint(round(budget_spent(6, 6), 4))           # 0.05  -> 5% of the budget in 6 hours\nprint(round(hours_to_exhaust(6) / 24, 1))     # 5.0 days",
+          "caption": "The numbers behind the repo's two alerts"
+        },
+        {
+          "t": "compare",
+          "title": "The repo's two burn-rate alerts",
+          "columns": [
+            "Fast burn (page)",
+            "Slow burn (ticket)"
+          ],
+          "rows": [
+            {
+              "label": "Burn rate",
+              "cells": [
+                "> 14.4x",
+                "> 6x"
+              ]
+            },
+            {
+              "label": "Windows (both must exceed)",
+              "cells": [
+                "1h and 5m, for 2m",
+                "6h and 1h, for 15m"
+              ]
+            },
+            {
+              "label": "Budget spent when it fires (computed)",
+              "cells": [
+                "2% in 1 hour",
+                "5% in 6 hours"
+              ]
+            },
+            {
+              "label": "Budget lasts (computed)",
+              "cells": [
+                "about 50 hours (720 / 14.4)",
+                "5 days (30 / 6)"
+              ]
+            },
+            {
+              "label": "Severity",
+              "cells": [
+                "critical, page a human",
+                "warning, open a ticket"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "text": "I recomputed the comments in `Cloud-Learnings/16-sre/error-budgets.md`. At 14.4x, 1 hour consumes 14.4/720 = 2% of a 30-day budget, not the 5% the comment claims, and the whole budget lasts about 50 hours, not the '~2 hours' in the alert description. At 6x over 6 hours the budget spent is 5%, not 10%. The 14.4 and 6 thresholds and the 5-day figure are right; only those descriptions are off.",
+          "title": "Verify the notes: three numbers are wrong"
+        }
+      ]
+    },
+    {
+      "id": "practices",
+      "kind": "concepts",
+      "title": "The SRE toolbox",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "SLOs say how reliable you must be. The rest of the SRE notes are the practices that get you there without burning people out."
+        },
+        {
+          "t": "tabs",
+          "tabs": [
+            {
+              "label": "Alerting",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "The repo's principles: every alert is **actionable**, alerts on **symptoms not causes** (high error rate, not high CPU), links to a **runbook**, is tested before production and has tuned thresholds. A **Dead Man's Switch** (an always-firing heartbeat) tells you if the alerting pipeline itself has died. In Alertmanager, `group_by`, `group_wait`, `group_interval` and `repeat_interval` batch and deduplicate notifications, and `inhibit_rules` suppress child alerts when a parent (such as a node down) is already firing."
+                }
+              ]
+            },
+            {
+              "label": "On-call",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "Track health metrics to prevent burnout. Repo targets: fewer than 2 pages per 8-hour shift (warning above 5), acknowledge in under 5 minutes, resolve in under 30, under 30% of alerts needing manual action, under 20% of pages during sleep hours. Escalate in levels: primary, secondary after 5 minutes without acknowledgement, manager after a further 10, VP for P0 only after a further 15."
+                }
+              ]
+            },
+            {
+              "label": "Postmortems",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "**Blameless**: ask what in the system let a reasonable decision cause harm, not who made it. Required for P0 (publish within 24 hours) and P1 (48 hours) incidents and for repeats (more than twice in 30 days). The template has summary, impact (including error budget consumed), timeline, root cause, contributing factors, what went well and wrong, and **tracked action items** (the repo creates issues for them)."
+                }
+              ]
+            },
+            {
+              "label": "Toil",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "**Toil** is manual, repetitive, automatable, tactical work with no enduring value that scales with traffic. Google SRE caps it at 50% of an SRE's time; the rest is engineering that removes future toil. Incident response, architecture and writing automation are not toil. Keep a toil inventory (task, frequency, minutes, owner) and automate the biggest items first."
+                }
+              ]
+            },
+            {
+              "label": "Capacity and chaos",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "**Capacity planning**: required = current_peak x growth_factor / (1 - headroom_target), verified with load tests (k6, Locust) and reviewed quarterly. **Chaos engineering**: form a hypothesis, define a small blast radius, measure steady state, inject the failure, compare, then fix or document. Start in staging."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "t": "reveal",
+          "prompt": "Your team runs at a 40% headroom target. Peak is 800 req/s, growth is expected to be 1.5x, and one pod handles 250 req/s. How many pods?",
+          "hint": "Use the repo's formula, then divide.",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "Required capacity = 800 x 1.5 / (1 - 0.40) = 1200 / 0.6 = **2000 req/s**. At 250 req/s per pod that is **8 pods** exactly. Note the formula divides by 0.6, so 40% spare capacity means 1.67x the load, not 1.4x."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "example",
+      "kind": "code",
+      "title": "Worked example: structured logs you can correlate",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The repo's `logging.md` builds a JSON log handler. When I ran its filtering rule, `if key not in logging.LogRecord.__dict__`, every standard record attribute (`name`, `msg`, `args`, `levelname`, `pathname`, `process` and more) leaked into each JSON line, because those are *instance* attributes and are not in the class `__dict__`. A reliable way is to collect the standard attribute names once and exclude them."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import json\nimport logging\n\nSTANDARD = set(vars(logging.makeLogRecord({}))) | {\"message\", \"asctime\"}\n\nclass JsonHandler(logging.Handler):\n    def emit(self, record):\n        entry = {\"level\": record.levelname, \"message\": record.getMessage()}\n        entry.update({k: v for k, v in vars(record).items() if k not in STANDARD})\n        print(json.dumps(entry, default=str))\n\nlog = logging.getLogger(\"orders\")\nlog.addHandler(JsonHandler())\nlog.setLevel(logging.INFO)\nlog.info(\"Order created\", extra={\"order_id\": \"ord_1\", \"trace_id\": \"abc123\"})\n# {\"level\": \"INFO\", \"message\": \"Order created\", \"order_id\": \"ord_1\", \"trace_id\": \"abc123\"}",
+          "caption": "Only your extra fields are added; trace_id ties the log to a trace"
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "text": "Two verified problems in `Cloud-Learnings/15-observability/logging.md`: the filter leaks LogRecord internals (shown above), and the middleware example imports `BaseHTTPMiddleware` from `fastapi.middleware.base`, a module that does not exist (`ModuleNotFoundError`). The class lives in `starlette.middleware.base`.",
+          "title": "Verify the notes"
+        },
+        {
+          "t": "reveal",
+          "prompt": "In the PagerDuty-style routing in the repo, the WatchdogHeartbeat alert is routed to a receiver named \"null\". Does that still work as a Dead Man's Switch?",
+          "hint": "Who notices if the heartbeat stops?",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "Not by itself. A dead man's switch only helps if something outside Alertmanager notices when the heartbeat **stops** arriving, for example an external heartbeat monitor. Routing it to a null receiver silences it but nobody is watching for its absence. This is a design observation about that config, not a command I ran."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mistakes",
+      "kind": "mistakes",
+      "title": "Common mistakes",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Most observability trouble comes from alerting on causes instead of user pain, mixing up burn rate and error rate, and unbounded metric labels. The interactive list below walks through each."
+        }
+      ]
+    },
+    {
+      "id": "best",
+      "kind": "best-practices",
+      "title": "Best practices",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "- Define SLIs from the user's point of view (success ratio, latency under a threshold), then set SLOs below your SLA.\n- Page on fast budget burn, ticket on slow burn, and nothing else wakes a human.\n- Put `trace_id` and `request_id` in every log line.\n- Keep metric labels low-cardinality; use exemplars, logs or spans for IDs.\n- Write the error budget policy before you need it, so a freeze is a rule and not an argument.\n- Track postmortem actions in the issue tracker with owners and dates."
+        }
+      ]
+    },
+    {
+      "id": "advanced",
+      "kind": "advanced",
+      "title": "Going deeper",
+      "level": "advanced",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "expand",
+          "title": "Why 99.9% and a 5% error ratio cannot both be true for long",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "Budget is a stock and burn rate is a flow. A 5% error ratio against a 0.1% budget is 50x, which empties a 30-day budget in 14.4 hours. That is why one bad hour can matter more than a quiet month, and why multi-window alerts watch both the last hour and the last five minutes."
+            }
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "Latency SLIs as ratios",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "A latency SLO is also a ratio: good events are requests faster than a threshold, total events are all requests. With histograms the good count is the `le=\"0.3\"` bucket. Note the threshold must exist as a bucket boundary. The repo's Sloth example for the latency SLO puts that `le=\"0.3\"` bucket in `errorQuery`, which, by the name, should count *bad* events; I read this as a probable slip but did not run Sloth to confirm, so check it before copying."
+            }
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "Metrics, logs and traces through the OTel Collector",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "The Collector decouples apps from vendors: apps emit OTLP to one endpoint, and you change backends by editing Collector exporters rather than redeploying services. Processors can batch, add attributes or sample before export."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "related",
+      "kind": "related",
+      "title": "Related topics",
+      "level": "beginner",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "This topic builds on *CI/CD and GitOps*, because deployment markers and canaries feed incident analysis. It links forward to *Optimization Strategies* (capacity and cost) and *Kubernetes Operations* (probes, autoscaling and the Prometheus Operator)."
+        }
+      ]
+    }
+  ],
+  "mistakes": [
+    {
+      "id": "m1",
+      "title": "Alerting on causes, not symptoms",
+      "wrong": "Page whenever CPU is above 80%.",
+      "why": "High CPU may not hurt any user, so the page is not actionable and trains people to ignore alerts.",
+      "fix": "Page on user-visible symptoms (error ratio, latency SLO burn); keep resource alerts as tickets."
+    },
+    {
+      "id": "m2",
+      "title": "Confusing error rate with burn rate",
+      "wrong": "A 0.5% error rate is tiny, so it is not urgent.",
+      "why": "Urgency depends on the budget. Against a 99.9% SLO, 0.5% is a 5x burn that empties the budget in 6 days.",
+      "fix": "Divide the error ratio by 1 - SLO and reason in burn rate."
+    },
+    {
+      "id": "m3",
+      "title": "High-cardinality labels",
+      "wrong": "Add user_id as a label so I can slice per user.",
+      "why": "Each user creates a new time series; millions of series exhaust Prometheus memory.",
+      "fix": "Keep IDs in logs or span attributes; label by bounded values like status class and route template."
+    },
+    {
+      "id": "m4",
+      "title": "Aiming for 100% availability",
+      "wrong": "The SLO should be 100% so users are never hurt.",
+      "why": "It has an error budget of zero, so any deploy or dependency blip violates it, and it stops all change.",
+      "fix": "Choose a target users can actually perceive, and spend the budget on shipping."
+    },
+    {
+      "id": "m5",
+      "title": "Blaming people in postmortems",
+      "wrong": "The root cause was an engineer not testing.",
+      "why": "Blame hides information and the next engineer will make the same reasonable choice.",
+      "fix": "Ask which system, check or process let the change reach production, and track fixes."
+    }
+  ],
+  "quiz": [
+    {
+      "id": "q1",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "The error budget for an SLO is 1 minus the SLO target.",
+      "answer": true,
+      "explain": "A 99.9% SLO leaves 0.1% of requests or time as allowed unreliability.",
+      "hint": "What is left after you subtract the target from 100%?"
+    },
+    {
+      "id": "q2",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "A service has a 99.9% availability SLO over a 30-day window. How much total downtime fits in the error budget?",
+      "options": [
+        "4.32 minutes",
+        "43.2 minutes",
+        "7.2 hours",
+        "432 minutes"
+      ],
+      "answer": 1,
+      "explain": "30 x 86,400 s = 2,592,000 s. Times 0.001 is 2,592 s = 43.2 minutes.",
+      "wrong": {
+        "0": "That is the 99.99% budget (259.2 s).",
+        "2": "That is close to the 99% budget (7.2 hours in 30 days).",
+        "3": "That would be a 99% to 99.5% style budget, ten times too large."
+      },
+      "hint": "2,592,000 seconds in 30 days, times 0.001."
+    },
+    {
+      "id": "q3",
+      "type": "mcq",
+      "kind": "code",
+      "difficulty": 2,
+      "prompt": "This is the 'error budget remaining' query from slos-slis.md (SLO 99.9%). With zero errors in 30 days, what number does it return, assuming the comment says 1.0 means 100% remaining?",
+      "code": {
+        "lang": "text",
+        "code": "(\n  1 - (\n    sum(increase(http_requests_total{job=\"order-api\",status_code=~\"5..\"}[30d]))\n    /\n    sum(increase(http_requests_total{job=\"order-api\"}[30d]))\n  )\n) / 0.001"
+      },
+      "options": [
+        "1",
+        "100",
+        "1000",
+        "0.001"
+      ],
+      "answer": 2,
+      "explain": "With no errors the inner part is 1 - 0 = 1, and 1 / 0.001 = 1000. The query divides the success ratio, not the error ratio, by the budget. The correct form is 1 - (error_ratio / 0.001).",
+      "wrong": {
+        "0": "That is what the comment promises, but the arithmetic gives 1000.",
+        "1": "Nothing in the expression multiplies by 100 or normalises to a percentage.",
+        "3": "0.001 is the divisor, not the result."
+      },
+      "hint": "Substitute error ratio = 0 and evaluate step by step."
+    },
+    {
+      "id": "q4",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 2,
+      "prompt": "SLO is 99.9% over 30 days. An incident causes a steady 0.6% error ratio and nobody fixes it. When is the whole budget gone?",
+      "options": [
+        "In 14.4 hours",
+        "In 50 hours",
+        "In 30 days",
+        "In 5 days"
+      ],
+      "answer": 3,
+      "explain": "Burn rate = 0.6% / 0.1% = 6. 30 days / 6 = 5 days.",
+      "wrong": {
+        "0": "14.4 hours is the answer for a 5% error ratio (50x).",
+        "1": "About 50 hours corresponds to a burn rate of 14.4.",
+        "2": "30 days would be a burn rate of exactly 1, i.e. a 0.1% error ratio."
+      },
+      "hint": "Divide the error ratio by the budget ratio first."
+    },
+    {
+      "id": "q5",
+      "type": "multi",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "Which of these alerts follow the 'alert on symptoms' principle and are reasonable to page a human? Select all that apply.",
+      "options": [
+        "Error ratio burning budget at more than 14.4x in both the 1h and 5m windows",
+        "Checkout p99 latency SLO is being breached for 10 minutes",
+        "A single pod's memory is at 86% of its limit",
+        "Node disk has 14% free space"
+      ],
+      "answer": [
+        0,
+        1
+      ],
+      "explain": "Both reflect what users experience. Memory and disk pressure are causes or early warnings, better as tickets unless they already hurt users.",
+      "wrong": {
+        "2": "One pod near its memory limit may be restarted harmlessly; it is a ticket-level warning.",
+        "3": "Low disk is a capacity warning, usually a ticket, not a page."
+      },
+      "hint": "Does a user feel it right now?"
+    },
+    {
+      "id": "q6",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "Using user_id as a Prometheus label is fine, because labels exist to let you slice metrics.",
+      "answer": false,
+      "explain": "Each distinct user_id creates a new time series. High cardinality inflates memory and can crash Prometheus.",
+      "hint": "How many series does one label with a million values create?"
+    },
+    {
+      "id": "q7",
+      "type": "short",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "Which Prometheus metric type do you need so that histogram_quantile() can compute p99 latency?",
+      "accept": [
+        "histogram"
+      ],
+      "modelAnswer": "A histogram (it counts observations in buckets, which histogram_quantile uses).",
+      "explain": "histogram_quantile works on the _bucket series that a histogram exposes.",
+      "hint": "It has buckets with an `le` label."
+    },
+    {
+      "id": "q8",
+      "type": "mcq",
+      "kind": "debug",
+      "difficulty": 3,
+      "prompt": "A comment in the repo's fast-burn alert says it fires when 5% of a 30-day budget is consumed in 1 hour at 14.4x. What is the correct fraction?",
+      "code": {
+        "lang": "text",
+        "code": "# Burn rate > 14.4x for 2min in both 1h and 5m windows\n# 'consumes 5% of 30d budget in 1h'\nexpr: job:slo_error_ratio:1h > (14.4 * 0.001)"
+      },
+      "options": [
+        "2%",
+        "5%",
+        "10%",
+        "14.4%"
+      ],
+      "answer": 0,
+      "explain": "Fraction = burn rate x window / period = 14.4 x 1 h / 720 h = 0.02, which is 2%.",
+      "wrong": {
+        "1": "5% in 1 hour would need a burn rate of 36. 5% corresponds to 6x over 6 hours.",
+        "2": "10% would need a burn rate of 72 over one hour.",
+        "3": "14.4 is the burn rate multiplier, not a percentage of budget."
+      },
+      "hint": "Compare 1 hour with the 720 hours in 30 days."
+    },
+    {
+      "id": "q9",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 3,
+      "prompt": "Checkout calls two internal services in series. Both must succeed and each has independent 99.9% availability. What is the best-case availability of checkout from these two alone?",
+      "options": [
+        "99.9%",
+        "99.95%",
+        "99.8001%",
+        "99.99%"
+      ],
+      "answer": 2,
+      "explain": "0.999 x 0.999 = 0.998001, so 99.8001%.",
+      "wrong": {
+        "0": "That would hold only if one dependency never failed.",
+        "1": "Redundant (parallel) components improve availability; serial ones reduce it.",
+        "3": "Availability cannot exceed that of its weakest required dependency."
+      },
+      "hint": "Both must work, so multiply probabilities."
+    },
+    {
+      "id": "q10",
+      "type": "tf",
+      "kind": "scenario",
+      "difficulty": 3,
+      "prompt": "A good first chaos experiment is to kill 50% of the production pods at full traffic, with no steady-state measurement, to see what breaks.",
+      "answer": false,
+      "explain": "Chaos engineering starts with a hypothesis, a measured steady state and a small blast radius, usually in staging first.",
+      "hint": "Which of the six principles are skipped?"
+    }
+  ],
+  "exercises": [
+    {
+      "id": "e1",
+      "title": "Compute an error budget",
+      "difficulty": 1,
+      "kind": "concept",
+      "objective": "Turn an SLO into allowed downtime and allowed failed requests.",
+      "concepts": [
+        "error budget",
+        "SLO"
+      ],
+      "statement": "A service has a **99.95%** availability SLO over 30 days and serves **10,000,000 requests per day**, evenly spread.\n\n1. How many seconds (and minutes) of full downtime fit in the budget?\n2. How many failed requests are allowed in 30 days?\n3. A 20-minute full outage happens. What percentage of the budget is spent?",
+      "starter": {
+        "lang": "python",
+        "code": "slo = 0.9995\ndays = 30\nper_day = 10_000_000\n# compute budget_seconds, budget_failures and the outage share\n"
+      },
+      "hints": [
+        "Budget ratio = 1 - 0.9995.",
+        "Seconds in 30 days = 30 x 86,400.",
+        "Outage share = outage seconds / budget seconds."
+      ],
+      "expected": "1,296 s (21.6 min); 150,000 failed requests; about 92.6% of the budget.",
+      "checklist": [
+        "I used 1 - SLO as the budget ratio",
+        "I converted 30 days to seconds correctly",
+        "I computed both a time-based and a request-based budget"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "slo = 0.9995\ndays = 30\nper_day = 10_000_000\n\nbudget_seconds = days * 86400 * (1 - slo)\nbudget_failures = days * per_day * (1 - slo)\noutage_share = 20 * 60 / budget_seconds\n\nprint(round(budget_seconds), round(budget_seconds / 60, 1))  # 1296 21.6\nprint(round(budget_failures))                                # 150000\nprint(round(outage_share * 100, 1))                          # 92.6"
+        }
+      ],
+      "explanation": "Both views use the same ratio 0.0005. Time-based budgets assume total outage; request-based budgets handle partial failures. A 20-minute outage is 1,200 s of 1,296 s.",
+      "extra": "What happens to the answer if the SLO window is a rolling 7 days instead of 30?"
+    },
+    {
+      "id": "e2",
+      "title": "Apply the error budget policy",
+      "difficulty": 2,
+      "kind": "scenario",
+      "objective": "Decide what a team should do from a budget reading, using the repo's policy bands.",
+      "concepts": [
+        "error budget policy",
+        "decision making"
+      ],
+      "statement": "Order API, SLO 99.9% over a rolling 30 days (budget 43.2 min). So far this window the service has been down or fully failing for **36 minutes**. A product manager asks to ship a large feature on Friday.\n\n1. What fraction of the budget remains?\n2. Which band of the repo's error budget policy applies, and what does it require?\n3. How would you explain the decision to the product manager?",
+      "hints": [
+        "Remaining = (43.2 - 36) / 43.2.",
+        "The repo's bands are > 50%, 25-50%, 10-25% and < 10% remaining.",
+        "Frame it as protecting the users who pay for the feature, not as saying no."
+      ],
+      "expected": "About 16.7% remains, which is the 10-25% band: feature freeze, a reliability sprint, daily reliability stand-ups and incident review of new errors.",
+      "checklist": [
+        "I computed the remaining percentage",
+        "I picked the right policy band",
+        "My explanation links the policy to user impact and gives a recovery condition"
+      ],
+      "solution": [
+        {
+          "t": "md",
+          "text": "Remaining = (43.2 - 36) / 43.2 = 7.2 / 43.2 = **16.7%**. That falls in the **10-25%** band of `error-budgets.md`: feature freeze until the budget recovers, a dedicated reliability sprint on the top error sources, daily reliability-focused stand-ups, and incident review for any new errors.\n\nTo the product manager: \"We have used 83% of the monthly reliability allowance. Shipping a large change now risks exhausting it and hurting users. The freeze is automatic and lifts when the rolling window recovers above 50%, so we can ship the feature then. Which smaller, low-risk work can go out meanwhile?\" "
+        }
+      ],
+      "explanation": "The policy turns an argument into a rule agreed in advance. Note that the budget is rolling, so old incidents age out of the 30-day window.",
+      "extra": "Which single fix would you do first to reduce time-to-recovery, and which metric proves it worked?"
+    },
+    {
+      "id": "e3",
+      "title": "Fix the error-budget query",
+      "difficulty": 2,
+      "kind": "debug",
+      "objective": "Find an arithmetic bug in a monitoring expression by substituting numbers.",
+      "concepts": [
+        "PromQL",
+        "error budget",
+        "debugging"
+      ],
+      "statement": "The `slos-slis.md` query returns `(1 - error_ratio) / 0.001`. Its comment says 1.0 should mean 100% of the budget remains and 0.0 means exhausted. Model the logic in Python, show that it returns 1000 for zero errors, then write the corrected formula and check three cases: no errors, an error ratio of 0.0005 and an error ratio of 0.001.",
+      "starter": {
+        "lang": "python",
+        "code": "def remaining_buggy(error_ratio, slo=0.999):\n    return (1 - error_ratio) / (1 - slo)\n\ndef remaining_fixed(error_ratio, slo=0.999):\n    # your code here\n    pass\n\nprint(remaining_buggy(0.0))\n"
+      },
+      "hints": [
+        "Substitute error_ratio = 0 into the buggy version.",
+        "Remaining fraction = 1 - (budget consumed).",
+        "Budget consumed = error_ratio / (1 - slo)."
+      ],
+      "expected": "Fixed: 1.0 at zero errors, 0.5 at 0.0005, 0.0 at 0.001.",
+      "checklist": [
+        "I demonstrated the 1000 result",
+        "I divided the error ratio, not the success ratio",
+        "All three cases return 1.0, 0.5 and 0.0"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "def remaining_buggy(error_ratio, slo=0.999):\n    return (1 - error_ratio) / (1 - slo)\n\ndef remaining_fixed(error_ratio, slo=0.999):\n    return 1 - error_ratio / (1 - slo)\n\nprint(round(remaining_buggy(0.0)))      # 1000\nfor e in (0.0, 0.0005, 0.001):\n    print(round(remaining_fixed(e), 3))  # 1.0, 0.5, 0.0"
+        }
+      ],
+      "explanation": "Budget consumed is error_ratio / budget_ratio. The buggy version divided the success ratio by the budget, which is a number around 1000. In PromQL the fix is `1 - (errors / total) / 0.001`; that form is how the sibling query in error-budgets.md is written.",
+      "extra": "Clamp the result at 0 so an overspent budget does not show a negative number, and explain when you would prefer to show it negative."
+    },
+    {
+      "id": "e4",
+      "title": "Multi-window burn-rate check",
+      "difficulty": 3,
+      "kind": "implementation",
+      "objective": "Implement the fast-burn and slow-burn decision rules from the repo.",
+      "concepts": [
+        "burn rate",
+        "multi-window alerts"
+      ],
+      "statement": "Write `classify(err_1h, err_5m, err_6h, slo=0.999)` returning `'page'`, `'ticket'` or `'ok'`. Page when both the 1h and 5m error ratios exceed 14.4 x budget. Otherwise ticket when both the 6h and 1h ratios exceed 6 x budget. Otherwise ok. Then explain why requiring the short window avoids paging after the incident is already fixed.",
+      "starter": {
+        "lang": "python",
+        "code": "def classify(err_1h, err_5m, err_6h, slo=0.999):\n    # your code here\n    pass\n\nassert classify(0.02, 0.03, 0.01) == 'page'\nassert classify(0.02, 0.0, 0.01) == 'ticket'\nassert classify(0.0001, 0.0001, 0.0001) == 'ok'\n"
+      },
+      "hints": [
+        "Budget ratio b = 1 - slo; thresholds are 14.4 * b and 6 * b.",
+        "Check the page condition first.",
+        "Beware floating point: 14.4 * 0.001 is about 0.0144."
+      ],
+      "expected": "All three asserts pass.",
+      "checklist": [
+        "Page needs both 1h and 5m above 14.4x",
+        "Ticket needs both 6h and 1h above 6x",
+        "Page is evaluated before ticket"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "def classify(err_1h, err_5m, err_6h, slo=0.999):\n    b = 1 - slo\n    if err_1h > 14.4 * b and err_5m > 14.4 * b:\n        return 'page'\n    if err_6h > 6 * b and err_1h > 6 * b:\n        return 'ticket'\n    return 'ok'\n\nassert classify(0.02, 0.03, 0.01) == 'page'\nassert classify(0.02, 0.0, 0.01) == 'ticket'\nassert classify(0.0001, 0.0001, 0.0001) == 'ok'\nprint('ok')"
+        }
+      ],
+      "explanation": "The long window proves the problem is significant; the short window proves it is still happening. If the fix lands, the 5-minute ratio drops quickly and the page resolves, while a 1-hour window alone would stay red for up to an hour. In the second assert the 5m ratio is 0, so there is no page, but the 1h and 6h ratios are above 6x, so it is a ticket.",
+      "extra": "Add a third rule from the Google workbook pattern for a 3-day window at 1x burn rate and decide what it should do."
+    }
+  ],
+  "interview": [
+    {
+      "id": "i1",
+      "level": 1,
+      "type": "conceptual",
+      "question": "Explain SLI, SLO, SLA and error budget, with an example.",
+      "hint": "Measurement, target, contract, allowance.",
+      "answer": "An **SLI** is a measurement, such as the fraction of requests that return non-5xx. An **SLO** is the target for it, such as 99.9% over 30 days. An **SLA** is a contract with consequences (credits) and should be looser than the SLO. The **error budget** is 1 - SLO: 0.1% of requests, or 43.2 minutes of downtime in 30 days. It lets teams trade reliability against feature speed.",
+      "keyPoints": [
+        "SLI is a measurement of user experience",
+        "SLO is the internal target",
+        "SLA is the external contract with penalties, looser than SLO",
+        "Error budget = 1 - SLO, in time or requests"
+      ],
+      "commonWrong": [
+        {
+          "answer": "SLO and SLA are the same thing.",
+          "why": "An SLA has contractual penalties and should be less strict than the SLO so you react before breaching it."
+        }
+      ],
+      "followups": [
+        {
+          "q": "Why not set the SLO to 100%?",
+          "a": "The budget would be zero: every deploy or dependency blip is a violation, change stops, and users cannot perceive the difference beyond a point."
+        },
+        {
+          "q": "How many minutes per 30 days at 99.99%?",
+          "a": "259.2 seconds, which is 4.32 minutes."
+        }
+      ]
+    },
+    {
+      "id": "i2",
+      "level": 2,
+      "type": "conceptual",
+      "question": "When would you use metrics, when logs and when traces?",
+      "hint": "Detect, localise, explain.",
+      "answer": "Metrics are cheap numeric time series, ideal for dashboards and alerts (RED and USE). Traces show one request across services and find the slow or failing hop. Logs hold the detailed event and error message. In practice an alert (metric) points to a service, a trace shows the hop, and the log for that `trace_id` gives the cause.",
+      "keyPoints": [
+        "Metrics for alerting and trends",
+        "Traces for latency across services",
+        "Logs for detailed context",
+        "Correlate through trace_id or request_id"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Logs alone are enough if you search well.",
+          "why": "Logs are expensive to aggregate at scale and cannot show cross-service latency or cheap long-term trends."
+        }
+      ],
+      "followups": [
+        {
+          "q": "Why not put user_id as a metric label?",
+          "a": "High cardinality creates millions of time series; keep it in logs or spans."
+        },
+        {
+          "q": "Why sample traces?",
+          "a": "Full tracing is costly; sampling (for example 10%) controls cost, at the price of missing some individual requests."
+        }
+      ]
+    },
+    {
+      "id": "i3",
+      "level": 2,
+      "type": "scenario",
+      "question": "Design alerting for a 99.9% availability SLO so it pages quickly for real incidents but does not flap.",
+      "hint": "Burn rate across two windows.",
+      "answer": "Use multi-window burn-rate alerts. Page when the 1h and 5m error ratios both exceed 14.4x the budget ratio (0.0144 for a 0.001 budget): that spends 2% of the monthly budget per hour. Ticket when 6h and 1h both exceed 6x (about 5 days to exhaustion). Add `for` durations, link a runbook, route pages to PagerDuty and tickets to Slack or the tracker, and keep a heartbeat alert for the pipeline itself.",
+      "keyPoints": [
+        "Compute burn rate = error ratio / (1 - SLO)",
+        "Long window shows significance, short window shows it is current",
+        "Page on fast burn, ticket on slow burn",
+        "Runbook and routing per severity"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Alert when error rate exceeds 0.1% for 5 minutes.",
+          "why": "It pages on trivial blips that spend almost no budget and misses slow burns that exhaust it over days."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What does 14.4 mean?",
+          "a": "At 14.4x, 1 hour burns 14.4/720 = 2% of a 30-day budget."
+        },
+        {
+          "q": "Why a short window as well?",
+          "a": "So the alert clears quickly once the incident is fixed instead of staying red for the long window."
+        }
+      ]
+    },
+    {
+      "id": "i4",
+      "level": 3,
+      "type": "scenario",
+      "question": "The error budget is exhausted three weeks into the window and a VP wants to launch a feature. What do you do?",
+      "hint": "Policy, not opinion.",
+      "answer": "Point to the pre-agreed error budget policy: feature freeze, reliability work on the top error sources, and approval to roll back without sign-off. Show the data (burn history, which incidents consumed it). Offer alternatives: ship behind a flag to a small cohort, or ship after budget recovery on the rolling window. If leadership overrides, record it as an explicit risk acceptance and require a postmortem for any resulting incident.",
+      "keyPoints": [
+        "Agreed policy removes the opinion fight",
+        "Use data on what consumed the budget",
+        "Offer low-risk alternatives such as flags or canaries",
+        "Escalate and document if overridden"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Ship anyway; the SLO is only a guideline.",
+          "why": "An SLO without consequences is not an SLO and teams stop trusting it."
+        }
+      ],
+      "followups": [
+        {
+          "q": "Is the freeze permanent?",
+          "a": "No. In the repo's policy the budget is rolling over 30 days and normal velocity returns when it recovers above 50%."
+        }
+      ]
+    },
+    {
+      "id": "i5",
+      "level": 3,
+      "type": "debugging",
+      "question": "p99 latency of the checkout API doubled 10 minutes ago. Walk through your investigation.",
+      "hint": "Narrow with metrics, then traces, then logs.",
+      "answer": "1. **Metrics:** is it all endpoints or one? Compare RED panels before and after, and check deployment annotations. 2. **Resource view (USE):** CPU throttling, saturation, connection pool and queue depth. 3. **Traces:** open slow traces and find the span that grew (a DB query, a downstream call). 4. **Logs:** filter by that trace_id for errors or retries. 5. **Mitigate first:** roll back the last deploy or shed load, then fix the cause. 6. Write a blameless postmortem and add an alert or test.",
+      "keyPoints": [
+        "Check for a recent change first",
+        "Use RED then USE to localise",
+        "Use traces to find the slow hop",
+        "Mitigate before fully root-causing",
+        "Follow up with a postmortem"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Restart everything and see if it helps.",
+          "why": "It destroys evidence, may not fix the cause and can worsen the outage."
+        }
+      ],
+      "followups": [
+        {
+          "q": "Why p99 rather than average?",
+          "a": "Averages hide the slow tail that many users experience; percentiles from histograms expose it."
+        },
+        {
+          "q": "A trace is missing for the slow request. Why?",
+          "a": "Sampling may have dropped it; use metrics and logs, and consider tail-based sampling on errors or slow requests."
+        }
+      ]
+    },
+    {
+      "id": "i6",
+      "level": 2,
+      "type": "scenario",
+      "question": "Peak traffic is 800 req/s, you expect 1.5x growth and need 40% headroom. A pod handles 250 req/s. How many pods do you need?",
+      "hint": "required = peak x growth / (1 - headroom).",
+      "answer": "800 x 1.5 = 1200 req/s. Dividing by (1 - 0.4) = 0.6 gives 2000 req/s of capacity. 2000 / 250 = **8 pods**. Verify with a load test, set autoscaling bounds around it and review quarterly against actual growth.",
+      "keyPoints": [
+        "Apply growth to peak, not average",
+        "Divide by 1 - headroom, not multiply by 1.4",
+        "Validate with load tests",
+        "Review projections regularly"
+      ],
+      "commonWrong": [
+        {
+          "answer": "1200 x 1.4 = 1680, so 7 pods.",
+          "why": "40% headroom means 40% of capacity is spare, so load is 60% of capacity: divide by 0.6."
+        }
+      ],
+      "followups": []
+    }
+  ],
+  "flashcards": [
+    {
+      "id": "f1",
+      "kind": "definition",
+      "front": "Error budget",
+      "back": "1 - SLO: the allowed unreliability, for example 0.1% of requests (43.2 min per 30 days) at 99.9%."
+    },
+    {
+      "id": "f2",
+      "kind": "concept",
+      "front": "Burn rate formula",
+      "back": "Current error ratio / (1 - SLO). A 5% error ratio against 99.9% is 50x, exhausting a 30-day budget in 14.4 hours."
+    },
+    {
+      "id": "f3",
+      "kind": "concept",
+      "front": "RED method",
+      "back": "Rate, Errors, Duration: the three signals for a request-driven service."
+    },
+    {
+      "id": "f4",
+      "kind": "concept",
+      "front": "USE method",
+      "back": "Utilisation, Saturation, Errors: the three signals for a resource such as a CPU, disk or queue."
+    },
+    {
+      "id": "f5",
+      "kind": "concept",
+      "front": "Why multi-window alerts?",
+      "back": "Long window proves significant budget loss; short window proves it is still happening, so the alert resolves quickly after a fix."
+    },
+    {
+      "id": "f6",
+      "kind": "definition",
+      "front": "Toil",
+      "back": "Manual, repetitive, automatable, tactical work with no enduring value that scales with traffic. Google SRE caps it at 50%."
+    },
+    {
+      "id": "f7",
+      "kind": "concept",
+      "front": "Metric label rule",
+      "back": "Never use high-cardinality values (user IDs, request IDs) as labels: they create millions of time series."
+    },
+    {
+      "id": "f8",
+      "kind": "concept",
+      "front": "Capacity formula",
+      "back": "current_peak x growth_factor / (1 - headroom_target)."
+    },
+    {
+      "id": "f9",
+      "kind": "concept",
+      "front": "Chaos engineering steps",
+      "back": "Hypothesis, blast radius, steady state, inject, observe and compare, fix or document."
+    },
+    {
+      "id": "f10",
+      "kind": "concept",
+      "front": "Why blameless postmortems?",
+      "back": "People report honestly and the system gets fixed; blame hides information and repeats the failure."
+    }
+  ]
+}

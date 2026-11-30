@@ -1,0 +1,411 @@
+{
+  "id": "k8s-operations",
+  "summary": "Configuring apps with ConfigMaps and Secrets, scheduling, NetworkPolicy, storage, RBAC and Pod security, node maintenance, packaging with Helm and Kustomize, and a systematic troubleshooting method.",
+  "minutes": 55,
+  "tags": ["kubernetes", "configmap", "secrets", "rbac", "storage", "networkpolicy", "helm", "kustomize", "troubleshooting"],
+  "sources": [
+    { "path": "KUBERNETES/README.md", "note": "Sections 11-18: configuration, scheduling, networking, storage, security, administration, troubleshooting, Helm/Kustomize/CRDs" },
+    { "path": "KUBERNETES/operations/README.md", "note": "Node maintenance, upgrades, etcd backup, certificates, health checks" },
+    { "path": "KUBERNETES/troubleshooting/README.md", "note": "Troubleshooting playbook and practice drills" },
+    { "path": "KUBERNETES/configuration/configured-pod.yaml", "note": "Pod using envFrom and a ConfigMap volume" },
+    { "path": "KUBERNETES/configuration/configmap.yaml", "note": "ConfigMap manifest" },
+    { "path": "KUBERNETES/configuration/secret.yaml", "note": "Secret manifest (stringData)" },
+    { "path": "KUBERNETES/scheduling/resources-pod.yaml", "note": "Requests and limits" },
+    { "path": "KUBERNETES/scheduling/toleration-pod.yaml", "note": "nodeSelector and toleration" },
+    { "path": "KUBERNETES/networking/default-deny-ingress.yaml", "note": "Default-deny NetworkPolicy" },
+    { "path": "KUBERNETES/networking/allow-frontend.yaml", "note": "Allow-rule NetworkPolicy" },
+    { "path": "KUBERNETES/storage/pvc.yaml", "note": "PersistentVolumeClaim" },
+    { "path": "KUBERNETES/security/role.yaml", "note": "RBAC Role" },
+    { "path": "KUBERNETES/security/rolebinding.yaml", "note": "RBAC RoleBinding to a ServiceAccount" },
+    { "path": "KUBERNETES/security/restricted-pod.yaml", "note": "Pod meeting the restricted Pod Security standard" },
+    { "path": "KUBERNETES/helm/nginx/values.yaml", "note": "Helm chart values" },
+    { "path": "KUBERNETES/kustomize/overlays/dev/kustomization.yaml", "note": "Kustomize overlay" },
+    { "path": "KUBERNETES/custom-resources/student-crd.yaml", "note": "Learning CRD" },
+    { "path": "Cloud-Learnings/10-kubernetes/configmaps-secrets.md", "note": "ConfigMap and Secret consumption, encryption at rest" },
+    { "path": "Cloud-Learnings/10-kubernetes/troubleshooting.md", "note": "Pod states and debug commands" },
+    { "path": "Cloud-Learnings/10-kubernetes/rbac.md", "note": "RBAC objects and built-in ClusterRoles" },
+    { "path": "Cloud-Learnings/10-kubernetes/storage.md", "note": "PV, PVC, StorageClass, access modes" }
+  ],
+  "recap": {
+    "summary": "Production Kubernetes adds configuration, placement, networking, storage and access control around your Pods. When something breaks, work outside-in: check the context, read events with describe, read logs (including --previous), then follow the dependencies (owner, Service endpoints, PVC, node).",
+    "keyPoints": [
+      "ConfigMaps hold non-sensitive config; Secrets are base64-encoded, not encrypted, unless encryption at rest is configured.",
+      "Requests influence scheduling; limits constrain use. Memory over limit means OOMKilled.",
+      "A toleration permits placement on a tainted node; it does not force it.",
+      "NetworkPolicy only works if the CNI enforces it; a default-deny policy plus targeted allows is the safe pattern.",
+      "PVC claims storage; a StorageClass with a provisioner creates PVs dynamically.",
+      "RBAC: Role/ClusterRole define permissions, bindings grant them; check with kubectl auth can-i.",
+      "cordon stops new Pods, drain evicts existing ones; uncordon restores scheduling.",
+      "Troubleshoot: describe, events, logs, logs --previous, then owner, endpoints, PVC, node."
+    ],
+    "definitions": [
+      { "term": "ConfigMap", "meaning": "An object holding non-sensitive configuration as key-value pairs or files." },
+      { "term": "Taint / toleration", "meaning": "A taint repels Pods from a node unless the Pod has a matching toleration." },
+      { "term": "PersistentVolumeClaim", "meaning": "A workload's request for storage that Kubernetes binds to a PersistentVolume." },
+      { "term": "RBAC", "meaning": "Role-based access control: permissions defined in Roles and granted to subjects through bindings." },
+      { "term": "Helm chart", "meaning": "A package of templated Kubernetes manifests plus values, installed as a versioned release." },
+      { "term": "CRD", "meaning": "CustomResourceDefinition: extends the Kubernetes API with a new resource type." }
+    ]
+  },
+  "sections": [
+    {
+      "id": "intro", "kind": "intro", "title": "Beyond a running Pod", "level": "intermediate", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "A Deployment and a Service get an app running. Running it *well* means answering more questions: where does its configuration come from, which node should it land on, who may talk to it, where does its data live, who may change it, how do you maintain the nodes, and what do you do when it breaks?\n\nThis lesson follows sections 11-18 of the repo's Kubernetes README, with the supplied manifests as examples." },
+        { "t": "callout", "tone": "note", "title": "How to read this lesson", "text": "Sections marked *repo* follow the repository notes and manifests. Sections marked *supplement* add background the repo does not cover. Destructive commands (drain, force delete, etcd restore) are shown with warnings: practise only in a disposable lab." }
+      ]
+    },
+    {
+      "id": "why", "kind": "why", "title": "Why it matters", "level": "intermediate", "origin": "supplement",
+      "blocks": [
+        { "t": "md", "text": "- **Outages usually come from the edges:** a missing Secret, an unsatisfiable resource request, a selector typo, a full volume.\n- **Security is mostly configuration:** RBAC, Pod security settings and NetworkPolicies are the difference between a contained and an exposed cluster.\n- **Troubleshooting is a skill:** engineers who follow a fixed method find the cause in minutes rather than guessing." }
+      ]
+    },
+    {
+      "id": "config", "kind": "concepts", "title": "Configuration and Secrets", "level": "intermediate", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "Configuration should not be baked into an image. **ConfigMaps** store non-sensitive settings; **Secrets** store sensitive values. Both can be injected as environment variables or mounted as files. The repo's configured Pod does both." },
+        { "t": "code", "lang": "yaml", "file": "KUBERNETES/configuration/configured-pod.yaml", "caption": "envFrom for variables plus a ConfigMap volume for index.html", "code": "apiVersion: v1\nkind: Pod\nmetadata:\n  name: configured-nginx\n  namespace: demo\n  labels:\n    app: configured-nginx\nspec:\n  containers:\n    - name: nginx\n      image: nginx:1.27\n      ports:\n        - name: http\n          containerPort: 80\n      envFrom:\n        - configMapRef:\n            name: web-config\n        - secretRef:\n            name: web-secret\n      volumeMounts:\n        - name: web-content\n          mountPath: /usr/share/nginx/html\n          readOnly: true\n  volumes:\n    - name: web-content\n      configMap:\n        name: web-config\n        items:\n          - key: index.html\n            path: index.html" },
+        { "t": "compare", "title": "ConfigMap versus Secret", "columns": ["ConfigMap", "Secret"], "rows": [
+          { "label": "Holds", "cells": ["Non-sensitive settings and files", "Tokens, passwords, keys"] },
+          { "label": "Stored as", "cells": ["Plain text", "base64-encoded (encoding, not encryption)"] },
+          { "label": "Extra protection", "cells": ["None needed", "RBAC, encryption at rest, external secret managers"] },
+          { "label": "Example in repo", "cells": ["configuration/configmap.yaml (APP_ENV, LOG_LEVEL, index.html)", "configuration/secret.yaml (stringData API_TOKEN)"] }
+        ] },
+        { "t": "callout", "tone": "warn", "title": "base64 is not security", "text": "Do not commit real passwords, tokens, kubeconfig files or private keys to Git. Use a secret-management solution and configure encryption at rest and access controls." },
+        { "t": "reveal", "prompt": "You update a ConfigMap. The Pod reads it as env vars via envFrom. Does the running container see the change?", "hint": "Environment variables are fixed at container start.", "blocks": [
+          { "t": "md", "text": "No. Environment variables are set when the container starts, so you must restart the Pod (for example `kubectl rollout restart deployment/<name>`). Files from a ConfigMap *volume* are refreshed after a short delay, with one exception covered under *Going deeper* (subPath)." }
+        ] }
+      ]
+    },
+    {
+      "id": "scheduling", "kind": "concepts", "title": "Scheduling and resources", "level": "intermediate", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "The scheduler places each Pod using its resource **requests** and placement rules. **Limits** constrain use at runtime. CPU over the limit is throttled; memory over the limit gets the container killed (OOMKilled)." },
+        { "t": "code", "lang": "yaml", "file": "KUBERNETES/scheduling/resources-pod.yaml", "code": "apiVersion: v1\nkind: Pod\nmetadata:\n  name: resource-demo\n  namespace: demo\nspec:\n  containers:\n    - name: nginx\n      image: nginx:1.27\n      resources:\n        requests:\n          cpu: 100m\n          memory: 64Mi\n        limits:\n          cpu: 500m\n          memory: 128Mi" },
+        { "t": "compare", "title": "Ways to steer placement", "columns": ["nodeSelector", "Node affinity", "Taints and tolerations", "PriorityClass"], "rows": [
+          { "label": "Idea", "cells": ["Match node labels exactly", "Required or preferred rules on node labels", "Nodes repel Pods unless tolerated", "Higher priority Pods can preempt lower ones"] },
+          { "label": "Direction", "cells": ["Pod chooses", "Pod chooses", "Node repels", "Cluster-wide ordering"] },
+          { "label": "Pitfall", "cells": ["No match means Pending", "Hard rules can make Pods unschedulable", "A toleration does not force placement", "Preemption can evict workloads"] }
+        ] },
+        { "t": "code", "lang": "yaml", "file": "KUBERNETES/scheduling/toleration-pod.yaml", "caption": "This Pod needs a node labelled disktype=ssd and may run on nodes tainted dedicated=cka:NoSchedule", "code": "apiVersion: v1\nkind: Pod\nmetadata:\n  name: toleration-demo\n  namespace: demo\nspec:\n  nodeSelector:\n    disktype: ssd\n  tolerations:\n    - key: dedicated\n      operator: Equal\n      value: cka\n      effect: NoSchedule\n  containers:\n    - name: nginx\n      image: nginx:1.27" },
+        { "t": "callout", "tone": "tip", "text": "Metrics commands such as `kubectl top nodes` and `kubectl top pods` need a metrics pipeline such as metrics-server." }
+      ]
+    },
+    {
+      "id": "networking", "kind": "concepts", "title": "Networking policy and ingress", "level": "intermediate", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "By default all Pods can reach all other Pods. A **NetworkPolicy** restricts that, but only if the network plugin (CNI) enforces it; on a plugin that does not, the object is accepted and has no effect. **Ingress** rules also do nothing without an Ingress controller." },
+        { "t": "tabs", "tabs": [
+          { "label": "Default deny", "blocks": [
+            { "t": "code", "lang": "yaml", "file": "KUBERNETES/networking/default-deny-ingress.yaml", "code": "apiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: default-deny-ingress\n  namespace: demo\nspec:\n  podSelector: {}\n  policyTypes:\n    - Ingress" },
+            { "t": "md", "text": "`podSelector: {}` selects every Pod in the namespace; with `Ingress` listed and no rules, all incoming traffic is denied." }
+          ] },
+          { "label": "Allow frontend", "blocks": [
+            { "t": "code", "lang": "yaml", "file": "KUBERNETES/networking/allow-frontend.yaml", "code": "apiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: allow-frontend-to-nginx\n  namespace: demo\nspec:\n  podSelector:\n    matchLabels:\n      app: nginx-deploy\n  policyTypes:\n    - Ingress\n  ingress:\n    - from:\n        - podSelector:\n            matchLabels:\n              role: frontend\n      ports:\n        - protocol: TCP\n          port: 80" },
+            { "t": "md", "text": "Policies are additive: this allows Pods labelled `role: frontend` (in the same namespace) to reach `app: nginx-deploy` Pods on TCP 80, on top of the deny rule." }
+          ] },
+          { "label": "Ingress", "blocks": [
+            { "t": "code", "lang": "yaml", "file": "KUBERNETES/networking/ingress.yaml", "code": "apiVersion: networking.k8s.io/v1\nkind: Ingress\nmetadata:\n  name: web-ingress\n  namespace: demo\nspec:\n  ingressClassName: nginx\n  rules:\n    - host: web.example.test\n      http:\n        paths:\n          - path: /\n            pathType: Prefix\n            backend:\n              service:\n                name: cluster-svc\n                port:\n                  number: 80" }
+          ] }
+        ] }
+      ]
+    },
+    {
+      "id": "storage", "kind": "concepts", "title": "Storage", "level": "intermediate", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "A container's writable layer is ephemeral. Volumes supply data to Pods independently of a single container. A **PersistentVolumeClaim** is the workload's request; a **PersistentVolume** is the storage; a **StorageClass** defines dynamic provisioning." },
+        { "t": "compare", "title": "Volume kinds", "columns": ["emptyDir", "hostPath", "PVC (PV)"], "rows": [
+          { "label": "Lifetime", "cells": ["Tied to the Pod", "Lives on the node", "Independent of the Pod"] },
+          { "label": "Use for", "cells": ["Scratch space, sharing between containers", "Node-level agents (use carefully)", "Databases and durable data"] },
+          { "label": "Risk", "cells": ["Data lost with the Pod", "Exposes the node filesystem; ties Pod to a node", "Needs a StorageClass or matching PV"] }
+        ] },
+        { "t": "code", "lang": "yaml", "file": "KUBERNETES/storage/pvc.yaml", "code": "apiVersion: v1\nkind: PersistentVolumeClaim\nmetadata:\n  name: web-data-pvc\n  namespace: demo\nspec:\n  accessModes:\n    - ReadWriteOnce\n  resources:\n    requests:\n      storage: 1Gi" },
+        { "t": "code", "lang": "bash", "caption": "Inspect first: PVCs may need a default StorageClass", "code": "kubectl get storageclass\nkubectl get pv,pvc -A\nkubectl describe pvc web-data-pvc -n demo" },
+        { "t": "reveal", "prompt": "Your PVC stays Pending and no Pod uses it yet. Name two possible reasons.", "hint": "Think provisioner and binding timing.", "blocks": [
+          { "t": "md", "text": "1. No default StorageClass or provisioner, so nothing can create a volume.\n2. The StorageClass uses `WaitForFirstConsumer` binding, so the claim stays Pending until a Pod that uses it is scheduled (mentioned in `Cloud-Learnings/10-kubernetes/storage.md`).\n\nAlso possible: no PV matches the size or access mode, or topology constraints do not match." }
+        ] }
+      ]
+    },
+    {
+      "id": "security", "kind": "concepts", "title": "Security: RBAC and Pod security", "level": "intermediate", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "**RBAC** has two halves: a **Role** (or ClusterRole) lists allowed verbs on resources, and a **RoleBinding** (or ClusterRoleBinding) grants it to subjects such as users, groups or ServiceAccounts. A Role is namespaced; a ClusterRole is cluster-wide or reusable." },
+        { "t": "stepper", "title": "How a ServiceAccount gets read access to Pods", "diagram": {
+          "direction": "LR",
+          "nodes": [
+            { "id": "sa", "label": "ServiceAccount pod-reader", "detail": "The identity (security/serviceaccount.yaml) in namespace demo.", "group": "subject" },
+            { "id": "rb", "label": "RoleBinding", "detail": "Connects the subject to a Role (security/rolebinding.yaml).", "group": "grant" },
+            { "id": "role", "label": "Role pod-reader", "detail": "Allows get, list, watch on pods in demo (security/role.yaml).", "group": "perm" },
+            { "id": "api", "label": "API server", "detail": "Authorizes each request against the bindings.", "group": "check" }
+          ],
+          "edges": [["sa", "rb", "subject of"], ["rb", "role", "grants"], ["sa", "api", "request"], ["api", "rb", "checks"]]
+        }, "steps": [
+          { "title": "Identity", "text": "The ServiceAccount pod-reader exists in namespace demo.", "highlight": ["sa"] },
+          { "title": "Permissions", "text": "The Role lists verbs get, list, watch on pods.", "highlight": ["role"] },
+          { "title": "Grant", "text": "The RoleBinding names the ServiceAccount as subject and the Role in roleRef.", "highlight": ["sa", "rb", "role"] },
+          { "title": "Check", "text": "A request is allowed only if some binding grants it. Anything not listed (such as delete) is denied.", "highlight": ["api", "rb"] }
+        ] },
+        { "t": "code", "lang": "bash", "caption": "Test permissions (the --as value format is system:serviceaccount:<namespace>:<name>)", "code": "kubectl auth can-i list pods -n demo\nkubectl auth can-i list pods -n demo --as=system:serviceaccount:demo:pod-reader\nkubectl auth can-i delete pods -n demo --as=system:serviceaccount:demo:pod-reader\nkubectl get serviceaccounts,roles,rolebindings -n demo" },
+        { "t": "code", "lang": "yaml", "file": "KUBERNETES/security/restricted-pod.yaml", "caption": "Pod Security: a Pod that satisfies the restricted standard", "code": "apiVersion: v1\nkind: Pod\nmetadata:\n  name: restricted-pod\n  namespace: secure-demo\nspec:\n  securityContext:\n    runAsNonRoot: true\n    seccompProfile:\n      type: RuntimeDefault\n  containers:\n    - name: pause\n      image: registry.k8s.io/pause:3.10\n      securityContext:\n        allowPrivilegeEscalation: false\n        readOnlyRootFilesystem: true\n        capabilities:\n          drop:\n            - ALL" },
+        { "t": "callout", "tone": "warn", "text": "Never use privileged mode or broad cluster-admin just to make an exercise work. Namespaces labelled `pod-security.kubernetes.io/enforce: restricted` (see security/pod-security-namespace.yaml) reject Pods that do not meet the standard." }
+      ]
+    },
+    {
+      "id": "admin", "kind": "how", "title": "Node maintenance and cluster administration", "level": "advanced", "origin": "repo",
+      "blocks": [
+        { "t": "stepper", "title": "Maintaining a node safely", "diagram": {
+          "direction": "LR",
+          "nodes": [
+            { "id": "cordon", "label": "cordon", "detail": "Marks the node unschedulable; running Pods stay.", "group": "step" },
+            { "id": "drain", "label": "drain", "detail": "Evicts Pods so controllers recreate them elsewhere. DaemonSet Pods are not deleted by a normal drain.", "group": "step" },
+            { "id": "work", "label": "maintenance", "detail": "Patch, upgrade or reboot the node.", "group": "work" },
+            { "id": "uncordon", "label": "uncordon", "detail": "Makes the node schedulable again.", "group": "step" }
+          ],
+          "edges": [["cordon", "drain"], ["drain", "work"], ["work", "uncordon"]]
+        }, "steps": [
+          { "title": "Inspect", "text": "kubectl describe node and list the Pods on it with --field-selector spec.nodeName=<node>.", "highlight": [] },
+          { "title": "Cordon", "text": "kubectl cordon <node> stops new ordinary Pods from landing here.", "highlight": ["cordon"] },
+          { "title": "Drain", "text": "Review PodDisruptionBudgets and controllers first, then kubectl drain <node> --ignore-daemonsets.", "highlight": ["drain"] },
+          { "title": "Maintain", "text": "Do the work on the node.", "highlight": ["work"] },
+          { "title": "Uncordon", "text": "kubectl uncordon <node> and verify workloads.", "highlight": ["uncordon"] }
+        ] },
+        { "t": "callout", "tone": "warn", "title": "Do not add flags casually", "text": "The repo warns against casually adding `--delete-emptydir-data` or `--force` to drain: understand which data and unmanaged Pods they may remove." },
+        { "t": "md", "text": "Other administration tasks in the repo's checklist: kubeadm upgrades (read the release notes and version-skew policy, back up etcd, upgrade control plane first, then each worker), **etcd snapshots with tested restores**, certificate expiry checks (`sudo kubeadm certs check-expiration`), and API health via `kubectl get --raw='/readyz?verbose'`. Store snapshots securely outside the cluster and never overwrite a live etcd data directory without a tested recovery plan." }
+      ]
+    },
+    {
+      "id": "troubleshooting", "kind": "how", "title": "A troubleshooting method", "level": "intermediate", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "The repo's playbook says: troubleshoot **from the outside in**. Identify the failing object, read its state and events, check its owner, and only then dig into scheduling, configuration, storage, networking and the node. Do not guess; each step narrows the search." },
+        { "t": "stepper", "title": "Outside-in debugging", "diagram": {
+          "direction": "LR",
+          "nodes": [
+            { "id": "ctx", "label": "Context", "detail": "Confirm you are on the right cluster and namespace.", "group": "start" },
+            { "id": "get", "label": "get", "detail": "Find what is failing and its STATUS and READY.", "group": "observe" },
+            { "id": "desc", "label": "describe + events", "detail": "Events at the bottom explain scheduling, pull and mount failures.", "group": "observe" },
+            { "id": "logs", "label": "logs", "detail": "Application output, including --previous for a crashed container.", "group": "observe" },
+            { "id": "deps", "label": "dependencies", "detail": "Owner controller, Service endpoints, ConfigMap/Secret, PVC.", "group": "dig" },
+            { "id": "node", "label": "node", "detail": "Node conditions, kubelet and runtime health.", "group": "dig" }
+          ],
+          "edges": [["ctx", "get"], ["get", "desc"], ["desc", "logs"], ["logs", "deps"], ["deps", "node"]]
+        }, "steps": [
+          { "title": "1. Context", "text": "kubectl config current-context. Check the namespace before any mutating command.", "highlight": ["ctx"] },
+          { "title": "2. What is failing?", "text": "kubectl get pods -A -o wide and kubectl get deployments,replicasets,statefulsets,daemonsets -A. Note STATUS, READY, RESTARTS and NODE.", "highlight": ["get"] },
+          { "title": "3. Describe and events", "text": "kubectl describe pod <pod> -n <ns> and kubectl get events -n <ns> --sort-by=.metadata.creationTimestamp. Most causes appear here.", "highlight": ["desc"] },
+          { "title": "4. Logs", "text": "kubectl logs <pod>, and kubectl logs <pod> --previous when it is crash-looping.", "highlight": ["logs"] },
+          { "title": "5. Owner and dependencies", "text": "Check the Deployment, referenced ConfigMaps and Secrets, PVCs, Service selectors and EndpointSlices, NetworkPolicies.", "highlight": ["deps"] },
+          { "title": "6. Node", "text": "kubectl describe node. On the node: systemctl status kubelet, journalctl -u kubelet, systemctl status containerd (needs shell access).", "highlight": ["node"] }
+        ] },
+        { "t": "compare", "title": "Common Pod symptoms", "columns": ["Symptom", "Common causes", "First checks"], "rows": [
+          { "label": "Pending", "cells": ["Pending", "Unsatisfied requests, taints, affinity, unbound PVC", "describe pod, events, PVC"] },
+          { "label": "ImagePullBackOff", "cells": ["ImagePullBackOff", "Wrong image or tag, registry auth, network or DNS", "Pod events, image reference, imagePullSecrets"] },
+          { "label": "CrashLoopBackOff", "cells": ["CrashLoopBackOff", "Process exits, bad config, failing probe", "logs, logs --previous, describe"] },
+          { "label": "OOMKilled", "cells": ["OOMKilled", "Memory limit too low or a leak", "Last State in describe, limits, metrics"] },
+          { "label": "CreateContainerConfigError", "cells": ["CreateContainerConfigError", "Missing ConfigMap, Secret or key", "describe pod, the referenced objects"] },
+          { "label": "ContainerCreating", "cells": ["ContainerCreating", "Image pull, volume attach or mount, CNI", "Events, PVC/PV, node conditions"] }
+        ] },
+        { "t": "reveal", "prompt": "A Pod shows CrashLoopBackOff and `kubectl logs <pod>` prints nothing useful. What do you run next, and why?", "hint": "The current container may have just restarted.", "blocks": [
+          { "t": "code", "lang": "bash", "code": "kubectl logs <pod> -n <ns> --previous\nkubectl describe pod <pod> -n <ns>   # Last State, Exit Code, Reason, Events" },
+          { "t": "md", "text": "`--previous` shows the logs of the *crashed* container instance. `describe` shows the last termination reason (for example OOMKilled) and exit code. Also check probes: a liveness probe that fires too early can cause the loop." }
+        ] },
+        { "t": "reveal", "prompt": "A Service has no endpoints. List your checks in order.", "hint": "Service -> selector -> Pods -> Ready.", "blocks": [
+          { "t": "code", "lang": "bash", "code": "kubectl get svc <svc> -n <ns> -o yaml\nkubectl get pods -n <ns> --show-labels\nkubectl get endpointslices -n <ns> -l kubernetes.io/service-name=<svc>\nkubectl get networkpolicies -n <ns>" },
+          { "t": "md", "text": "A Service with no endpoints commonly means a selector mismatch or no Ready Pods. Only after that look at DNS and NetworkPolicies." }
+        ] },
+        { "t": "callout", "tone": "tip", "text": "Verify actual behaviour, not just Pod status: a Running Pod can still serve errors. Fix each scenario and test the application." }
+      ]
+    },
+    {
+      "id": "packaging", "kind": "code", "title": "Helm, Kustomize and CRDs", "level": "advanced", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "Three ways to avoid copy-pasting YAML: **Helm** packages templated manifests as versioned releases, **Kustomize** patches plain YAML with overlays, and a **CRD** extends the API itself." },
+        { "t": "tabs", "tabs": [
+          { "label": "Helm", "blocks": [
+            { "t": "code", "lang": "yaml", "file": "KUBERNETES/helm/nginx/values.yaml", "code": "replicaCount: 2\n\nimage:\n  repository: nginx\n  tag: \"1.27\"\n  pullPolicy: IfNotPresent\n\nservice:\n  type: ClusterIP\n  port: 80\n\ncontainerPort: 80" },
+            { "t": "code", "lang": "bash", "caption": "From the KUBERNETES directory (helm lint and helm template run offline)", "code": "helm lint helm/nginx\nhelm template demo-web helm/nginx\nhelm install demo-web helm/nginx --namespace demo --create-namespace\nhelm upgrade demo-web helm/nginx --set replicaCount=3 -n demo\nhelm history demo-web -n demo\nhelm rollback demo-web 1 -n demo\nhelm uninstall demo-web -n demo" }
+          ] },
+          { "label": "Kustomize", "blocks": [
+            { "t": "code", "lang": "yaml", "file": "KUBERNETES/kustomize/overlays/dev/kustomization.yaml", "code": "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nnamespace: demo\nresources:\n  - ../../base\nnamePrefix: dev-\ncommonLabels:\n  environment: development\npatches:\n  - path: deployment-patch.yaml" },
+            { "t": "code", "lang": "bash", "code": "kubectl kustomize kustomize/overlays/dev\nkubectl diff -k kustomize/overlays/dev\nkubectl apply -k kustomize/overlays/dev" }
+          ] },
+          { "label": "CRD", "blocks": [
+            { "t": "code", "lang": "yaml", "file": "KUBERNETES/custom-resources/student.yaml", "caption": "A custom resource; its CRD (student-crd.yaml) must be applied first", "code": "apiVersion: learning.example.com/v1\nkind: Student\nmetadata:\n  name: student-one\n  namespace: demo\nspec:\n  fullName: Example Student\n  level: 8" },
+            { "t": "md", "text": "A CRD defines and validates a new object type (here `level` must be an integer from 1 to 12). It does not implement behaviour: a controller or **Operator** reconciling these objects does." }
+          ] }
+        ] },
+        { "t": "compare", "title": "Helm versus Kustomize", "columns": ["Helm", "Kustomize"], "rows": [
+          { "label": "Approach", "cells": ["Go templates plus values", "Overlays and patches on plain YAML"] },
+          { "label": "Release tracking", "cells": ["helm history, helm rollback", "None; rely on Git"] },
+          { "label": "Best for", "cells": ["Parameterised, shareable packages", "Simple environment differences"] }
+        ] }
+      ]
+    },
+    {
+      "id": "mistakes", "kind": "mistakes", "title": "Common mistakes", "level": "intermediate", "origin": "supplement",
+      "blocks": [
+        { "t": "md", "text": "Typical errors: treating Secrets as encrypted, expecting NetworkPolicies to work on any cluster, draining nodes with force flags, and debugging by guessing instead of reading events. The interactive list below covers each." }
+      ]
+    },
+    {
+      "id": "best-practices", "kind": "best-practices", "title": "Best practices", "level": "advanced", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "- Keep real secrets out of Git; enable encryption at rest and restrict who can read Secrets.\n- Set requests on every container and size limits deliberately.\n- Start network access with default-deny, then allow specific traffic.\n- Grant the narrowest RBAC permissions; test with `kubectl auth can-i`.\n- Back up etcd before risky changes, store snapshots securely and test restores.\n- Always check the current context and namespace before changing anything.\n- After a fix, verify real application behaviour, not only Pod status." }
+      ]
+    },
+    {
+      "id": "advanced", "kind": "advanced", "title": "Going deeper", "level": "advanced", "origin": "supplement",
+      "blocks": [
+        { "t": "expand", "title": "Repo corrections: subPath and a broken shell snippet", "blocks": [
+          { "t": "callout", "tone": "warn", "title": "ConfigMap volume updates have an exception", "text": "`Cloud-Learnings/10-kubernetes/configmaps-secrets.md` says ConfigMap volume mounts update automatically and, in the same example, mounts a key with `subPath`. The official ConfigMap documentation states that a container using a ConfigMap as a subPath volume mount will not receive ConfigMap updates (checked 2026-11-30)." },
+          { "t": "callout", "tone": "warn", "title": "A comment after a line-continuation backslash breaks the command", "text": "In `Cloud-Learnings/10-kubernetes/troubleshooting.md` the `kubectl run debug --image=nicolaka/netshoot \\    # Has dig, curl, tcpdump, etc.` line puts a comment after the backslash. I ran an equivalent snippet in bash: the backslash escapes a space instead of the newline, so the command ends there and `--rm` runs as a separate command (`command not found`). Put the comment on its own line or remove it." }
+        ] },
+        { "t": "expand", "title": "What kustomize commonLabels really changes", "blocks": [
+          { "t": "md", "text": "I rendered the repo's dev overlay with `kubectl kustomize kustomize/overlays/dev`. `commonLabels: environment: development` was added not only to metadata labels but also to the Deployment's `spec.selector.matchLabels`, the Pod template labels and the Service selector. Selectors are immutable for Deployments, so adding or changing `commonLabels` on an already-deployed overlay can make an update fail. Newer Kustomize versions favour the `labels` field, which lets you choose whether selectors are touched (supplement; check your version's docs)." }
+        ] },
+        { "t": "expand", "title": "Secrets: encryption at rest and external stores", "blocks": [
+          { "t": "md", "text": "`Cloud-Learnings/10-kubernetes/configmaps-secrets.md` shows an `EncryptionConfiguration` for the API server (`--encryption-provider-config`), the External Secrets Operator (sync from AWS Secrets Manager, Vault and similar) and Sealed Secrets (encrypted objects safe for Git). It also advises RBAC limits on `get`/`list` of Secrets, since listing Secrets exposes every value." }
+        ] },
+        { "t": "expand", "title": "hostPath caution (supplement)", "blocks": [
+          { "t": "md", "text": "The storage note's `hostPath` example mounts `/var/run/docker.sock`. Mounting a container-runtime socket gives a Pod control over the node's containers, which is why the repo says to use hostPath only for trusted system workloads. Also, that socket only exists where Docker Engine runs; containerd-based nodes expose a different socket." }
+        ] }
+      ]
+    },
+    {
+      "id": "related", "kind": "related", "title": "Related topics", "level": "advanced", "origin": "supplement",
+      "blocks": [
+        { "t": "md", "text": "This builds on *Pods, Deployments and Services*. For metrics, logs and alerting around these clusters, see *Observability and SRE*; for IAM, secrets and encryption beyond Kubernetes, see *Cloud Security*." }
+      ]
+    }
+  ],
+  "mistakes": [
+    { "id": "m1", "title": "Treating Secrets as encrypted", "wrong": "A Secret is safe because its values are base64.", "why": "base64 is encoding, trivially reversible. Without encryption at rest and RBAC limits, anyone who can read the Secret or etcd can read the value.", "fix": "Restrict get/list on Secrets, enable encryption at rest, and consider an external secret manager." },
+    { "id": "m2", "title": "Expecting NetworkPolicy to work everywhere", "wrong": "I applied a NetworkPolicy, so traffic is now restricted.", "why": "If the CNI does not enforce NetworkPolicy, the object is accepted but has no effect.", "fix": "Use a CNI that enforces policies and test that denied traffic is actually blocked." },
+    { "id": "m3", "title": "Thinking a toleration pins a Pod to a node", "wrong": "Adding a toleration sends the Pod to the tainted node.", "why": "A toleration only permits scheduling there; the scheduler may still choose other nodes.", "fix": "Combine tolerations with nodeSelector or node affinity when you need placement." },
+    { "id": "m4", "title": "Draining with force flags without thinking", "wrong": "Just add --force and --delete-emptydir-data so the drain finishes.", "why": "Those flags can delete unmanaged Pods and emptyDir data.", "fix": "Check what is blocking the drain (controllers, PodDisruptionBudgets, local data) and decide deliberately." },
+    { "id": "m5", "title": "Debugging by guessing", "wrong": "Restart things until the Pod works.", "why": "Restarts hide the cause and the problem returns; the answer is usually in events or previous logs.", "fix": "Follow the method: context, get, describe and events, logs and --previous, dependencies, node." }
+  ],
+  "quiz": [
+    { "id": "q1", "type": "tf", "kind": "concept", "difficulty": 1, "prompt": "Values in a Kubernetes Secret manifest are encrypted by default, so it is safe to commit the manifest to Git.", "answer": false, "explain": "Secret values are only base64-encoded. Encryption at rest must be configured separately and real secrets should not be committed.", "hint": "What does base64 do to data?" },
+    { "id": "q2", "type": "mcq", "kind": "scenario", "difficulty": 1, "prompt": "A Pod is stuck in Pending. Which command gives you the most direct explanation?", "options": ["kubectl logs <pod>", "kubectl rollout undo", "kubectl describe pod <pod> and read the Events", "kubectl cordon <node>"], "answer": 2, "explain": "A Pending Pod has not started, so it has no logs. The Events section of describe shows scheduling failures such as insufficient resources or untolerated taints.", "wrong": { "0": "The container has not started, so there are no logs yet.", "1": "Rollbacks apply to Deployment revisions, not a scheduling failure.", "3": "Cordon prevents scheduling and would not fix it." }, "hint": "Where do scheduling messages appear?" },
+    { "id": "q3", "type": "mcq", "kind": "code", "difficulty": 2, "prompt": "A ServiceAccount is bound only to this Role in namespace demo. Can it delete a Pod in demo?", "code": { "lang": "yaml", "code": "kind: Role\nmetadata:\n  name: pod-reader\n  namespace: demo\nrules:\n  - apiGroups: [\"\"]\n    resources: [\"pods\"]\n    verbs: [\"get\", \"list\", \"watch\"]" }, "options": ["No: the Role grants only get, list and watch on pods", "Yes: any bound ServiceAccount can manage Pods in its own namespace", "No: because automountServiceAccountToken is false", "Yes: RoleBindings always grant admin"], "answer": 0, "explain": "RBAC is additive and denies by default. delete is not listed, so it is not allowed.", "wrong": { "1": "RBAC grants only what the rules list.", "2": "automountServiceAccountToken only controls whether a token is mounted into Pods; it is not why delete is denied.", "3": "A binding grants exactly the referenced Role, nothing more." }, "hint": "Is delete in the verbs list?" },
+    { "id": "q4", "type": "mcq", "kind": "debug", "difficulty": 2, "prompt": "This Pod stays in CreateContainerConfigError. The Secret `web-secret` was never created. What is the fix?", "code": { "lang": "yaml", "code": "envFrom:\n  - configMapRef:\n      name: web-config\n  - secretRef:\n      name: web-secret" }, "options": ["Raise the memory limit", "Change the image tag", "Add a toleration for the node", "Create the missing Secret (or correct the reference) in the Pod's namespace"], "answer": 3, "explain": "A reference to a missing Secret, ConfigMap or key causes CreateContainerConfigError. Creating it or fixing the name resolves it; describe pod shows the exact missing object.", "wrong": { "0": "Memory limits relate to OOMKilled, not config errors.", "1": "The image is not the issue; the container cannot be configured.", "2": "Tolerations affect scheduling, which already succeeded." }, "hint": "Read the Events from kubectl describe pod." },
+    { "id": "q5", "type": "multi", "kind": "concept", "difficulty": 2, "prompt": "Which of these can leave a Pod in Pending? Select all that apply.", "options": ["Requested CPU or memory exceeds free capacity on every node", "A node taint the Pod does not tolerate", "A PVC that is not bound", "A wrong image tag"], "answer": [0, 1, 2], "explain": "Pending is a scheduling or volume-binding stage problem. A bad image tag is detected later by the kubelet as ImagePullBackOff.", "wrong": { "3": "A wrong tag lets the Pod schedule; it then fails with ErrImagePull and ImagePullBackOff." }, "hint": "Which causes happen before a container is pulled?" },
+    { "id": "q6", "type": "mcq", "kind": "scenario", "difficulty": 2, "prompt": "You need to patch a worker node with minimal disruption. What is the correct sequence?", "options": ["drain, patch, delete the node", "cordon, drain --ignore-daemonsets, patch, uncordon", "uncordon, patch, drain", "patch the node while Pods run, then cordon"], "answer": 1, "explain": "Stop new scheduling, evict workloads so controllers recreate them elsewhere (DaemonSet Pods stay), do the work, then make the node schedulable again.", "wrong": { "0": "Deleting the node object is not part of maintenance and loses its registration.", "2": "Uncordon first re-enables scheduling, which defeats the purpose.", "3": "Patching with Pods running risks disruption and cordon afterwards does not help." }, "hint": "Think: stop, evacuate, work, resume." },
+    { "id": "q7", "type": "short", "kind": "concept", "difficulty": 2, "prompt": "Which kubectl logs flag shows the output of the previous, crashed container instance?", "accept": ["--previous", "-p"], "modelAnswer": "kubectl logs <pod> --previous", "explain": "--previous (short form -p) reads logs from the last terminated container instance, essential for CrashLoopBackOff.", "hint": "It is the opposite of 'current'." },
+    { "id": "q8", "type": "tf", "kind": "concept", "difficulty": 2, "prompt": "Adding a matching toleration to a Pod guarantees it will be scheduled on the tainted node.", "answer": false, "explain": "A toleration only allows scheduling on a tainted node; the scheduler can still choose another node.", "hint": "Permit versus require." },
+    { "id": "q9", "type": "mcq", "kind": "concept", "difficulty": 3, "prompt": "You create a default-deny NetworkPolicy but traffic between Pods is still allowed. What is the most likely cause?", "options": ["podSelector: {} selects no Pods", "The namespace is missing a label", "The cluster's CNI plugin does not enforce NetworkPolicy", "Ingress needs an ingress controller to deny traffic"], "answer": 2, "explain": "NetworkPolicy is enforced by the network plugin. If it does not implement policies, the objects are accepted but have no effect.", "wrong": { "0": "An empty podSelector selects all Pods in the namespace.", "1": "Namespace labels are not required for a policy in the same namespace.", "3": "Ingress controllers handle HTTP routing, not NetworkPolicy enforcement." }, "hint": "Who actually implements the rules?" },
+    { "id": "q10", "type": "mcq", "kind": "scenario", "difficulty": 3, "prompt": "In a kind cluster, `kubectl describe pvc web-data-pvc` shows it Pending, but no Pod references it yet. The StorageClass binding mode is WaitForFirstConsumer. What should you do?", "options": ["Create the Pod that uses the claim; binding happens when it is scheduled", "Delete the StorageClass", "Increase the PVC size", "Add a taint to every node"], "answer": 0, "explain": "With WaitForFirstConsumer, volume binding is delayed until a Pod using the claim is scheduled, so Pending is expected until then.", "wrong": { "1": "Deleting it would remove provisioning entirely.", "2": "Size is not the issue; the claim is waiting for a consumer.", "3": "Taints would make scheduling harder." }, "hint": "What is the 'first consumer' the class is waiting for?" }
+  ],
+  "exercises": [
+    {
+      "id": "e1", "title": "Symptom to first command", "difficulty": 1, "kind": "concept",
+      "objective": "Pick the right first check for common Pod failures.",
+      "concepts": ["troubleshooting", "events", "logs"],
+      "statement": "For each symptom give the first one or two commands: (a) Pending, (b) ImagePullBackOff, (c) CrashLoopBackOff, (d) Service with no endpoints.",
+      "hints": ["Some failures happen before any container exists.", "Crash loops need the previous container's logs.", "Services are matched by labels."],
+      "expected": "(a) describe pod and events; (b) describe pod events and the image reference; (c) logs --previous and describe; (d) pods --show-labels and endpointslices.",
+      "checklist": ["I used describe for pre-start failures", "I used --previous for the crash loop", "I compared labels for the Service"],
+      "solution": [ { "t": "code", "lang": "bash", "code": "# a) Pending\nkubectl describe pod <pod> -n <ns>\nkubectl get events -n <ns> --sort-by=.metadata.creationTimestamp\n# b) ImagePullBackOff\nkubectl describe pod <pod> -n <ns>      # Events: Failed to pull image\n# c) CrashLoopBackOff\nkubectl logs <pod> -n <ns> --previous\nkubectl describe pod <pod> -n <ns>\n# d) No endpoints\nkubectl get pods -n <ns> --show-labels\nkubectl get endpointslices -n <ns> -l kubernetes.io/service-name=<svc>" } ],
+      "explanation": "Each command matches the stage where the failure occurs: scheduling, image pull, running, or Service matching.",
+      "extra": "Add one command for OOMKilled and say which field in describe confirms it."
+    },
+    {
+      "id": "e2", "title": "Grant read-only access to Pods", "difficulty": 2, "kind": "implementation",
+      "objective": "Write and verify a least-privilege RBAC setup.",
+      "concepts": ["RBAC", "ServiceAccount", "least privilege"],
+      "statement": "In namespace `demo`, create a ServiceAccount `viewer` that can only get, list and watch Pods. Write the three manifests and the two `kubectl auth can-i` commands that prove it can list but not delete Pods. You may follow the repo's `security/` manifests.",
+      "starter": { "lang": "yaml", "code": "apiVersion: v1\nkind: ServiceAccount\nmetadata:\n  name: viewer\n  namespace: demo\n---\n# Role and RoleBinding go here\n" },
+      "hints": ["A Role lists apiGroups, resources and verbs.", "The RoleBinding subject needs kind, name and namespace for a ServiceAccount.", "Use --as=system:serviceaccount:demo:viewer."],
+      "expected": "can-i list pods answers yes; can-i delete pods answers no.",
+      "checklist": ["Role has only get, list, watch", "roleRef points to the Role", "I verified both yes and no"],
+      "solution": [
+        { "t": "code", "lang": "yaml", "code": "apiVersion: v1\nkind: ServiceAccount\nmetadata:\n  name: viewer\n  namespace: demo\n---\napiVersion: rbac.authorization.k8s.io/v1\nkind: Role\nmetadata:\n  name: pod-viewer\n  namespace: demo\nrules:\n  - apiGroups: [\"\"]\n    resources: [\"pods\"]\n    verbs: [\"get\", \"list\", \"watch\"]\n---\napiVersion: rbac.authorization.k8s.io/v1\nkind: RoleBinding\nmetadata:\n  name: pod-viewer-binding\n  namespace: demo\nsubjects:\n  - kind: ServiceAccount\n    name: viewer\n    namespace: demo\nroleRef:\n  apiGroup: rbac.authorization.k8s.io\n  kind: Role\n  name: pod-viewer" },
+        { "t": "code", "lang": "bash", "code": "kubectl auth can-i list pods -n demo --as=system:serviceaccount:demo:viewer    # yes\nkubectl auth can-i delete pods -n demo --as=system:serviceaccount:demo:viewer  # no" }
+      ],
+      "explanation": "RBAC is additive and default-deny, so listing only read verbs is enough to forbid deletion.",
+      "extra": "How would you let the same ServiceAccount read Pods in every namespace?"
+    },
+    {
+      "id": "e3", "title": "Fix the broken release", "difficulty": 3, "kind": "scenario",
+      "objective": "Apply the outside-in method to a Deployment with several faults.",
+      "concepts": ["troubleshooting", "readiness", "ConfigMap", "PVC"],
+      "statement": "A new Deployment shows `0/3` READY. `kubectl get pods` shows one Pod `CreateContainerConfigError`, one `Pending` with event `persistentvolumeclaim \"data\" not found`, and one `CrashLoopBackOff`. Describe your investigation for each Pod and a likely fix, and say how you would confirm the app really works afterwards.",
+      "hints": ["Each status points to a different stage.", "describe pod names the missing object.", "Crash loops need the previous logs and the last exit reason."],
+      "expected": "Create or correct the missing ConfigMap/Secret key, create the PVC (and check the StorageClass), fix the app or probe error found in logs; then check rollout status, endpoints and an in-cluster request.",
+      "checklist": ["Method starts with context and describe", "Three distinct causes and fixes", "Verification goes beyond Pod status"],
+      "solution": [ { "t": "code", "lang": "bash", "code": "kubectl config current-context\nkubectl describe pod <cfg-error-pod> -n <ns>     # names the missing ConfigMap/Secret/key\nkubectl get configmap,secret -n <ns>\nkubectl describe pod <pending-pod> -n <ns>       # missing PVC\nkubectl apply -f pvc.yaml && kubectl get pvc -n <ns>\nkubectl logs <crash-pod> -n <ns> --previous      # app error\nkubectl rollout status deployment/<name> -n <ns>\nkubectl get endpointslices -n <ns> -l kubernetes.io/service-name=<svc>" } ],
+      "explanation": "Different Pods of one Deployment can fail for different reasons, so read each Pod's own events and logs rather than assuming one cause.",
+      "extra": "Which of these failures would a readiness probe catch, and which would it not?"
+    }
+  ],
+  "interview": [
+    {
+      "id": "i1", "level": 2, "type": "debugging",
+      "question": "A Pod is in CrashLoopBackOff. How do you find the cause?",
+      "hint": "Think previous logs and last state.",
+      "answer": "1. `kubectl describe pod` to read Last State, Exit Code, Reason and Events.\n2. `kubectl logs <pod> --previous` for the crashed instance's output.\n3. Check common causes: app startup error, bad config or missing env/Secret, wrong command, a liveness probe firing too early, OOMKilled.\n4. Fix the root cause and verify with `kubectl rollout status` and real requests. Kubelet restarts back off exponentially (up to about five minutes).",
+      "keyPoints": ["describe for Last State and events", "logs --previous", "Probes and config as common causes", "Check OOMKilled and exit code", "Verify after the fix"],
+      "commonWrong": [ { "answer": "Delete the Pod repeatedly until it works.", "why": "It hides the cause and the controller recreates the same failing Pod." } ],
+      "followups": [ { "q": "How do you tell OOMKilled?", "a": "describe pod shows Last State Terminated with Reason OOMKilled; raise the limit or fix the leak." }, { "q": "The image has no shell. How do you debug?", "a": "Use an ephemeral debug container with kubectl debug, if available in your version." } ]
+    },
+    {
+      "id": "i2", "level": 1, "type": "conceptual",
+      "question": "How do ConfigMaps and Secrets differ, and how are they consumed?",
+      "hint": "Think sensitivity, encoding and update behaviour.",
+      "answer": "ConfigMaps hold non-sensitive settings; Secrets hold sensitive values and are base64-encoded (not encrypted) unless encryption at rest is enabled. Both can be injected as environment variables (`env` / `envFrom`) or mounted as files. Env vars are fixed at container start, so changes need a restart; volume-mounted files refresh after a delay (except subPath mounts).",
+      "keyPoints": ["base64 is not encryption", "env versus volume consumption", "Restart needed for env changes", "RBAC and encryption at rest for Secrets"],
+      "commonWrong": [ { "answer": "Secrets are encrypted by default.", "why": "They are only base64-encoded unless encryption at rest is configured." } ],
+      "followups": [ { "q": "How would you manage secrets in GitOps?", "a": "Use Sealed Secrets or the External Secrets Operator rather than plain Secret manifests." } ]
+    },
+    {
+      "id": "i3", "level": 2, "type": "scenario",
+      "question": "You must take a node out of service for a kernel upgrade without dropping traffic. What do you do?",
+      "hint": "Stop, evacuate, work, resume.",
+      "answer": "Check PodDisruptionBudgets and that workloads have multiple replicas, then `kubectl cordon <node>`, `kubectl drain <node> --ignore-daemonsets`, patch and reboot, and `kubectl uncordon <node>`. Verify Pods are rescheduled and Ready. Avoid blindly adding `--force` or `--delete-emptydir-data`.",
+      "keyPoints": ["cordon then drain", "--ignore-daemonsets", "PDBs and replicas protect availability", "uncordon afterwards", "Be careful with force flags"],
+      "commonWrong": [ { "answer": "Shut the node down and let Kubernetes sort it out.", "why": "It causes abrupt disruption and waits for node-failure timeouts." } ],
+      "followups": [ { "q": "What does cordon alone do?", "a": "It marks the node unschedulable; existing Pods keep running." } ]
+    },
+    {
+      "id": "i4", "level": 3, "type": "conceptual",
+      "question": "Explain RBAC in Kubernetes. When would you choose a ClusterRole bound with a RoleBinding?",
+      "hint": "Scope of the permission versus scope of the grant.",
+      "answer": "A Role or ClusterRole defines permissions; a RoleBinding or ClusterRoleBinding grants them to users, groups or ServiceAccounts. A ClusterRole bound by a RoleBinding limits its permissions to that namespace, which lets you define a reusable permission set once (like the built-in `view`) and grant it per namespace. Use `kubectl auth can-i --as=...` to test.",
+      "keyPoints": ["Default deny, additive grants", "Role versus ClusterRole scope", "RoleBinding scopes a ClusterRole to a namespace", "Test with auth can-i", "Avoid broad cluster-admin"],
+      "commonWrong": [ { "answer": "A RoleBinding to a ClusterRole gives cluster-wide access.", "why": "It grants the ClusterRole's permissions only inside the binding's namespace." } ],
+      "followups": [ { "q": "How do you give a Pod API access safely?", "a": "Use a dedicated ServiceAccount with a minimal Role; disable token automount if the Pod does not need the API." } ]
+    },
+    {
+      "id": "i5", "level": 3, "type": "conceptual",
+      "question": "Compare Helm and Kustomize. When would you use each?",
+      "hint": "Templates versus patches.",
+      "answer": "Helm packages templated manifests with values into versioned releases with history and rollback, suited to parameterised or third-party software. Kustomize layers overlays and patches on plain YAML with no templating, suited to modest per-environment differences and works with `kubectl -k`. Many teams use both. Note Kustomize's `commonLabels` also rewrites selectors.",
+      "keyPoints": ["Go templates and values versus overlays", "Helm release history and rollback", "Kustomize has no templating", "Both work with GitOps tools"],
+      "commonWrong": [ { "answer": "Kustomize can roll back releases like Helm.", "why": "Kustomize has no release tracking; rollback is done through Git or Deployment rollout." } ],
+      "followups": [ { "q": "What does helm template do?", "a": "Renders the chart's manifests locally without installing anything." } ]
+    },
+    {
+      "id": "i6", "level": 1, "type": "conceptual",
+      "question": "What is the difference between resource requests and limits?",
+      "hint": "Who uses each?",
+      "answer": "Requests are what the scheduler reserves when placing a Pod; limits cap runtime use. CPU above the limit is throttled; memory above the limit leads to OOMKilled. Without requests the scheduler cannot place Pods sensibly.",
+      "keyPoints": ["Requests used by the scheduler", "Limits enforced at runtime", "CPU throttled", "Memory means OOMKilled"],
+      "commonWrong": [ { "answer": "Limits determine which node a Pod lands on.", "why": "Scheduling uses requests, not limits." } ],
+      "followups": []
+    }
+  ],
+  "flashcards": [
+    { "id": "f1", "kind": "concept", "front": "Troubleshooting order?", "back": "Context, get, describe and events, logs (and --previous), owner and dependencies, then node." },
+    { "id": "f2", "kind": "concept", "front": "ConfigMap env var vs volume updates?", "back": "Env vars need a Pod restart; volume files refresh after a delay, except subPath mounts." },
+    { "id": "f3", "kind": "definition", "front": "Secret", "back": "Holds sensitive data; base64-encoded, not encrypted unless encryption at rest is configured." },
+    { "id": "f4", "kind": "concept", "front": "Requests versus limits", "back": "Requests guide scheduling; limits cap use. Over CPU limit is throttled, over memory limit is OOMKilled." },
+    { "id": "f5", "kind": "concept", "front": "Does a toleration force placement?", "back": "No. It only permits scheduling on a tainted node." },
+    { "id": "f6", "kind": "concept", "front": "Why might a NetworkPolicy do nothing?", "back": "The CNI plugin may not enforce NetworkPolicy." },
+    { "id": "f7", "kind": "concept", "front": "Node maintenance sequence?", "back": "cordon, drain --ignore-daemonsets, maintain, uncordon." },
+    { "id": "f8", "kind": "concept", "front": "How to test RBAC for a ServiceAccount?", "back": "kubectl auth can-i <verb> <resource> -n <ns> --as=system:serviceaccount:<ns>:<name>" },
+    { "id": "f9", "kind": "definition", "front": "PVC vs PV vs StorageClass", "back": "PVC is the request, PV is the storage, StorageClass defines dynamic provisioning." },
+    { "id": "f10", "kind": "concept", "front": "CreateContainerConfigError usually means?", "back": "A referenced ConfigMap, Secret or key is missing or a mount is invalid." },
+    { "id": "f11", "kind": "concept", "front": "Helm versus Kustomize", "back": "Helm: templates, values, release history. Kustomize: overlays and patches on plain YAML." }
+  ]
+}

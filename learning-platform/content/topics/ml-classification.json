@@ -1,0 +1,1227 @@
+{
+ "id": "ml-classification",
+ "summary": "How logistic regression, KNN, SVM, naive Bayes, trees and forests assign classes, and how to judge them with confusion matrices, precision, recall, F1 and cross-validation.",
+ "minutes": 45,
+ "tags": [
+  "classification",
+  "confusion matrix",
+  "precision recall",
+  "SVM",
+  "cross-validation"
+ ],
+ "sources": [
+  {
+   "path": "ML_Learnings/README.md",
+   "note": "Classification (lines 953-2358), K-Fold Cross Validation, Grid Search and XGBoost sections (lines 4122-4568)"
+  },
+  {
+   "path": "ML_Learnings/Classification/Kernel_SVM/Datasets/kernel_svm.py",
+   "note": "Kernel SVM script on Social_Network_Ads"
+  },
+  {
+   "path": "ML_Learnings/Classification/Model_Selection_Classification/Datasets/random_forest_classification.py",
+   "note": "Correct random forest model used for comparison"
+  },
+  {
+   "path": "ML_Learnings/Classification/Evaluating_Model_Performances/Confusion_Matrix.png",
+   "note": "Confusion matrix diagram (35, 5, 10, 50)"
+  },
+  {
+   "path": "ML_Learnings/XGBoost/Datasets/xg_boost.py",
+   "note": "XGBClassifier script"
+  }
+ ],
+ "recap": {
+  "summary": "Classification predicts a category. Each algorithm draws a different kind of boundary: logistic regression a probability curve, KNN a neighbour vote, SVM a maximum-margin line (or kernel curve), naive Bayes a probability comparison, trees if/else regions, forests an average of trees. Accuracy alone can mislead, so read the whole confusion matrix.",
+  "keyPoints": [
+   "Logistic regression turns a linear score into a probability with the sigmoid, then applies a threshold.",
+   "KNN needs scaled features because it uses distances; the repo uses k = 5 and Euclidean distance.",
+   "SVM maximises the margin; kernels (RBF, polynomial, sigmoid) let it separate non-linear data.",
+   "Naive Bayes compares P(X|class) x P(class) for each class; P(X) cancels.",
+   "Decision trees overfit; random forests average many trees to reduce that.",
+   "Confusion matrix cells: TN, FP, FN, TP. Precision = TP/(TP+FP), recall = TP/(TP+FN), F1 is their harmonic mean.",
+   "Accuracy can look excellent on imbalanced data while the model finds no positives.",
+   "K-fold cross-validation and grid search choose models and hyperparameters without touching the test set."
+  ],
+  "definitions": [
+   {
+    "term": "Confusion matrix",
+    "meaning": "A table counting predictions against actual classes: true negatives, false positives, false negatives, true positives."
+   },
+   {
+    "term": "Precision",
+    "meaning": "Of everything predicted positive, the fraction that really is positive: TP / (TP + FP)."
+   },
+   {
+    "term": "Recall",
+    "meaning": "Of everything actually positive, the fraction the model found: TP / (TP + FN)."
+   },
+   {
+    "term": "Kernel trick",
+    "meaning": "Computing similarities as if data were mapped to a higher dimension, without actually doing the mapping."
+   },
+   {
+    "term": "Cross-validation",
+    "meaning": "Training and validating on several different splits of the training data and averaging the scores."
+   }
+  ]
+ },
+ "sections": [
+  {
+   "id": "intro",
+   "kind": "intro",
+   "title": "What is classification?",
+   "level": "beginner",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "**Classification** predicts a category instead of a number: will this user buy (1) or not (0), is this email spam, is this tumour benign. In the repo, almost every classifier is trained on the same `Social_Network_Ads.csv` table (Age and Estimated Salary predicting Purchased), so you can compare algorithms fairly. The pattern is always the same: split, scale, fit, predict, build a confusion matrix."
+    },
+    {
+     "t": "callout",
+     "tone": "note",
+     "title": "Prerequisite",
+     "text": "This topic assumes the preprocessing steps from the previous topic (split, then scale using training statistics only). Sections marked *repo* follow the notes; *supplement* adds background. Runnable code here is plain Python; the scikit-learn code is shown with `run` disabled."
+    }
+   ]
+  },
+  {
+   "id": "why",
+   "kind": "why",
+   "title": "Why it matters",
+   "level": "beginner",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "- Spam filters, fraud flags, medical screening and churn prediction are all classification.\n- Choosing the wrong metric is a classic real-world failure: a model can be 98% accurate and useless.\n- Interviewers regularly ask for precision, recall, F1, the bias-variance trade-off of trees, and how the kernel trick works."
+    }
+   ]
+  },
+  {
+   "id": "families",
+   "kind": "concepts",
+   "title": "A map of the classifiers",
+   "level": "beginner",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "diagram",
+     "title": "Classifiers in the repo",
+     "direction": "TB",
+     "nodes": [
+      {
+       "id": "clf",
+       "label": "Classification",
+       "detail": "Predict a category from features.",
+       "group": "root"
+      },
+      {
+       "id": "lin",
+       "label": "Logistic regression",
+       "detail": "Linear score passed through a sigmoid to get a probability.",
+       "group": "linear"
+      },
+      {
+       "id": "svm",
+       "label": "SVM / Kernel SVM",
+       "detail": "Maximum-margin boundary; kernels give curved boundaries.",
+       "group": "linear"
+      },
+      {
+       "id": "knn",
+       "label": "K-Nearest Neighbours",
+       "detail": "Vote among the k closest training points.",
+       "group": "instance"
+      },
+      {
+       "id": "nb",
+       "label": "Naive Bayes",
+       "detail": "Compares P(X|class) x P(class) per class.",
+       "group": "prob"
+      },
+      {
+       "id": "dt",
+       "label": "Decision tree",
+       "detail": "Sequence of if/else questions splitting the space.",
+       "group": "tree"
+      },
+      {
+       "id": "rf",
+       "label": "Random forest",
+       "detail": "Many trees on random samples; the class with most votes wins.",
+       "group": "tree"
+      },
+      {
+       "id": "xgb",
+       "label": "XGBoost",
+       "detail": "Gradient-boosted trees (repo trains XGBClassifier with defaults).",
+       "group": "tree"
+      }
+     ],
+     "edges": [
+      [
+       "clf",
+       "lin"
+      ],
+      [
+       "clf",
+       "svm"
+      ],
+      [
+       "clf",
+       "knn"
+      ],
+      [
+       "clf",
+       "nb"
+      ],
+      [
+       "clf",
+       "dt"
+      ],
+      [
+       "dt",
+       "rf"
+      ],
+      [
+       "rf",
+       "xgb",
+       "related ensemble idea"
+      ]
+     ],
+     "caption": "Colours group the families: linear boundaries, instance-based, probabilistic, tree-based."
+    },
+    {
+     "t": "compare",
+     "title": "Quick comparison",
+     "columns": [
+      "Logistic",
+      "KNN",
+      "Kernel SVM",
+      "Random forest"
+     ],
+     "rows": [
+      {
+       "label": "Boundary",
+       "cells": [
+        "Linear",
+        "Any shape",
+        "Curved via kernel",
+        "Axis-aligned regions"
+       ]
+      },
+      {
+       "label": "Needs scaling?",
+       "cells": [
+        "Yes (repo scales)",
+        "Yes (distances)",
+        "Yes",
+        "No"
+       ]
+      },
+      {
+       "label": "Gives probabilities?",
+       "cells": [
+        "Yes",
+        "Via vote share",
+        "Not by default",
+        "Via vote share"
+       ]
+      },
+      {
+       "label": "Training cost",
+       "cells": [
+        "Low",
+        "None (lazy)",
+        "Higher",
+        "Moderate"
+       ]
+      },
+      {
+       "label": "Main risk",
+       "cells": [
+        "Underfits curved data",
+        "Slow predict, bad k",
+        "Hyperparameters",
+        "Less interpretable"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "logistic-knn",
+   "kind": "how",
+   "title": "Logistic regression and KNN",
+   "level": "beginner",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "**Logistic regression** starts from the linear score `y = b0 + b1 x`, then squashes it to a probability with the sigmoid `p = 1 / (1 + e^-y)`. Equivalently `ln(p / (1 - p)) = b0 + b1 x`. Pick a threshold in [0, 1]: probability below it gives NO, otherwise YES.\n\n**KNN** has no training step. The repo's recipe: choose k (commonly 5), find the k nearest points (Euclidean distance), count the classes among them, and predict the most common one."
+    },
+    {
+     "t": "stepper",
+     "title": "KNN predicting one new point",
+     "diagram": {
+      "direction": "LR",
+      "nodes": [
+       {
+        "id": "new",
+        "label": "New point",
+        "detail": "A scaled feature vector, such as Age and Salary.",
+        "group": "in"
+       },
+       {
+        "id": "dist",
+        "label": "Distances",
+        "detail": "Euclidean distance to every training point.",
+        "group": "calc"
+       },
+       {
+        "id": "near",
+        "label": "k nearest",
+        "detail": "Keep the k smallest distances.",
+        "group": "calc"
+       },
+       {
+        "id": "vote",
+        "label": "Vote",
+        "detail": "Count the classes among those neighbours.",
+        "group": "calc"
+       },
+       {
+        "id": "out",
+        "label": "Prediction",
+        "detail": "Majority class wins.",
+        "group": "out"
+       }
+      ],
+      "edges": [
+       [
+        "new",
+        "dist"
+       ],
+       [
+        "dist",
+        "near"
+       ],
+       [
+        "near",
+        "vote"
+       ],
+       [
+        "vote",
+        "out"
+       ]
+      ]
+     },
+     "steps": [
+      {
+       "title": "Scale first",
+       "text": "Salary is in tens of thousands and Age in tens, so unscaled distances would be almost all about Salary. The repo applies StandardScaler before KNN.",
+       "highlight": [
+        "new"
+       ]
+      },
+      {
+       "title": "Measure distance",
+       "text": "Compute sqrt((x2 - x1)^2 + (y2 - y1)^2) from the new point to every training point.",
+       "highlight": [
+        "dist"
+       ]
+      },
+      {
+       "title": "Keep k",
+       "text": "Sort the distances and keep the k smallest (k = 5 in the repo).",
+       "highlight": [
+        "near"
+       ]
+      },
+      {
+       "title": "Vote",
+       "text": "Count how many of the k neighbours belong to each class.",
+       "highlight": [
+        "vote"
+       ]
+      },
+      {
+       "title": "Predict",
+       "text": "Return the class with the most votes. An odd k avoids ties in two-class problems.",
+       "highlight": [
+        "out"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "caption": "Sigmoid and KNN in plain Python",
+     "code": "import math\nfrom collections import Counter\n\ndef sigmoid(y):\n    return 1 / (1 + math.exp(-y))\n\np = sigmoid(2.0)\nprint(round(p, 4))                              # 0.8808\nprint(round(math.log(p / (1 - p)), 4))          # 2.0, the log-odds recovers y\nprint('YES' if p >= 0.5 else 'NO')              # threshold 0.5\n\ntrain = [((1, 1), 'A'), ((1, 2), 'A'), ((2, 1), 'A'),\n         ((6, 6), 'B'), ((7, 6), 'B'), ((6, 7), 'B')]\n\ndef knn(query, k):\n    ranked = sorted(train, key=lambda t: math.dist(t[0], query))\n    votes = Counter(label for _, label in ranked[:k])\n    return votes.most_common(1)[0][0]\n\nprint(knn((2, 2), 3), knn((5, 5), 3))           # A B"
+    }
+   ]
+  },
+  {
+   "id": "svm-kernel",
+   "kind": "concepts",
+   "title": "SVM and the kernel trick",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "A **support vector machine** draws the line (hyperplane) between classes that leaves the widest margin to the nearest points of each class. The repo's analogy: find the apple most like an orange and the orange most like an apple, then place the boundary to be as far from both as possible. Those boundary-defining points are the **support vectors**."
+    },
+    {
+     "t": "md",
+     "text": "If no straight line separates the data, map it to a higher dimension where one does. The repo's example: class A = [2, 3, 4, 8, 9, 10], class B = [6, 7] on one axis. Add a second coordinate `(x - 5)^2` and the classes become separable by a line. The **kernel trick** gets the benefit of such a mapping without computing it explicitly. The repo lists the Gaussian RBF, sigmoid and polynomial kernels."
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "caption": "Check the repo's 1D to 2D example: a straight line separates A from B after the mapping",
+     "code": "A = [2, 3, 4, 8, 9, 10]\nB = [6, 7]\n\ndef lift(x):\n    return (x, (x - 5) ** 2)\n\n# candidate separating line: y = 2x - 8.75\ndef side(point):\n    x, y = point\n    return y - (2 * x - 8.75)       # > 0 means above the line\n\nprint(all(side(lift(x)) > 0 for x in A))   # True: A is above the line\nprint(all(side(lift(x)) < 0 for x in B))   # True: B is below the line"
+    },
+    {
+     "t": "callout",
+     "tone": "warn",
+     "title": "Two verified slips in the repo's kernel notes",
+     "text": "1) The README says the mapped points 'will be a hyperbola'. The curve y = (x - 5)^2 is a **parabola**. 2) The Gaussian RBF formula is written with the distance not squared: `exp(-(||x - l|| / (2 sigma^2)))`. The standard form squares the norm: `K = exp(-||x - l||^2 / (2 sigma^2))`."
+    },
+    {
+     "t": "reveal",
+     "prompt": "Why does an RBF kernel SVM need scaled features, even though it never builds the high-dimensional space?",
+     "hint": "What goes inside the exponent?",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "The kernel value depends on the squared distance between points. If one feature has a much larger range, it dominates that distance and the others barely matter. Scaling puts features on comparable ranges."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "bayes",
+   "kind": "example",
+   "title": "Naive Bayes and Bayes' theorem",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Bayes' theorem: `P(A|B) = P(B|A) x P(A) / P(B)`. Naive Bayes applies it to classes: for a new point X, compare `P(X|Walks) x P(Walks)` with `P(X|Drives) x P(Drives)` and predict the larger. The common `P(X)` cancels, which is why the repo crosses it out. It is 'naive' because, with several features, it treats them as independent given the class (supplement)."
+    },
+    {
+     "t": "md",
+     "text": "The repo's worked example: machine M1 makes 30 bolts/s and M2 makes 20 bolts/s, so P(M1) = 0.6 and P(M2) = 0.4. One percent of all bolts are defective, and half of the defective bolts come from each machine: P(M1|Defective) = P(M2|Defective) = 0.5. What is the chance a bolt from M1 is defective? Try it before opening the answer."
+    },
+    {
+     "t": "reveal",
+     "prompt": "Compute P(Defective | M1) and P(Defective | M2).",
+     "hint": "Divide by the probability of the machine, P(M1) = 0.6 or P(M2) = 0.4.",
+     "blocks": [
+      {
+       "t": "code",
+       "lang": "python",
+       "code": "p_m1, p_m2 = 30 / 50, 20 / 50\np_def = 0.01\np_m1_given_def = p_m2_given_def = 0.5\n\np_def_given_m1 = p_m1_given_def * p_def / p_m1\np_def_given_m2 = p_m2_given_def * p_def / p_m2\nprint(round(p_def_given_m1, 5), round(p_def_given_m2, 5))   # 0.00833 0.0125\n\n# sanity check: the machines together must give back the overall 1% defect rate\nprint(round(p_m1 * p_def_given_m1 + p_m2 * p_def_given_m2, 5))   # 0.01"
+      }
+     ]
+    },
+    {
+     "t": "callout",
+     "tone": "warn",
+     "title": "Verified arithmetic error in the repo's bolt example",
+     "text": "The README computes P(Defective|M1) = 0.01 x 0.5 / 0.4 = 0.0125 and P(Defective|M2) = 0.01 x 0.5 / 0.6 = 0.075. Two things are wrong: it divides by the wrong machine's probability (P(M1) is 0.6, not 0.4), and 0.005 / 0.6 is 0.00833, not 0.075. The correct values are P(Defective|M1) = 0.00833 and P(Defective|M2) = 0.0125, which pass the check above: 0.6 x 0.00833 + 0.4 x 0.0125 = 0.01. The intermediate formula that adds P(M1|Defected) and P(M1|Not Defected) in the denominator is also not Bayes' theorem."
+    }
+   ]
+  },
+  {
+   "id": "trees",
+   "kind": "concepts",
+   "title": "Decision trees, forests and boosting",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "A **decision tree** asks a sequence of yes/no questions about features until it reaches a leaf with a class. The repo trains `DecisionTreeClassifier(criterion='entropy', random_state=0)`. Entropy measures how mixed a group is (supplement): a 50/50 group has entropy 1 bit, a pure group has 0. A split is chosen to reduce it as much as possible.\n\nA single tree can memorise the training data. A **random forest** trains many trees on random samples, and the class with the most votes wins (the repo uses `RandomForestClassifier(n_estimators=10, criterion='entropy', random_state=0)` in its script). The repo's `xg_boost.py` also trains `XGBClassifier()` with default settings; XGBoost builds trees one after another, each correcting the errors of the previous ones (supplement)."
+    },
+    {
+     "t": "callout",
+     "tone": "warn",
+     "title": "Verified copy-paste bug in the repo README",
+     "text": "In the 'Selecting best classification model' section, the block labelled `# Using Random Forest Classification` actually imports and trains `DecisionTreeClassifier`, so `y_pred_RF` is a decision tree's output and the random forest row of the comparison is mislabelled. The script `Model_Selection_Classification/Datasets/random_forest_classification.py` is correct (it uses `RandomForestClassifier`). Related: the README comment for the confusion matrix reads `[[Correct-0, Incorrect-1], [Incorrect-0, Correct-0]]`; the bottom-right cell is Correct-1."
+    }
+   ]
+  },
+  {
+   "id": "evaluation",
+   "kind": "example",
+   "title": "Evaluating a classifier",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "A **confusion matrix** counts predictions against reality. In scikit-learn's `confusion_matrix`, rows are actual classes and columns are predicted classes, so for two classes it is `[[TN, FP], [FN, TP]]`. The repo's diagram uses 35, 5, 10 and 50 out of 100 rows."
+    },
+    {
+     "t": "image",
+     "src": "ML_Learnings/Classification/Evaluating_Model_Performances/Confusion_Matrix.png",
+     "alt": "Confusion matrix with 35 true negatives, 5 false positives, 10 false negatives and 50 true positives out of 100",
+     "caption": "From the repo: accuracy rate = correct / total = 85 / 100 = 85%, error rate 15%."
+    },
+    {
+     "t": "md",
+     "text": "Beyond accuracy (supplement; the repo covers accuracy only):\n\n- **Precision** = TP / (TP + FP) = 50 / 55 = 0.909. When it says positive, how often is it right?\n- **Recall** = TP / (TP + FN) = 50 / 60 = 0.833. Of the real positives, how many were found?\n- **F1** = 2 x precision x recall / (precision + recall) = 2TP / (2TP + FP + FN) = 100 / 115 = 0.870."
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "caption": "Metrics from confusion-matrix counts, plus the repo's accuracy paradox",
+     "code": "def metrics(tn, fp, fn, tp):\n    total = tn + fp + fn + tp\n    acc = (tn + tp) / total\n    prec = tp / (tp + fp) if tp + fp else 0.0\n    rec = tp / (tp + fn) if tp + fn else 0.0\n    f1 = 2 * prec * rec / (prec + rec) if prec + rec else 0.0\n    return acc, prec, rec, f1\n\nprint([round(v, 3) for v in metrics(35, 5, 10, 50)])   # [0.85, 0.909, 0.833, 0.87]\n\n# Accuracy paradox from the repo: 10,000 rows, 150 real positives.\n# Model that always predicts 0:\nprint([round(v, 3) for v in metrics(9850, 0, 150, 0)])  # [0.985, 0.0, 0.0, 0.0]"
+    },
+    {
+     "t": "image",
+     "src": "ML_Learnings/Classification/Evaluating_Model_Performances/Accuracy_Paradox_2.png",
+     "alt": "Accuracy paradox: predicting everything as 0 raises accuracy from 98% to 98.5% while finding no positives",
+     "caption": "Predicting 0 for everyone scores 98.5% accuracy, yet it misses all 150 positives."
+    },
+    {
+     "t": "callout",
+     "tone": "tip",
+     "title": "Which error costs more?",
+     "text": "False positive: flagging a good customer as fraud (annoyance). False negative: missing a real fraud (loss). Choose the metric, and the threshold, to match the cost: favour recall when misses are expensive, precision when false alarms are."
+    }
+   ]
+  },
+  {
+   "id": "mistakes",
+   "kind": "mistakes",
+   "title": "Common mistakes",
+   "level": "intermediate",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "The recurring problems are trusting accuracy on skewed data, forgetting to scale distance-based models, and tuning on the test set. The interactive list below covers each."
+    }
+   ]
+  },
+  {
+   "id": "best-practices",
+   "kind": "best-practices",
+   "title": "Best practices",
+   "level": "intermediate",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "- Start with a simple baseline (logistic regression) and a majority-class baseline; a model must beat both.\n- Use a stratified split so each class keeps its share in train and test.\n- Choose the metric from the business cost of FP versus FN, and report the full confusion matrix.\n- Tune hyperparameters with cross-validation on the training set only, then touch the test set once.\n- Wrap scaling and the model in a `Pipeline` so each CV fold fits the scaler on its own training part."
+    }
+   ]
+  },
+  {
+   "id": "advanced",
+   "kind": "advanced",
+   "title": "Going deeper",
+   "level": "advanced",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "The repo applies **k-fold cross-validation** with `cross_val_score(estimator=classifier, X=X_train, y=y_train, cv=10)` and **grid search** with `GridSearchCV` over `C` in [0.25, 0.5, 0.75, 1] for a linear kernel and `C` plus `gamma` 0.1 to 0.9 for the RBF kernel, scored on accuracy with `cv=10`. Both use `X_train` only, which keeps the test set clean."
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "run": false,
+     "file": "ML_Learnings/README.md",
+     "caption": "Grid search as written in the repo README (needs scikit-learn and the fitted classifier)",
+     "code": "from sklearn.model_selection import GridSearchCV\n\nparameters = [\n    {'C':[0.25, 0.5, 0.75, 1], 'kernel': ['linear']},\n    {'C':[0.25, 0.5, 0.75, 1], 'kernel': ['rbf'],\n     'gamma': [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9]},\n]\ngrid_search = GridSearchCV(estimator=classifier, param_grid=parameters,\n                           scoring='accuracy', cv=10, n_jobs=-1)\ngrid_search.fit(X_train, y_train)\nprint(grid_search.best_score_, grid_search.best_params_)"
+    },
+    {
+     "t": "expand",
+     "title": "What C and gamma do (supplement)",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "`C` controls how strongly the SVM punishes training errors: a large C fits the training data tightly (risk of overfitting), a small C allows a wider margin with more mistakes. `gamma` in the RBF kernel sets how far one point's influence reaches: a large gamma gives wiggly, local boundaries (overfit), a small gamma gives smoother ones."
+      }
+     ]
+    },
+    {
+     "t": "expand",
+     "title": "The CAP curve (repo)",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "The Cumulative Accuracy Profile plots the share of positives captured against the share of customers contacted. The diagonal is random targeting, a perfect model rises steeply then flattens. The repo reads the value X at 50% contacted: under 60% rubbish, 60-70 poor, 70-80 good, 80-90 very good, 90-100 'too good'. The repo's note that X above 90% suggests overfitting is a rule of thumb; treat it as a prompt to check for data leakage."
+      },
+      {
+       "t": "image",
+       "src": "ML_Learnings/Classification/Evaluating_Model_Performances/CAP_Analysis_2.png",
+       "alt": "CAP analysis chart with random, good and perfect model curves and a rating table",
+       "caption": "CAP analysis from the repo."
+      }
+     ]
+    },
+    {
+     "t": "expand",
+     "title": "Probabilities and thresholds (supplement)",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "Raising the classification threshold above 0.5 makes the model say YES less often: precision usually rises and recall falls. Lowering it does the opposite. The precision-recall trade-off is a dial, not a fixed property of the model."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "related",
+   "kind": "related",
+   "title": "Related topics",
+   "level": "beginner",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Neural networks extend logistic regression with many layers (see *Neural Networks and CNNs*). Clustering and dimensionality reduction cover the unsupervised side of the same repository."
+    }
+   ]
+  }
+ ],
+ "mistakes": [
+  {
+   "id": "m1",
+   "title": "Trusting accuracy on imbalanced data",
+   "wrong": "98.5% accuracy means the model is excellent.",
+   "why": "When only 1.5% of rows are positive, predicting 0 for everyone scores 98.5% while finding nothing (the repo's accuracy paradox).",
+   "fix": "Read the confusion matrix and use precision, recall or F1 chosen for the cost of each error."
+  },
+  {
+   "id": "m2",
+   "title": "Not scaling for KNN or RBF SVM",
+   "wrong": "Feed raw Age and Salary into KNN.",
+   "why": "Distances are dominated by the feature with the largest numbers.",
+   "fix": "Standardise with a scaler fitted on training data only."
+  },
+  {
+   "id": "m3",
+   "title": "Tuning on the test set",
+   "wrong": "Try different C and gamma values and keep whichever scores best on the test set.",
+   "why": "The test set then guides the model choice and no longer measures unseen performance.",
+   "fix": "Use cross-validation or grid search on the training set and evaluate on the test set once."
+  },
+  {
+   "id": "m4",
+   "title": "Mixing up precision and recall",
+   "wrong": "Precision is TP / (TP + FN).",
+   "why": "That is recall. Precision divides by everything predicted positive: TP / (TP + FP).",
+   "fix": "Precision: how right the positives are. Recall: how many positives are found."
+  },
+  {
+   "id": "m5",
+   "title": "Believing a single deep tree or high training accuracy",
+   "wrong": "A decision tree with 100% training accuracy is the best model.",
+   "why": "Unlimited depth lets a tree memorise noise.",
+   "fix": "Compare on held-out data; use forests, depth limits or cross-validation."
+  }
+ ],
+ "quiz": [
+  {
+   "id": "q1",
+   "type": "tf",
+   "kind": "concept",
+   "difficulty": 1,
+   "prompt": "A model that predicts 0 for every row can reach 98.5% accuracy on a dataset where only 1.5% of rows are class 1.",
+   "answer": true,
+   "explain": "It is right on all 98.5% negatives and wrong on every positive. That is the repo's accuracy paradox.",
+   "hint": "What fraction of rows are class 0?"
+  },
+  {
+   "id": "q2",
+   "type": "mcq",
+   "kind": "concept",
+   "difficulty": 1,
+   "prompt": "In scikit-learn's confusion_matrix for classes 0 and 1 (rows = actual, columns = predicted), where is the false-positive count?",
+   "options": [
+    "Row 1, column 0",
+    "Row 1, column 1",
+    "Row 0, column 1",
+    "Row 0, column 0"
+   ],
+   "answer": 2,
+   "explain": "A false positive is an actual 0 predicted as 1: row 0 (actual), column 1 (predicted).",
+   "wrong": {
+    "0": "Actual 1 predicted 0 is a false negative.",
+    "1": "That is the true positives.",
+    "3": "That is the true negatives."
+   },
+   "hint": "False positive means predicted positive but actually negative."
+  },
+  {
+   "id": "q3",
+   "type": "mcq",
+   "kind": "code",
+   "difficulty": 2,
+   "prompt": "Using the repo's confusion matrix (TN = 35, FP = 5, FN = 10, TP = 50), what is the precision?",
+   "code": {
+    "lang": "python",
+    "code": "tn, fp, fn, tp = 35, 5, 10, 50\nprint(tp / (tp + fp))"
+   },
+   "options": [
+    "0.833",
+    "0.85",
+    "0.870",
+    "0.909"
+   ],
+   "answer": 3,
+   "explain": "50 / (50 + 5) = 50 / 55 = 0.909.",
+   "wrong": {
+    "0": "50 / 60 = 0.833 is recall.",
+    "1": "0.85 is accuracy: 85 / 100.",
+    "2": "0.870 is F1: 100 / 115."
+   },
+   "hint": "Precision divides by everything predicted positive."
+  },
+  {
+   "id": "q4",
+   "type": "mcq",
+   "kind": "debug",
+   "difficulty": 2,
+   "prompt": "This block from the README is meant to evaluate a random forest. What is wrong?",
+   "code": {
+    "lang": "python",
+    "code": "# Using Random Forest Classification\nfrom sklearn.tree import DecisionTreeClassifier\nclassifier = DecisionTreeClassifier(criterion='entropy', random_state=0)\nclassifier.fit(X_train, y_train)\ny_pred_RF = classifier.predict(X_test)"
+   },
+   "options": [
+    "random_state must be removed",
+    "criterion='entropy' is not allowed",
+    "It trains a single decision tree, not a random forest",
+    "predict must use X_train"
+   ],
+   "answer": 2,
+   "explain": "A forest needs sklearn.ensemble.RandomForestClassifier. The comparison row labelled random forest is really a decision tree.",
+   "wrong": {
+    "0": "random_state only fixes the seed and is fine.",
+    "1": "'entropy' is a valid split criterion.",
+    "3": "Predictions on unseen data should use X_test."
+   },
+   "hint": "Read the class name that is imported."
+  },
+  {
+   "id": "q5",
+   "type": "multi",
+   "kind": "concept",
+   "difficulty": 2,
+   "prompt": "Which of these models rely on distances between points and therefore need scaled features?",
+   "options": [
+    "K-Nearest Neighbours",
+    "RBF kernel SVM",
+    "Decision tree",
+    "Random forest"
+   ],
+   "answer": [
+    0,
+    1
+   ],
+   "explain": "KNN and the RBF kernel compute distances. Trees only compare one feature to a threshold at a time.",
+   "wrong": {
+    "2": "Splits are per-feature thresholds, so scale does not change the tree.",
+    "3": "A forest is a collection of trees, so it inherits that property."
+   },
+   "hint": "Which models measure how far apart two rows are?"
+  },
+  {
+   "id": "q6",
+   "type": "mcq",
+   "kind": "scenario",
+   "difficulty": 2,
+   "prompt": "A fraud model must catch as many real frauds as possible, and a few false alarms are acceptable. Which metric should you prioritise?",
+   "options": [
+    "Accuracy",
+    "Precision",
+    "Specificity (true negative rate)",
+    "Recall"
+   ],
+   "answer": 3,
+   "explain": "Recall measures the fraction of actual frauds that were caught.",
+   "wrong": {
+    "0": "Fraud is rare, so accuracy can be high without catching any.",
+    "1": "Precision cares about false alarms, which the scenario tolerates.",
+    "2": "That measures correct rejection of normal transactions."
+   },
+   "hint": "Which error is costly here: false positives or false negatives?"
+  },
+  {
+   "id": "q7",
+   "type": "short",
+   "kind": "concept",
+   "difficulty": 2,
+   "prompt": "What technique evaluates a model on several different train/validation splits of the training data and averages the scores? (two words or fewer)",
+   "accept": [
+    "cross validation",
+    "cross-validation",
+    "k-fold",
+    "k fold",
+    "kfold"
+   ],
+   "modelAnswer": "K-fold cross-validation (the repo uses cross_val_score with cv=10).",
+   "explain": "Each of the k folds takes a turn as the validation set while the rest trains the model.",
+   "hint": "The repo's function is called cross_val_score."
+  },
+  {
+   "id": "q8",
+   "type": "mcq",
+   "kind": "scenario",
+   "difficulty": 3,
+   "prompt": "Machine M1 makes 60% of bolts and M2 makes 40%. 1% of all bolts are defective and half of the defective ones come from each machine. What is P(Defective | M1)?",
+   "options": [
+    "0.0125",
+    "About 0.0083",
+    "0.075",
+    "0.5"
+   ],
+   "answer": 1,
+   "explain": "P(D|M1) = P(M1|D) P(D) / P(M1) = 0.5 x 0.01 / 0.6 = 0.00833.",
+   "wrong": {
+    "0": "That is P(D|M2) = 0.005 / 0.4, and also the value the README wrongly assigns to M1.",
+    "2": "0.075 does not follow from either machine.",
+    "3": "0.5 is P(M1|Defective), the reverse conditional."
+   },
+   "hint": "Divide by the probability of the machine in the condition."
+  },
+  {
+   "id": "q9",
+   "type": "tf",
+   "kind": "concept",
+   "difficulty": 3,
+   "prompt": "The Gaussian RBF kernel uses the squared distance: K = exp(-||x - l||^2 / (2 sigma^2)).",
+   "answer": true,
+   "explain": "The squared norm makes the kernel a smooth bell curve of the distance. The repo's formula drops the square.",
+   "hint": "Compare with the Gaussian density formula."
+  },
+  {
+   "id": "q10",
+   "type": "mcq",
+   "kind": "scenario",
+   "difficulty": 3,
+   "prompt": "10-fold CV gives model A 91.0% mean accuracy with 8.0% standard deviation, and model B 90.0% mean with 1.5% standard deviation. What is the most defensible conclusion?",
+   "options": [
+    "A is better: its mean is higher, so ignore the deviation",
+    "B is probably the safer choice: its scores are far more stable across folds",
+    "The models are identical",
+    "Neither can be used with cross-validation"
+   ],
+   "answer": 1,
+   "explain": "A one-point mean gap is small relative to A's fold-to-fold swing; B's consistent performance suggests it generalises more predictably.",
+   "wrong": {
+    "0": "A deviation of 8% means some folds are much worse than the mean.",
+    "2": "Different means and spreads, so they are not identical.",
+    "3": "CV exists precisely to compare models this way."
+   },
+   "hint": "What does a large standard deviation across folds tell you?"
+  },
+  {
+   "id": "q11",
+   "type": "mcq",
+   "kind": "concept",
+   "difficulty": 1,
+   "prompt": "What does logistic regression output before the threshold is applied?",
+   "options": [
+    "A class label such as Yes or No",
+    "A probability between 0 and 1",
+    "A distance to the nearest neighbour",
+    "A number of support vectors"
+   ],
+   "answer": 1,
+   "explain": "The sigmoid maps the linear score to a probability; the threshold then converts it to a class.",
+   "wrong": {
+    "0": "The label comes after thresholding.",
+    "2": "That belongs to KNN.",
+    "3": "That belongs to SVM."
+   },
+   "hint": "Think about the sigmoid function."
+  }
+ ],
+ "exercises": [
+  {
+   "id": "e1",
+   "title": "Metrics by hand",
+   "difficulty": 1,
+   "kind": "concept",
+   "objective": "Compute accuracy, precision, recall and F1 from a confusion matrix.",
+   "concepts": [
+    "confusion matrix",
+    "precision",
+    "recall",
+    "F1"
+   ],
+   "statement": "A model gives the confusion matrix `[[35, 5], [10, 50]]` (rows actual 0 and 1, columns predicted 0 and 1). Compute accuracy, error rate, precision, recall and F1.",
+   "hints": [
+    "Identify TN, FP, FN, TP from the matrix layout.",
+    "F1 = 2TP / (2TP + FP + FN)."
+   ],
+   "expected": "Accuracy 0.85, error rate 0.15, precision 0.909, recall 0.833, F1 0.870.",
+   "checklist": [
+    "I read TN, FP, FN, TP correctly",
+    "Precision uses FP, recall uses FN",
+    "I checked that accuracy + error rate = 1"
+   ],
+   "solution": [
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "tn, fp, fn, tp = 35, 5, 10, 50\nacc = (tn + tp) / (tn + fp + fn + tp)\nprec = tp / (tp + fp)\nrec = tp / (tp + fn)\nf1 = 2 * tp / (2 * tp + fp + fn)\nprint(acc, round(1 - acc, 2), round(prec, 3), round(rec, 3), round(f1, 3))\n# 0.85 0.15 0.909 0.833 0.87"
+    }
+   ],
+   "explanation": "Row 0 is actual negatives (35 correct, 5 false positives); row 1 is actual positives (10 missed, 50 found).",
+   "extra": "Raise the threshold so that FP drops to 2 and FN rises to 14 (TP = 46, TN = 38). Which metric improved and which fell?"
+  },
+  {
+   "id": "e2",
+   "title": "Implement KNN",
+   "difficulty": 2,
+   "kind": "implementation",
+   "objective": "Build KNN from the repo's five-step description.",
+   "concepts": [
+    "KNN",
+    "Euclidean distance",
+    "voting"
+   ],
+   "statement": "Write `knn_predict(train, query, k)` where `train` is a list of `((x, y), label)`. Return the majority label among the k nearest points by Euclidean distance.",
+   "starter": {
+    "lang": "python",
+    "code": "import math\nfrom collections import Counter\n\ndef knn_predict(train, query, k):\n    # your code here\n    pass\n\ntrain = [((1, 1), 'A'), ((1, 2), 'A'), ((2, 1), 'A'), ((6, 6), 'B'), ((7, 6), 'B'), ((6, 7), 'B')]\nassert knn_predict(train, (2, 2), 3) == 'A'\nassert knn_predict(train, (5, 5), 3) == 'B'"
+   },
+   "hints": [
+    "Sort the training points by distance to the query.",
+    "Slice the first k and count labels with Counter."
+   ],
+   "expected": "Both asserts pass.",
+   "checklist": [
+    "Uses Euclidean distance",
+    "Keeps exactly k neighbours",
+    "Returns the most common label"
+   ],
+   "solution": [
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "import math\nfrom collections import Counter\n\ndef knn_predict(train, query, k):\n    ranked = sorted(train, key=lambda item: math.dist(item[0], query))\n    votes = Counter(label for _, label in ranked[:k])\n    return votes.most_common(1)[0][0]\n\ntrain = [((1, 1), 'A'), ((1, 2), 'A'), ((2, 1), 'A'), ((6, 6), 'B'), ((7, 6), 'B'), ((6, 7), 'B')]\nassert knn_predict(train, (2, 2), 3) == 'A'\nassert knn_predict(train, (5, 5), 3) == 'B'\nprint('ok')"
+    }
+   ],
+   "explanation": "KNN stores the data and does all the work at prediction time. Sorting is O(n log n) per query; a heap or spatial index speeds it up.",
+   "extra": "What happens with k equal to the training set size? Run it on this data with k = 6."
+  },
+  {
+   "id": "e3",
+   "title": "Fix the recall function",
+   "difficulty": 2,
+   "kind": "debug",
+   "objective": "Find a wrong denominator in a metric implementation.",
+   "concepts": [
+    "precision",
+    "recall"
+   ],
+   "statement": "This function should return precision and recall, but for the matrix from exercise 1 it returns recall = 0.909. Fix it.",
+   "starter": {
+    "lang": "python",
+    "code": "def precision_recall(tn, fp, fn, tp):\n    precision = tp / (tp + fp)\n    recall = tp / (tp + fp)\n    return precision, recall\n\nprint(precision_recall(35, 5, 10, 50))"
+   },
+   "hints": [
+    "Compare the two denominators.",
+    "Recall counts the real positives: which two cells are actual positives?"
+   ],
+   "expected": "(0.909..., 0.833...).",
+   "checklist": [
+    "Recall denominator is TP + FN",
+    "Precision unchanged",
+    "Output matches exercise 1"
+   ],
+   "solution": [
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "def precision_recall(tn, fp, fn, tp):\n    precision = tp / (tp + fp)\n    recall = tp / (tp + fn)   # was tp + fp\n    return precision, recall\n\np, r = precision_recall(35, 5, 10, 50)\nassert round(p, 3) == 0.909 and round(r, 3) == 0.833\nprint(round(p, 3), round(r, 3))"
+    }
+   ],
+   "explanation": "Both metrics share the numerator TP. Precision's denominator is the predicted positives (TP + FP); recall's is the actual positives (TP + FN).",
+   "extra": "Return None instead of raising ZeroDivisionError when a denominator is 0, and decide whether that is the right convention."
+  },
+  {
+   "id": "e4",
+   "title": "Design a churn classifier evaluation",
+   "difficulty": 3,
+   "kind": "design",
+   "objective": "Pick a model family, metric and validation plan for imbalanced data.",
+   "concepts": [
+    "imbalance",
+    "cross-validation",
+    "threshold"
+   ],
+   "statement": "Only 3% of 20,000 customers churn. Retention offers cost money, but losing a customer costs more. Design the model comparison: split, baseline, models, metric, tuning and how you would set the threshold.",
+   "hints": [
+    "What accuracy does a model that predicts 'no churn' get?",
+    "Which error is costlier here?",
+    "Where do cross-validation and grid search happen?"
+   ],
+   "expected": "A stratified split, a majority baseline (97% accuracy), a recall/F1-oriented metric, cross-validated tuning on training data only, and a threshold chosen from validation precision-recall trade-offs.",
+   "checklist": [
+    "Baseline accuracy computed (0.97)",
+    "Metric matches cost",
+    "Tuning excludes the test set",
+    "Threshold decision explained"
+   ],
+   "solution": [
+    {
+     "t": "md",
+     "text": "1. Stratified train/test split so both keep about 3% churners.\n2. Baseline: always predict 'no churn' gives 97% accuracy and 0 recall, so accuracy is a poor yardstick.\n3. Candidates: logistic regression (baseline), random forest, XGBoost; scale features for logistic regression.\n4. Metric: recall and F1 (or precision at a fixed recall), because missed churners cost more than wasted offers.\n5. Tune with `GridSearchCV` with a recall- or F1-based `scoring` on the training set only.\n6. Choose the threshold from the validation precision-recall curve to match the offer budget, then report the confusion matrix once on the test set."
+    }
+   ],
+   "explanation": "The plan matches evaluation to the cost of errors and prevents the test set from influencing any decision.",
+   "extra": "How does the answer change if each offer is very expensive?"
+  }
+ ],
+ "interview": [
+  {
+   "id": "i1",
+   "level": 1,
+   "type": "conceptual",
+   "question": "Explain the confusion matrix, precision and recall.",
+   "hint": "Four cells, two ratios.",
+   "answer": "The matrix counts TN, FP, FN, TP. Precision = TP / (TP + FP): among predicted positives, how many are right. Recall = TP / (TP + FN): among real positives, how many were found. For [[35, 5], [10, 50]]: precision 50/55 = 0.909, recall 50/60 = 0.833.",
+   "keyPoints": [
+    "Define the four cells",
+    "Precision denominator is predicted positives",
+    "Recall denominator is actual positives",
+    "Use a numeric example"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Precision and recall are two names for accuracy.",
+     "why": "Accuracy counts both classes; precision and recall focus on the positive class."
+    }
+   ],
+   "followups": [
+    {
+     "q": "What is F1?",
+     "a": "The harmonic mean of precision and recall, 2PR / (P + R), which is low if either is low."
+    },
+    {
+     "q": "When prefer recall over precision?",
+     "a": "When missing a positive is costlier than a false alarm, for example disease screening."
+    }
+   ]
+  },
+  {
+   "id": "i2",
+   "level": 1,
+   "type": "scenario",
+   "question": "Your model has 99% accuracy on a dataset where 1% of cases are positive. Is it good?",
+   "hint": "What would an always-negative model score?",
+   "answer": "Not necessarily. Always predicting negative also scores 99% while finding no positives. Look at the confusion matrix, recall, precision and F1 or a precision-recall curve, and compare against that baseline.",
+   "keyPoints": [
+    "Compute the trivial baseline",
+    "Accuracy ignores class imbalance",
+    "Check recall and precision",
+    "Consider resampling or class weights"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Yes, 99% is almost perfect.",
+     "why": "The metric does not show whether positives are detected."
+    }
+   ],
+   "followups": [
+    {
+     "q": "How can you handle the imbalance?",
+     "a": "Class weights, resampling, a stratified split, and threshold tuning on a validation set."
+    }
+   ]
+  },
+  {
+   "id": "i3",
+   "level": 2,
+   "type": "conceptual",
+   "question": "Compare logistic regression, KNN, SVM and random forest. When would you choose each?",
+   "hint": "Think boundary shape, scaling and interpretability.",
+   "answer": "Logistic regression: fast, interpretable linear baseline with probabilities. KNN: simple, no training, but slow at prediction and sensitive to scaling and k. SVM (kernel): strong on medium-sized data with curved boundaries, needs scaling and tuning of C and gamma. Random forest: handles non-linear interactions, little preprocessing, robust, less interpretable.",
+   "keyPoints": [
+    "Linear versus non-linear boundary",
+    "Scaling needs",
+    "Interpretability trade-off",
+    "Cost of training versus prediction"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Random forest is always best.",
+     "why": "On small or linear problems a simple model can match it and is easier to explain."
+    }
+   ],
+   "followups": [
+    {
+     "q": "Why must KNN features be scaled?",
+     "a": "Distances are dominated by large-range features."
+    }
+   ]
+  },
+  {
+   "id": "i4",
+   "level": 2,
+   "type": "conceptual",
+   "question": "Why is Naive Bayes called naive, and why does it still work?",
+   "hint": "Think about the independence assumption.",
+   "answer": "It assumes features are conditionally independent given the class, which is rarely true. That lets it multiply simple per-feature likelihoods: P(class) x product of P(feature | class). Even with the wrong independence assumption, the class ranking is often still right, so it works well for tasks such as text classification, and it needs little data.",
+   "keyPoints": [
+    "Conditional independence assumption",
+    "Compares priors times likelihoods",
+    "P(X) cancels",
+    "Fast and data-efficient"
+   ],
+   "commonWrong": [
+    {
+     "answer": "It is naive because it ignores the class prior.",
+     "why": "The prior P(class) is part of the calculation."
+    }
+   ],
+   "followups": [
+    {
+     "q": "What if a feature value never occurs with a class in training?",
+     "a": "The product becomes 0; Laplace smoothing adds a small count to avoid that."
+    }
+   ]
+  },
+  {
+   "id": "i5",
+   "level": 3,
+   "type": "scenario",
+   "question": "A decision tree gets 100% training accuracy and 82% test accuracy. How do you improve it, and why does a random forest help?",
+   "hint": "High variance.",
+   "answer": "That gap is overfitting. Limit depth or leaf size, prune, or use a random forest: many trees trained on different random samples make different errors, and averaging their votes lowers variance. Confirm with cross-validation rather than one split.",
+   "keyPoints": [
+    "Identify overfitting from the train-test gap",
+    "Regularise depth or leaf size",
+    "Bagging reduces variance",
+    "Validate with CV"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Add more depth to fit the data better.",
+     "why": "More depth worsens the overfitting."
+    }
+   ],
+   "followups": [
+    {
+     "q": "How does boosting differ from a random forest?",
+     "a": "Boosting builds trees sequentially, each fixing the previous errors; a forest builds them independently and averages."
+    },
+    {
+     "q": "Why is the forest a poor fit if you need explanations?",
+     "a": "A single tree is readable; hundreds of trees are not, though feature importances help."
+    }
+   ]
+  },
+  {
+   "id": "i6",
+   "level": 3,
+   "type": "debugging",
+   "question": "Your SVM has 97% cross-validation accuracy but 84% on the test set. What do you check?",
+   "hint": "Leakage, tuning and distribution shift.",
+   "answer": "Check that scaling and any feature selection were fitted inside each CV fold, not on all the data. Check whether the test set was used for tuning, whether train and test come from the same distribution (for example time order), and whether C and gamma overfit through an overly wide grid. Use a Pipeline and nested cross-validation if you tune.",
+   "keyPoints": [
+    "Leakage in preprocessing",
+    "Hyperparameters tuned on the same folds",
+    "Distribution shift",
+    "Pipeline or nested CV"
+   ],
+   "commonWrong": [
+    {
+     "answer": "The test set is just unlucky.",
+     "why": "A 13-point gap usually has a systematic cause."
+    }
+   ],
+   "followups": [
+    {
+     "q": "What is nested cross-validation?",
+     "a": "An inner loop tunes hyperparameters and an outer loop estimates performance, so tuning never sees the outer validation fold."
+    }
+   ]
+  }
+ ],
+ "flashcards": [
+  {
+   "id": "f1",
+   "kind": "definition",
+   "front": "Confusion matrix layout in scikit-learn (binary)",
+   "back": "[[TN, FP], [FN, TP]]: rows are actual classes, columns are predicted classes."
+  },
+  {
+   "id": "f2",
+   "kind": "concept",
+   "front": "Precision formula",
+   "back": "TP / (TP + FP): the fraction of predicted positives that are correct."
+  },
+  {
+   "id": "f3",
+   "kind": "concept",
+   "front": "Recall formula",
+   "back": "TP / (TP + FN): the fraction of actual positives that were found."
+  },
+  {
+   "id": "f4",
+   "kind": "concept",
+   "front": "F1 formula",
+   "back": "2PR / (P + R) = 2TP / (2TP + FP + FN)."
+  },
+  {
+   "id": "f5",
+   "kind": "concept",
+   "front": "Accuracy paradox",
+   "back": "On imbalanced data, always predicting the majority class gives high accuracy (98.5% in the repo's example) while finding no positives."
+  },
+  {
+   "id": "f6",
+   "kind": "concept",
+   "front": "KNN steps",
+   "back": "Choose k, find the k nearest points by Euclidean distance, count classes, predict the majority class."
+  },
+  {
+   "id": "f7",
+   "kind": "concept",
+   "front": "Sigmoid and log-odds",
+   "back": "p = 1 / (1 + e^-y); equivalently ln(p / (1 - p)) = y."
+  },
+  {
+   "id": "f8",
+   "kind": "definition",
+   "front": "Kernel trick",
+   "back": "Get the effect of mapping data to a higher dimension without computing the mapping, by using a kernel such as the RBF."
+  },
+  {
+   "id": "f9",
+   "kind": "concept",
+   "front": "Naive Bayes decision rule",
+   "back": "Pick the class with the larger P(X|class) x P(class); P(X) cancels."
+  },
+  {
+   "id": "f10",
+   "kind": "concept",
+   "front": "Why use a random forest instead of one tree?",
+   "back": "Averaging many trees trained on random samples reduces the variance and overfitting of a single tree."
+  },
+  {
+   "id": "f11",
+   "kind": "concept",
+   "front": "Where do GridSearchCV and cross_val_score look?",
+   "back": "Only at the training set (X_train, y_train) in the repo, keeping the test set untouched until the end."
+  }
+ ]
+}

@@ -1,0 +1,333 @@
+{
+  "id": "rest-api-design",
+  "summary": "Design clean REST APIs: resources and URIs, HTTP verbs, safety and idempotency, status codes, versioning, pagination and error formats, with CRUD mapped to endpoints.",
+  "minutes": 35,
+  "tags": ["rest", "http", "api design", "crud", "idempotency", "status codes", "pagination"],
+  "sources": [
+    { "path": "SYSTEM_DESIGN/README.md", "note": "RESTful APIs section: principles and best practices" },
+    { "path": "CRUD_Learnings/README.md", "note": "CRUD definitions and the verb mapping, opening of the file" },
+    { "path": "Sanic_Learnings/README.md", "note": "Method safety, RESTful API design, API versioning, path vs query vs body" },
+    { "path": "Sanic_Learnings/Images/REST_methods.jpg", "note": "Table mapping verbs to /profiles routes" },
+    { "path": "Interview_PREP/README.md", "note": "API Development: RESTful principles, CRUD, authentication vs authorization" }
+  ],
+  "recap": {
+    "summary": "REST models an API as resources named by nouns in URIs and manipulated with standard HTTP methods. GET is safe; GET, PUT and DELETE are idempotent; POST is neither. Good APIs use meaningful status codes, versioning, pagination and a consistent error format.",
+    "keyPoints": [
+      "Name resources with plural nouns (/users, /users/42); the verb is the HTTP method, not part of the URL.",
+      "CRUD maps to POST (create), GET (read), PUT/PATCH (update), DELETE (delete).",
+      "Safe methods (GET, HEAD, OPTIONS) do not change state; idempotent methods give the same end state when repeated.",
+      "PUT replaces the whole resource, PATCH changes part of it.",
+      "Use accurate status codes: 201 on create, 204 with no body, 400/422 bad input, 401 vs 403, 404, 409, 429.",
+      "REST is stateless: every request carries what the server needs, such as an auth token.",
+      "Version the API (in the URI such as /v1/ or in headers) so you can evolve without breaking clients.",
+      "Offer filtering, sorting and pagination; return errors in one consistent shape."
+    ],
+    "definitions": [
+      { "term": "Resource", "meaning": "A thing the API exposes, identified by a URI, for example a user or an order." },
+      { "term": "Idempotent", "meaning": "Repeating the request has the same effect on server state as sending it once." },
+      { "term": "Safe method", "meaning": "A method that is not meant to change server state: GET, HEAD, OPTIONS." },
+      { "term": "Stateless", "meaning": "The server stores no client session between requests; each request is self-contained." },
+      { "term": "HATEOAS", "meaning": "Hypermedia as the engine of application state: responses include links that tell the client what it can do next." }
+    ]
+  },
+  "sections": [
+    {
+      "id": "intro", "kind": "intro", "title": "What is a REST API?", "level": "beginner", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "**REST** (Representational State Transfer) is an architectural style for web APIs. The repo's System Design notes describe it as a set of principles and constraints that help APIs be scalable, maintainable and interoperable. The core idea is simple: things in your system are **resources**, each has a URI, and clients act on them with the standard HTTP methods.\n\nAn API that follows these ideas is called **RESTful**. The repo covers the topic in four places: the System Design notes, the CRUD notes, the Sanic notes and the interview prep." },
+        { "t": "callout", "tone": "note", "title": "How to read this lesson", "text": "Sections marked *repo* follow the repository notes. Sections marked *supplement* add standard background the repo does not cover, such as pagination and the exact rules of idempotency. Python snippets here are self-contained and I ran them to check the printed output." }
+      ]
+    },
+    {
+      "id": "why", "kind": "why", "title": "Why design the API carefully?", "level": "beginner", "origin": "supplement",
+      "blocks": [
+        { "t": "md", "text": "- **An API is a contract:** once other teams or customers use it, changing it breaks them.\n- **Predictability:** if every resource follows the same pattern, clients can guess endpoints and tooling (proxies, caches, SDK generators) works.\n- **Reliability:** correct method semantics let clients retry safely after a timeout.\n- **Interviews:** you are often asked to design an API for a library, shop or payment system and justify verbs, status codes and idempotency." }
+      ]
+    },
+    {
+      "id": "principles", "kind": "concepts", "title": "The REST principles", "level": "beginner", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "The System Design notes list six principles. Here they are in plain language:" },
+        { "t": "compare", "title": "REST principles at a glance", "columns": ["Meaning", "What it gives you"], "rows": [
+          { "label": "Resource-based", "cells": ["Everything is a resource with a URI", "A clear, guessable address for each thing"] },
+          { "label": "Uniform interface", "cells": ["Standard methods, representations like JSON, self-descriptive messages, hypermedia (HATEOAS)", "Any client can talk to any server"] },
+          { "label": "Stateless", "cells": ["Each request has everything the server needs", "Easy to scale: any server instance can answer"] },
+          { "label": "Client-server", "cells": ["UI and data storage are separate", "Each side evolves independently"] },
+          { "label": "Cacheable", "cells": ["Responses say whether they may be cached", "Faster responses, less load"] },
+          { "label": "Layered system", "cells": ["Proxies, gateways and load balancers can sit between client and server", "Add security or scaling layers without changing the client"] }
+        ] },
+        { "t": "callout", "tone": "tip", "text": "Many real-world APIs called REST ignore HATEOAS. The repo lists it under the uniform interface, which is accurate to the original definition; just know that most teams use the first five principles plus good conventions." }
+      ]
+    },
+    {
+      "id": "crud-verbs", "kind": "how", "title": "Resources, URIs and CRUD verbs", "level": "beginner", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "The CRUD notes map the four basic data operations (Create, Read, Update, Delete) to HTTP methods. The Sanic notes show the same mapping for a `profiles` resource:" },
+        { "t": "image", "src": "Sanic_Learnings/Images/REST_methods.jpg", "alt": "Table: GET and POST on /profiles, GET PUT PATCH DELETE on /profiles/<username>", "caption": "The verb-to-route table from the Sanic notes" },
+        { "t": "diagram", "title": "CRUD on a collection and an item", "direction": "LR", "nodes": [
+          { "id": "client", "label": "Client", "detail": "Sends requests such as POST /books or GET /books/7.", "group": "client" },
+          { "id": "collection", "label": "/books (collection)", "detail": "GET lists books; POST creates a new book in the collection.", "group": "resource" },
+          { "id": "item", "label": "/books/{id} (item)", "detail": "GET reads one; PUT replaces it; PATCH changes part of it; DELETE removes it.", "group": "resource" },
+          { "id": "db", "label": "Storage", "detail": "Where the data actually lives; the client never sees how it is stored.", "group": "data" }
+        ], "edges": [["client", "collection", "GET, POST"], ["client", "item", "GET, PUT, PATCH, DELETE"], ["collection", "db", ""], ["item", "db", ""]] },
+        { "t": "compare", "title": "CRUD to HTTP", "columns": ["HTTP method", "Typical path", "Typical success code"], "rows": [
+          { "label": "Create", "cells": ["POST", "/books", "201 Created"] },
+          { "label": "Read (list)", "cells": ["GET", "/books", "200 OK"] },
+          { "label": "Read (one)", "cells": ["GET", "/books/7", "200 OK"] },
+          { "label": "Update (replace)", "cells": ["PUT", "/books/7", "200 OK or 204 No Content"] },
+          { "label": "Update (partial)", "cells": ["PATCH", "/books/7", "200 OK"] },
+          { "label": "Delete", "cells": ["DELETE", "/books/7", "204 No Content"] }
+        ] },
+        { "t": "md", "text": "Best practices from the System Design notes: **use nouns** (`/users`), **use plural nouns for collections** (`/products`), keep naming consistent and use methods according to their meaning." },
+        { "t": "callout", "tone": "note", "title": "A small inconsistency in the repo", "text": "The Sanic image uses the plural `/profiles`, but the Blueprint code in the same README uses `url_prefix=\"/profile\"` (singular). That conflicts with the plural-nouns rule in the System Design notes. Pick one convention, the plural, and keep it everywhere." },
+        { "t": "reveal", "prompt": "Why is `GET /users/42/delete` a bad design? What should it be?", "hint": "Two reasons: the verb in the URL and the method's safety.", "blocks": [
+          { "t": "md", "text": "The URL contains a verb (`delete`) although the method should carry the action, and GET is a **safe** method: browsers, crawlers and caches may call it freely, so a link prefetch could delete data. The Sanic notes say: if an endpoint changes something on the server, do not use GET. Use `DELETE /users/42`." }
+        ] }
+      ]
+    },
+    {
+      "id": "safety-idempotency", "kind": "concepts", "title": "Safety and idempotency", "level": "intermediate", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "The Sanic notes split methods into **safe** (GET, HEAD, OPTIONS: read information) and **unsafe** (POST, PUT, PATCH, DELETE: change state). The interview notes add **idempotency**: repeated PUT and DELETE requests should have the same intended effect as one request, so a client can retry them." },
+        { "t": "compare", "title": "Safe and idempotent methods", "columns": ["Safe?", "Idempotent?", "Body typically?"], "rows": [
+          { "label": "GET", "cells": ["Yes", "Yes", "No (response only)"] },
+          { "label": "HEAD / OPTIONS", "cells": ["Yes", "Yes", "No"] },
+          { "label": "PUT", "cells": ["No", "Yes", "Yes (full resource)"] },
+          { "label": "DELETE", "cells": ["No", "Yes", "Usually none"] },
+          { "label": "POST", "cells": ["No", "No", "Yes"] },
+          { "label": "PATCH", "cells": ["No", "Not guaranteed", "Yes (partial change)"] }
+        ] },
+        { "t": "code", "lang": "python", "caption": "Seeing the difference with an in-memory store (supplement; output shown in comments)", "code": "class Store:\n    def __init__(self):\n        self.items = {}\n        self.next_id = 1\n\n    def post(self, body):\n        rid = self.next_id\n        self.items[rid] = dict(body)\n        self.next_id += 1\n        return rid\n\n    def put(self, rid, body):\n        self.items[rid] = dict(body)\n\n    def delete(self, rid):\n        existed = self.items.pop(rid, None) is not None\n        return 204 if existed else 404\n\n\ns = Store()\ns.post({\"name\": \"ada\"})\ns.post({\"name\": \"ada\"})\nprint(\"after two POSTs:\", len(s.items), \"resources\")          # 2 resources\n\nt = Store()\nrid = t.post({\"name\": \"ada\"})\nt.put(rid, {\"name\": \"grace\"})\nt.put(rid, {\"name\": \"grace\"})\nprint(\"after two identical PUTs:\", t.items)                   # {1: {'name': 'grace'}}\n\nprint(\"first DELETE:\", t.delete(rid), \"second DELETE:\", t.delete(rid))  # 204 then 404" },
+        { "t": "md", "text": "Idempotent means the **server state** ends the same, not that the **response** is identical: the second DELETE returns 404 but the item is gone either way." },
+        { "t": "reveal", "prompt": "A mobile client sends `POST /payments` and the connection times out. It does not know whether the server processed it. Is it safe to retry?", "hint": "POST is not idempotent.", "blocks": [
+          { "t": "md", "text": "Not by default: a retry could charge twice. A common fix (supplement) is an **idempotency key**: the client sends a unique value, for example in an `Idempotency-Key` header, and the server stores the result under that key and returns the stored result for any repeat. Payment APIs such as Stripe's use this pattern; it is an industry convention rather than part of the core HTTP rules." }
+        ] }
+      ]
+    },
+    {
+      "id": "status-codes", "kind": "concepts", "title": "Status codes", "level": "beginner", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "The repo's best practices say to use appropriate status codes: for example 200 OK for success, 404 Not Found for a missing resource and 201 Created for successful creation. A fuller working set:" },
+        { "t": "tabs", "tabs": [
+          { "label": "Success (2xx)", "blocks": [
+            { "t": "md", "text": "- **200 OK**: the request worked and there is a body.\n- **201 Created**: a new resource exists; send a `Location` header with its URL.\n- **204 No Content**: success with no body (typical for DELETE or PUT)." }
+          ] },
+          { "label": "Client errors (4xx)", "blocks": [
+            { "t": "md", "text": "- **400 Bad Request**: malformed request (for example invalid JSON).\n- **401 Unauthorized**: not authenticated (no or bad credentials).\n- **403 Forbidden**: authenticated, but not allowed.\n- **404 Not Found**: no such resource.\n- **405 Method Not Allowed**: path exists, method does not.\n- **409 Conflict**: conflicts with current state, such as a duplicate username.\n- **422 Unprocessable Content**: well-formed but fails validation rules.\n- **429 Too Many Requests**: rate limit exceeded." }
+          ] },
+          { "label": "Server errors (5xx)", "blocks": [
+            { "t": "md", "text": "- **500 Internal Server Error**: unexpected failure on the server.\n- **502/503/504**: a gateway, an overloaded or unavailable service, or a gateway timeout.\n\nClients may retry 5xx (carefully); they should not blindly retry 4xx." }
+          ] }
+        ] },
+        { "t": "md", "text": "The interview notes also separate **authentication** (proving who you are) from **authorization** (what you may do). That is exactly the difference between 401 and 403." },
+        { "t": "reveal", "prompt": "A logged-in user requests `GET /admin/reports` but has the 'viewer' role. Which status do you return, 401 or 403?", "hint": "Do we know who they are?", "blocks": [
+          { "t": "md", "text": "**403 Forbidden.** Authentication succeeded (we know who they are); authorization failed. 401 means the credentials are missing or invalid. (Some APIs return 404 to hide that an admin resource exists; that is a deliberate security choice.)" }
+        ] }
+      ]
+    },
+    {
+      "id": "design-details", "kind": "code", "title": "Versioning, filtering, pagination and errors", "level": "intermediate", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "The Sanic notes give the rule for inputs: **path parameters** say *which resource*, **query parameters** *filter, search or sort*, and the **body** carries everything else. They also show versioning with a blueprint (`version=1` gives `/v1/characters`). The System Design notes recommend versioning in the URI or headers, filtering, sorting and pagination, and consistent error responses (JSON API or Problem Details)." },
+        { "t": "code", "lang": "text", "caption": "Putting it together (supplement)", "code": "GET /v1/books?author=ada&sort=-published&limit=20&after=8\nAuthorization: Bearer <token>\n\n200 OK\n{ \"data\": [ ... ], \"next\": \"/v1/books?author=ada&sort=-published&limit=20&after=3\" }" },
+        { "t": "compare", "title": "Pagination styles (supplement)", "columns": ["Offset / limit", "Keyset (cursor)"], "rows": [
+          { "label": "Request", "cells": ["`?offset=40&limit=20`", "`?after=<last id seen>&limit=20`"] },
+          { "label": "Simplicity", "cells": ["Very easy; can jump to page N", "Slightly more work; only next/previous"] },
+          { "label": "Data changes between pages", "cells": ["Items can be skipped or repeated", "Stable: continues after the last seen key"] },
+          { "label": "Deep pages", "cells": ["Database must skip all earlier rows; slows down", "Uses an index; stays fast"] }
+        ] },
+        { "t": "code", "lang": "python", "caption": "Why offset paging repeats an item when a new row arrives (checked by running it)", "code": "feed = [10, 9, 8, 7, 6, 5, 4, 3, 2, 1]          # newest first\n\n\ndef offset_page(items, offset, limit):\n    return items[offset:offset + limit]\n\n\ndef keyset_page(items, after_id, limit):\n    rows = [i for i in items if after_id is None or i < after_id]\n    return rows[:limit]\n\n\npage1 = offset_page(feed, 0, 3)\nkeyset1 = keyset_page(feed, None, 3)\nfeed.insert(0, 11)                                # a new item arrives between requests\n\nprint(\"page 1:\", page1)                                   # [10, 9, 8]\nprint(\"offset page 2:\", offset_page(feed, 3, 3))          # [8, 7, 6]  (8 repeated)\nprint(\"keyset page 2:\", keyset_page(feed, keyset1[-1], 3))  # [7, 6, 5]" },
+        { "t": "code", "lang": "python", "caption": "One error shape for every failure, modelled on Problem Details (supplement)", "code": "import json\n\n\ndef problem(status, title, detail, **extra):\n    body = {\"type\": \"about:blank\", \"title\": title, \"status\": status, \"detail\": detail}\n    body.update(extra)\n    return body\n\n\nerr = problem(422, \"Unprocessable Content\", \"email must contain @\",\n              errors=[{\"field\": \"email\", \"message\": \"missing @\"}])\nprint(json.dumps(err, indent=2))" },
+        { "t": "md", "text": "Problem Details for HTTP APIs is an IETF standard (RFC 9457, which replaces RFC 7807) with media type `application/problem+json`. Whatever format you choose, use the same one everywhere." }
+      ]
+    },
+    {
+      "id": "example", "kind": "example", "title": "Worked example: designing a book API", "level": "intermediate", "origin": "supplement",
+      "blocks": [
+        { "t": "md", "text": "Requirements: list and search books, add a book, view, replace, update, and delete one. Walk through the design as you would in an interview." },
+        { "t": "code", "lang": "text", "caption": "The full contract", "code": "GET    /v1/books?author=&limit=&after=   200 list, 400 bad params\nPOST   /v1/books                         201 + Location, 400/422 invalid, 409 duplicate ISBN\nGET    /v1/books/{id}                    200, 404\nPUT    /v1/books/{id}                    200/204 full replace, 404, 422\nPATCH  /v1/books/{id}                    200 partial change, 404, 422\nDELETE /v1/books/{id}                    204, 404 (idempotent)" },
+        { "t": "tabs", "tabs": [
+          { "label": "Create request", "blocks": [
+            { "t": "code", "lang": "bash", "code": "curl -i -X POST https://api.example.com/v1/books \\\n  -H 'Content-Type: application/json' \\\n  -H 'Authorization: Bearer $TOKEN' \\\n  -d '{\"title\": \"Dune\", \"author\": \"Frank Herbert\", \"isbn\": \"9780441013593\"}'" },
+            { "t": "md", "text": "Expected: `201 Created`, `Location: /v1/books/7`, and the created book in the body. `api.example.com` is a placeholder domain." }
+          ] },
+          { "label": "Error response", "blocks": [
+            { "t": "code", "lang": "json", "code": "{\n  \"type\": \"about:blank\",\n  \"title\": \"Conflict\",\n  \"status\": 409,\n  \"detail\": \"A book with this ISBN already exists\"\n}" }
+          ] }
+        ] }
+      ]
+    },
+    {
+      "id": "mistakes", "kind": "mistakes", "title": "Common mistakes", "level": "intermediate", "origin": "supplement",
+      "blocks": [
+        { "t": "md", "text": "Most weak APIs share the same flaws: verbs in URLs, wrong status codes (everything is 200), mutating GETs and no versioning. The interactive list below shows five with their fixes." }
+      ]
+    },
+    {
+      "id": "best-practices", "kind": "best-practices", "title": "Best practices checklist", "level": "intermediate", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "From the repo's System Design notes, with a few supplement additions:\n\n- Nouns and plural collections; consistent naming.\n- Correct methods and status codes.\n- Version from day one.\n- Filtering, sorting and pagination.\n- Consistent, detailed error responses.\n- HTTPS, authentication and authorization.\n- Documentation (for example an OpenAPI description) and examples.\n- Rate limiting, testing and monitoring.\n- *(Supplement)* Never put secrets or tokens in URLs; they end up in logs." }
+      ]
+    },
+    {
+      "id": "deeper", "kind": "advanced", "title": "Going deeper", "level": "advanced", "origin": "supplement",
+      "blocks": [
+        { "t": "expand", "title": "PUT vs PATCH in detail", "blocks": [
+          { "t": "md", "text": "PUT sends the **complete** new representation: fields you omit are removed or reset, so repeating it gives the same state. PATCH sends **instructions to change part** of the resource. A patch like `{\"count\": 5}` (set) is idempotent, but a patch like \"increment count by 1\" is not, which is why PATCH is not guaranteed idempotent." }
+        ] },
+        { "t": "expand", "title": "Caching and conditional requests", "blocks": [
+          { "t": "md", "text": "GET responses can carry an `ETag`. A client sends it back in `If-None-Match`; if unchanged the server answers `304 Not Modified` with no body. For updates, `If-Match` with the ETag gives **optimistic concurrency**: if someone else changed the resource, the server rejects the write with `412 Precondition Failed`, preventing lost updates." }
+        ] },
+        { "t": "expand", "title": "Authentication vs authorization in APIs", "blocks": [
+          { "t": "md", "text": "REST is stateless, so each request carries its credentials, typically `Authorization: Bearer <token>`. Authentication verifies the token (401 on failure); authorization checks the token's permissions for this resource and action (403 on failure). Check ownership, not just roles: user A must not read `/orders/{id}` that belongs to user B." }
+        ] }
+      ]
+    },
+    {
+      "id": "related", "kind": "related", "title": "Related topics", "level": "beginner", "origin": "supplement",
+      "blocks": [
+        { "t": "md", "text": "*Flask CRUD with MVC* builds these endpoints in Python, *Sanic: Async Routing and REST* shows blueprints, class-based views and versioning, and *Performance Testing with Locust* measures how an API behaves under load." }
+      ]
+    }
+  ],
+  "mistakes": [
+    { "id": "m1", "title": "Verbs in URLs", "wrong": "POST /createUser and GET /deleteUser?id=5 are fine RESTful names.", "why": "The HTTP method already expresses the action; verbs in paths break consistency, and a GET that deletes is unsafe.", "fix": "Use POST /users and DELETE /users/5." },
+    { "id": "m2", "title": "Always returning 200", "wrong": "Return 200 with {\"success\": false} for errors.", "why": "Clients, caches and monitoring rely on status codes to detect failure.", "fix": "Return 4xx for client errors and 5xx for server errors with a consistent error body." },
+    { "id": "m3", "title": "Confusing 401 and 403", "wrong": "Return 401 whenever access is denied.", "why": "401 means 'we do not know who you are'; 403 means 'we know you, but you may not'.", "fix": "401 for missing/invalid credentials, 403 for insufficient permission." },
+    { "id": "m4", "title": "Treating POST as safely retryable", "wrong": "If a POST times out, just send it again.", "why": "POST is not idempotent; a retry can create duplicates or double charges.", "fix": "Use idempotency keys, or make the operation a PUT to a client-chosen URL." },
+    { "id": "m5", "title": "Shipping without a version", "wrong": "We can change response fields later; nobody will mind.", "why": "Renaming or removing a field breaks existing clients.", "fix": "Version the API (/v1/) and only add fields within a version." }
+  ],
+  "quiz": [
+    { "id": "q1", "type": "tf", "kind": "concept", "difficulty": 1, "prompt": "Sending the same PUT request twice leaves the server in the same state as sending it once.", "answer": true, "explain": "PUT replaces the resource with the supplied representation, so repeating it does not change the outcome. That is idempotency.", "hint": "Think of replacing a file with the same content twice." },
+    { "id": "q2", "type": "mcq", "kind": "concept", "difficulty": 1, "prompt": "Which status code is the best answer to a successful `POST /books` that created a new book?", "options": ["200 OK", "204 No Content", "201 Created", "202 Accepted"], "answer": 2, "explain": "201 Created says a new resource exists; it is usually paired with a Location header.", "wrong": { "0": "200 works but does not signal creation; the repo's best practice names 201 for creation.", "1": "204 means success with no body and is more typical for DELETE.", "3": "202 means accepted for later processing, not yet created." }, "hint": "The repo's best practice lists a code just for creation." },
+    { "id": "q3", "type": "mcq", "kind": "scenario", "difficulty": 2, "prompt": "A logged-in user with the 'viewer' role calls `DELETE /users/42`, which requires 'admin'. Which response is most appropriate?", "options": ["401 Unauthorized", "403 Forbidden", "404 Not Found", "500 Internal Server Error"], "answer": 1, "explain": "The user is authenticated but lacks permission, so 403 Forbidden.", "wrong": { "0": "401 is for missing or invalid credentials.", "2": "404 hides the resource and is used deliberately, not as the default.", "3": "Nothing failed on the server; the request was refused." }, "hint": "Authentication succeeded. What failed?" },
+    { "id": "q4", "type": "mcq", "kind": "code", "difficulty": 2, "prompt": "Which set of routes best follows the repo's REST naming guidance?", "code": { "lang": "text", "code": "A) GET /getUsers          POST /createUser      GET /getUser?id=3\nB) GET /user/list         POST /user/new        GET /user/3/show\nC) GET /users/all         POST /users/add       DELETE /users/delete/3\nD) GET /users             POST /users           GET /users/3        DELETE /users/3" }, "options": ["A", "B", "C", "D"], "answer": 3, "explain": "Plural noun collection, the method carries the action, and the item is addressed by id.", "wrong": { "0": "Verbs in the path; the resource is addressed by query string.", "1": "Singular nouns and verbs like list, new and show duplicate what the method says.", "2": "Words like all, add and delete in the path repeat the HTTP method." }, "hint": "Which set has no verbs at all?" },
+    { "id": "q5", "type": "multi", "kind": "concept", "difficulty": 2, "prompt": "Which of these HTTP methods are idempotent? Select all that apply.", "options": ["GET", "POST", "PUT", "DELETE"], "answer": [0, 2, 3], "explain": "GET, PUT and DELETE give the same server state when repeated. POST can create a new resource each time.", "wrong": { "1": "Two POSTs to a collection normally create two resources." }, "hint": "Which one creates a new thing every time you send it?" },
+    { "id": "q6", "type": "mcq", "kind": "debug", "difficulty": 2, "prompt": "A web crawler visited the site and deleted several users. What is the design flaw?", "code": { "lang": "text", "code": "@app.get(\"/users/<id>/delete\")\nasync def delete_user(request, id):\n    db.delete(id)\n    return text(\"deleted\")" }, "options": ["A state-changing action is exposed through GET, which is a safe method that crawlers follow", "The route lacks a trailing slash", "The handler should return JSON", "The id should be a query parameter"], "answer": 0, "explain": "GET is expected to be safe, so crawlers and prefetchers call it freely. Deleting must use DELETE (or POST).", "wrong": { "1": "Trailing slashes are not the cause.", "2": "The response format is irrelevant to the damage.", "3": "Moving the id changes nothing about safety." }, "hint": "Which method must never change state?" },
+    { "id": "q7", "type": "short", "kind": "concept", "difficulty": 2, "prompt": "Which HTTP status code tells a client it has hit a rate limit?", "accept": ["429"], "modelAnswer": "429 Too Many Requests", "explain": "429 signals the client sent too many requests in a given time; a Retry-After header often says when to retry.", "hint": "It is a 4xx code between 428 and 430." },
+    { "id": "q8", "type": "mcq", "kind": "scenario", "difficulty": 3, "prompt": "Clients sometimes double-submit `POST /orders` after network timeouts, creating duplicate orders. What is the most robust fix?", "options": ["Return 200 instead of 201", "Require a client-generated idempotency key and return the stored result for repeats", "Change the method to GET", "Disable retries on the server"], "answer": 1, "explain": "The key lets the server recognise a repeat of the same logical request and return the original result instead of creating another order.", "wrong": { "0": "The status code does not stop duplicates.", "2": "GET must be safe; creating orders with it is wrong and would not prevent duplicates.", "3": "Retries come from the client; the server cannot disable them." }, "hint": "How can the server tell a retry from a new order?" },
+    { "id": "q9", "type": "mcq", "kind": "code", "difficulty": 3, "prompt": "A client reads page 1 (`offset=0&limit=3`) of a newest-first feed [10, 9, 8, ...], then a new item 11 is added, then the client reads page 2 (`offset=3&limit=3`). What does page 2 contain?", "code": { "lang": "python", "code": "feed = [10, 9, 8, 7, 6, 5, 4, 3, 2, 1]\npage1 = feed[0:3]\nfeed.insert(0, 11)\nprint(feed[3:6])" }, "options": ["[7, 6, 5]", "[8, 7, 6]", "[11, 10, 9]", "[9, 8, 7]"], "answer": 1, "explain": "Inserting at the front shifts everything right, so item 8 appears again. Keyset pagination (after the last id seen) avoids the repeat.", "wrong": { "0": "That would be the result of keyset pagination, not offset.", "2": "Those are the first items of the new feed.", "3": "That would require the new item to shift positions by two." }, "hint": "After the insert, which element sits at index 3?" },
+    { "id": "q10", "type": "tf", "kind": "concept", "difficulty": 3, "prompt": "PATCH is guaranteed to be idempotent by the HTTP specification, just like PUT.", "answer": false, "explain": "PATCH applies a described change; an operation such as 'increment by 1' is not idempotent, so the spec does not guarantee it.", "hint": "What if the patch says 'add 1'?" }
+  ],
+  "exercises": [
+    {
+      "id": "e1", "title": "Name the endpoints", "difficulty": 1, "kind": "concept",
+      "objective": "Turn requirements into resource-based routes.",
+      "concepts": ["resources", "URIs", "CRUD"],
+      "statement": "A library app needs to: list members, add a member, show one member, replace a member's record, change only a member's email, and remove a member. Write the six routes (method and path) following the repo's REST guidance, and the success status code for each.",
+      "hints": ["Use plural nouns.", "Replace is PUT, partial is PATCH.", "Create returns 201."],
+      "expected": "Six method + path lines with status codes and no verbs in the paths.",
+      "checklist": ["Plural noun /members", "Correct method per action", "Item routes use an id", "201 for create, 204 for delete"],
+      "solution": [ { "t": "md", "text": "| Action | Route | Success |\n|---|---|---|\n| List | `GET /members` | 200 |\n| Add | `POST /members` | 201 + Location |\n| Show | `GET /members/{id}` | 200 |\n| Replace | `PUT /members/{id}` | 200 or 204 |\n| Change email | `PATCH /members/{id}` | 200 |\n| Remove | `DELETE /members/{id}` | 204 |" } ],
+      "explanation": "The noun identifies the resource; the HTTP method is the verb. Partial changes use PATCH so unmentioned fields stay untouched.",
+      "extra": "Add a route to list a member's loans without putting a verb in the URL."
+    },
+    {
+      "id": "e2", "title": "Spot idempotency", "difficulty": 2, "kind": "implementation",
+      "objective": "Demonstrate idempotency in code.",
+      "concepts": ["idempotency", "PUT", "POST"],
+      "statement": "Extend the `Store` class from the lesson with a `post_with_key(key, body)` method that is idempotent: calling it twice with the same key creates only one item and returns the same id. Prove it with a short test.",
+      "starter": { "lang": "python", "code": "class Store:\n    def __init__(self):\n        self.items = {}\n        self.next_id = 1\n        self.keys = {}\n\n    def post_with_key(self, key, body):\n        # your code\n        pass\n\n\ns = Store()\na = s.post_with_key('k1', {'name': 'ada'})\nb = s.post_with_key('k1', {'name': 'ada'})\nassert a == b and len(s.items) == 1\nprint('ok')" },
+      "hints": ["Remember the result of each key.", "Check the dict before creating.", "Return the stored id when the key exists."],
+      "expected": "The assertion passes and prints ok.",
+      "checklist": ["Repeat key returns the same id", "Only one item stored", "Different key creates a new item"],
+      "solution": [ { "t": "code", "lang": "python", "code": "class Store:\n    def __init__(self):\n        self.items = {}\n        self.next_id = 1\n        self.keys = {}\n\n    def post_with_key(self, key, body):\n        if key in self.keys:\n            return self.keys[key]\n        rid = self.next_id\n        self.items[rid] = dict(body)\n        self.next_id += 1\n        self.keys[key] = rid\n        return rid\n\n\ns = Store()\na = s.post_with_key('k1', {'name': 'ada'})\nb = s.post_with_key('k1', {'name': 'ada'})\nassert a == b and len(s.items) == 1\nc = s.post_with_key('k2', {'name': 'ada'})\nassert c != a and len(s.items) == 2\nprint('ok')" } ],
+      "explanation": "The key map turns a non-idempotent create into one that is safe to retry. Real systems store keys with an expiry and compare the request body too.",
+      "extra": "What should the server do if the same key arrives with a different body?"
+    },
+    {
+      "id": "e3", "title": "Fix the status codes", "difficulty": 2, "kind": "debug",
+      "objective": "Find wrong status code usage in an API handler.",
+      "concepts": ["status codes", "validation", "auth"],
+      "statement": "This handler list always answers 200. For each case choose the right status: invalid JSON body, missing auth token, authenticated but not the owner, resource not found, duplicate email, created successfully.",
+      "starter": { "lang": "python", "run": false, "code": "def handle(case):\n    responses = {\n        'invalid_json': 200,\n        'no_token': 200,\n        'not_owner': 200,\n        'not_found': 200,\n        'duplicate_email': 200,\n        'created': 200,\n    }\n    return responses[case]" },
+      "hints": ["400 for malformed input.", "401 and 403 differ by identity.", "Duplicate is a state conflict."],
+      "expected": "A mapping with six different, correct codes.",
+      "checklist": ["400 for invalid JSON", "401 for no token", "403 for not owner", "404, 409 and 201 for the rest"],
+      "solution": [ { "t": "code", "lang": "python", "code": "def handle(case):\n    responses = {\n        'invalid_json': 400,\n        'no_token': 401,\n        'not_owner': 403,\n        'not_found': 404,\n        'duplicate_email': 409,\n        'created': 201,\n    }\n    return responses[case]\n\nassert handle('not_owner') == 403\nprint('ok')" } ],
+      "explanation": "Status codes let clients and monitoring tools react correctly without parsing the body. 422 is also a reasonable choice for validation failures that are well-formed but invalid.",
+      "extra": "Which header should accompany the 201 response, and which accompanies 401?"
+    },
+    {
+      "id": "e4", "title": "Design an orders API", "difficulty": 3, "kind": "design",
+      "objective": "Design a complete API contract with trade-offs.",
+      "concepts": ["API design", "versioning", "pagination", "idempotency", "errors"],
+      "statement": "Design the REST API for an online shop's orders: customers place orders, view their own orders (paginated), cancel an order, and an admin can list all orders. Specify routes, verbs, status codes, versioning, pagination style, the idempotency strategy for placing an order, who may call what (authentication vs authorization), and the error format.",
+      "hints": ["Cancel can be a state change via PATCH, or a sub-resource; justify it.", "Use keyset pagination for a growing list.", "Do not trust an order id alone: check ownership."],
+      "expected": "A contract table plus short justifications for each design decision.",
+      "checklist": ["Versioned plural routes", "Idempotency key on POST /orders", "403 vs 401 rules defined", "Pagination choice justified", "One error format"],
+      "solution": [ { "t": "md", "text": "- `POST /v1/orders` with `Idempotency-Key`: 201 + Location; 400/422 invalid; 409 if stock is gone.\n- `GET /v1/orders?limit=20&after=<id>`: customer sees only their own (token identifies the customer); keyset pagination.\n- `GET /v1/orders/{id}`: 200; 404 if not found *or* not theirs (avoids leaking existence), or 403 if you prefer to be explicit.\n- `PATCH /v1/orders/{id}` with `{\"status\": \"cancelled\"}`: 200; 409 if already shipped.\n- `GET /v1/admin/orders`: admin role only; 401 without token, 403 for non-admins.\n- Errors: `application/problem+json` everywhere.\n\nTrade-off: cancelling via `DELETE /orders/{id}` would suggest the order disappears, which is wrong for audit and accounting; a status change keeps history." } ],
+      "explanation": "A good answer ties each decision to a reason: retries (idempotency), growth (keyset), security (ownership checks) and evolution (versioning).",
+      "extra": "How would you add rate limiting and what headers would you return?"
+    }
+  ],
+  "interview": [
+    {
+      "id": "i1", "level": 1, "type": "conceptual",
+      "question": "What makes an API RESTful? Name the main principles.",
+      "hint": "Resources, uniform interface, stateless.",
+      "answer": "A RESTful API models things as **resources** identified by URIs and manipulated through a **uniform interface** (standard HTTP methods and representations such as JSON). It is **stateless** (each request carries everything the server needs), **client-server** (separated concerns), **cacheable**, and can be **layered** (proxies, gateways). The full definition also includes hypermedia (HATEOAS), though most practical APIs skip it.",
+      "keyPoints": ["Resources and URIs", "Uniform interface with HTTP verbs", "Stateless requests", "Cacheable and layered", "HATEOAS is part of the full definition"],
+      "commonWrong": [ { "answer": "REST means returning JSON over HTTP.", "why": "JSON over HTTP is common but REST is about the constraints, not the format." } ],
+      "followups": [ { "q": "Why does statelessness help scaling?", "a": "Any server instance can answer any request because no session is stored on the server; you can add instances behind a load balancer." } ]
+    },
+    {
+      "id": "i2", "level": 1, "type": "conceptual",
+      "question": "Map CRUD to HTTP methods and explain PUT vs PATCH.",
+      "hint": "Four operations, five methods.",
+      "answer": "Create = POST, Read = GET, Update = PUT or PATCH, Delete = DELETE. **PUT** sends a complete representation and replaces the resource; **PATCH** sends only the fields to change. PUT is idempotent; PATCH is not guaranteed to be.",
+      "keyPoints": ["POST create, GET read, DELETE delete", "PUT replaces whole resource", "PATCH changes part", "PUT idempotent, PATCH not guaranteed"],
+      "commonWrong": [ { "answer": "PUT and PATCH are interchangeable.", "why": "Omitted fields are lost with PUT but preserved with PATCH." } ],
+      "followups": [ { "q": "What status codes would you return for each?", "a": "POST 201, GET 200, PUT 200 or 204, PATCH 200, DELETE 204." } ]
+    },
+    {
+      "id": "i3", "level": 2, "type": "conceptual",
+      "question": "Explain safe vs idempotent methods. Which are which?",
+      "hint": "State change vs repeated effect.",
+      "answer": "A **safe** method does not change server state: GET, HEAD, OPTIONS. An **idempotent** method has the same effect on state whether sent once or many times: GET, HEAD, OPTIONS, PUT, DELETE. POST is neither, and PATCH is not guaranteed idempotent. Idempotency matters because clients can retry idempotent requests after timeouts without causing duplicates.",
+      "keyPoints": ["Safe means read-only", "Idempotent refers to final state, not the response", "PUT and DELETE are idempotent but not safe", "POST is neither"],
+      "commonWrong": [ { "answer": "Idempotent means the response is always identical.", "why": "A second DELETE can return 404, yet the state is the same as after the first." } ],
+      "followups": [ { "q": "How do you make POST safe to retry?", "a": "Use an idempotency key stored with the first result, or create with PUT on a client-generated id." } ]
+    },
+    {
+      "id": "i4", "level": 2, "type": "coding",
+      "question": "Design the API for a todo list and show the request/response for creating a todo.",
+      "hint": "Plural noun, 201 and Location.",
+      "answer": "Routes: `GET /v1/todos`, `POST /v1/todos`, `GET /v1/todos/{id}`, `PATCH /v1/todos/{id}`, `DELETE /v1/todos/{id}`.\n\n```text\nPOST /v1/todos\nContent-Type: application/json\n{\"title\": \"Buy milk\"}\n\n201 Created\nLocation: /v1/todos/12\n{\"id\": 12, \"title\": \"Buy milk\", \"done\": false}\n```\nInvalid body gives 400 or 422 with a problem-details error; unknown id gives 404 with the same error format.",
+      "keyPoints": ["Plural noun resource", "POST returns 201 with Location", "PATCH for partial change", "Consistent error body"],
+      "commonWrong": [ { "answer": "POST /createTodo", "why": "Verb in the URL duplicates the HTTP method." } ],
+      "followups": [ { "q": "How would you add pagination?", "a": "Add limit and a cursor (after=<id>) query parameters and return a next link." } ]
+    },
+    {
+      "id": "i5", "level": 3, "type": "scenario",
+      "question": "How would you evolve an API without breaking existing clients?",
+      "hint": "Versioning and additive changes.",
+      "answer": "Treat the contract as stable within a version: only **add** optional fields or endpoints, never rename or remove. For breaking changes release a new version, in the URI (`/v2/...`, as the Sanic notes show with `version=1`) or a header, run both versions in parallel, announce a deprecation date (the `Deprecation`/`Sunset` headers can help) and monitor usage of the old one before turning it off. Contract tests protect the guarantee.",
+      "keyPoints": ["Additive changes within a version", "New version for breaking changes", "Run versions in parallel", "Communicate and monitor deprecation"],
+      "commonWrong": [ { "answer": "Just update the endpoint and tell clients.", "why": "Clients deploy on their own schedule; unannounced breaking changes cause outages." } ],
+      "followups": [ { "q": "URI versioning vs header versioning?", "a": "URI versions are visible and easy to route and cache; header versions keep URLs clean but are harder to test and debug." } ]
+    },
+    {
+      "id": "i6", "level": 3, "type": "debugging",
+      "question": "Users report that sometimes an order is created twice after a mobile app retry. Walk through the diagnosis and fix.",
+      "hint": "Which method is retried and why?",
+      "answer": "The app retries `POST /orders` when it does not get a response (timeout, dropped connection) even though the server processed the first request. POST is not idempotent, so the retry creates a second order. Confirm in logs by finding two requests with the same payload and client id seconds apart. Fix with an **idempotency key**: the client generates a unique key per order attempt and the server stores key to result (with an expiry), returning the stored result for repeats; protect with a unique database constraint so concurrent duplicates also fail. Optionally add a client-side retry with backoff only when a key is present.",
+      "keyPoints": ["Retry of a non-idempotent POST", "Check logs for duplicate requests", "Idempotency key with stored result", "Unique constraint for concurrent duplicates"],
+      "commonWrong": [ { "answer": "Tell the app never to retry.", "why": "Network failures are normal; the API must make retries safe." } ],
+      "followups": [ { "q": "What if the same key comes with a different body?", "a": "Reject with 409 or 422: the key is bound to one specific request." } ]
+    }
+  ],
+  "flashcards": [
+    { "id": "f1", "kind": "definition", "front": "Resource", "back": "A thing exposed by the API and identified by a URI, named with a noun (for example /users/42)." },
+    { "id": "f2", "kind": "concept", "front": "CRUD to HTTP", "back": "Create POST, Read GET, Update PUT/PATCH, Delete DELETE." },
+    { "id": "f3", "kind": "concept", "front": "Safe methods", "back": "GET, HEAD, OPTIONS: read-only. Never change state with GET." },
+    { "id": "f4", "kind": "concept", "front": "Idempotent methods", "back": "GET, HEAD, OPTIONS, PUT, DELETE. POST is not; PATCH is not guaranteed." },
+    { "id": "f5", "kind": "concept", "front": "PUT vs PATCH", "back": "PUT replaces the whole resource; PATCH changes only the fields sent." },
+    { "id": "f6", "kind": "concept", "front": "401 vs 403", "back": "401: not authenticated (no or bad credentials). 403: authenticated but not authorized." },
+    { "id": "f7", "kind": "concept", "front": "Status codes to remember", "back": "200 OK, 201 Created, 204 No Content, 400, 401, 403, 404, 409, 422, 429, 500." },
+    { "id": "f8", "kind": "definition", "front": "Stateless", "back": "The server keeps no client session between requests; each request carries its own credentials and context." },
+    { "id": "f9", "kind": "concept", "front": "Where does input go?", "back": "Path = which resource; query = filter, search, sort, page; body = everything else." },
+    { "id": "f10", "kind": "concept", "front": "Offset vs keyset pagination", "back": "Offset is simple but repeats or skips items when data changes and slows on deep pages; keyset (after last id) is stable and fast." },
+    { "id": "f11", "kind": "concept", "front": "How to make POST retry-safe?", "back": "Idempotency key: server stores the result under the client's key and returns it for repeats." }
+  ]
+}

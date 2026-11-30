@@ -1,0 +1,1515 @@
+{
+  "id": "sd-url-shortener",
+  "summary": "Design a URL shortener end to end: requirements, estimation, alias generation (base62, counters, hashing, Snowflake IDs), 301 vs 302, storage, caching and scaling.",
+  "minutes": 60,
+  "tags": [
+    "system design",
+    "url shortener",
+    "base62",
+    "snowflake",
+    "caching",
+    "redirect",
+    "id generation"
+  ],
+  "sources": [
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/01-url-shortener/README.md",
+      "note": "Scope, API sketch, high-level design and key trade-off"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/01-url-shortener/SOLUTION.md",
+      "note": "Full worked solution: requirements, estimation, API, data model, alias generation, flows, caching, failures"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/04-unique-id-generator/README.md",
+      "note": "Unique ID generator scope and trade-off"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/04-unique-id-generator/SOLUTION.md",
+      "note": "Snowflake-style 63-bit layout, worker leases, clock rollback handling and alternatives"
+    }
+  ],
+  "recap": {
+    "summary": "A URL shortener is a read-heavy key-value lookup: map a short alias to a destination and redirect. The interesting decisions are how aliases are generated without collisions, which redirect code to use, and how to keep the read path fast with a cache while still being able to disable links.",
+    "keyPoints": [
+      "Under the repo's assumptions, 100M links per month is about 39 writes/s and 3,900 reads/s on average, and about 1.2 TB per year before replication.",
+      "The repo generates a random 64-bit value, encodes it in base62 and inserts it with put-if-absent, retrying on collision; 11 characters cover the full 64-bit space.",
+      "Counters give short codes but need coordination and obfuscation; hashing needs collision handling; random IDs avoid predictability but need collision checks.",
+      "A Snowflake-style 63-bit ID packs time, region, worker and sequence so workers can generate IDs without a network call.",
+      "Use 302 by default: a 301 can be cached by browsers and makes revocation and analytics harder.",
+      "Redirect path: cache, then one primary-key read, then verify status and expiry; analytics events are emitted asynchronously.",
+      "Negative caching must be short because a missing alias may be created moments later.",
+      "Cache entries carry a version so a late invalidation cannot delete a newer mapping."
+    ],
+    "definitions": [
+      {
+        "term": "Base62",
+        "meaning": "A number encoded with 62 symbols (0-9, A-Z, a-z), giving compact URL-safe text."
+      },
+      {
+        "term": "Put-if-absent (conditional insert)",
+        "meaning": "An atomic write that succeeds only if the key does not exist, which turns a collision into a detectable failure."
+      },
+      {
+        "term": "Negative caching",
+        "meaning": "Caching the fact that a key does not exist so repeated lookups for missing keys do not reach the database."
+      },
+      {
+        "term": "Snowflake ID",
+        "meaning": "A sortable 64-bit ID made of a timestamp, a machine identity and a per-millisecond sequence."
+      },
+      {
+        "term": "Hot key",
+        "meaning": "A single key (here a viral short link) that receives a disproportionate share of traffic."
+      }
+    ]
+  },
+  "sections": [
+    {
+      "id": "intro",
+      "kind": "intro",
+      "title": "What the repo's design covers",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "A URL shortener turns a long link into a short alias such as `https://sho.rt/aZ91KlmP2Qx` and redirects visitors who open it. The repository documents it in two places under `SYSTEM_DESIGN/system-design-examples/`:\n\n- `01-url-shortener/` (a brief and a long worked `SOLUTION.md`) with requirements, API, data model, caching and failure handling.\n- `04-unique-id-generator/`, a Snowflake-style design for IDs that are unique across machines and regions.\n\nThe brief README ends with the key trade-off: random IDs avoid predictability but need collision checks; counter-based IDs are compact but need coordination and obfuscation. This lesson follows that thread. The hashing approach and the Python code are supplement material that I wrote and ran."
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "text": "Sections marked *repo* come from those four files. Sections marked *supplement* add background the repo does not cover. All numbers quoted from the repo are assumptions the notes state themselves, not universal constants.",
+          "title": "How to read this lesson"
+        }
+      ]
+    },
+    {
+      "id": "why",
+      "kind": "why",
+      "title": "Why it is a classic interview problem",
+      "level": "beginner",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "It looks trivial (a hash map!) but touches most of system design in a small space: **estimation**, **API design**, **unique ID generation**, **caching**, **read-heavy scaling**, **consistency and revocation**, and **abuse protection**. Interviewers use it to see whether you start from requirements and numbers before choosing components, which the repo's solution also insists on."
+        },
+        {
+          "t": "reveal",
+          "prompt": "Before reading on: what two numbers would you want from the interviewer before you design anything?",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "The **write rate** (new links per second) and the **read-to-write ratio**. They tell you whether you are building a write-heavy or read-heavy system, how big the alias space must be, and how much cache you need. The repo assumes 100 million new links per month and 100 reads per write."
+            }
+          ],
+          "hint": "One drives the size of the alias space, the other the size of the cache."
+        }
+      ]
+    },
+    {
+      "id": "requirements",
+      "kind": "concepts",
+      "title": "Requirements and scope",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The repo separates functional from non-functional requirements and says what is out of scope.\n\n**Functional:** create a short URL for a valid http or https destination; redirect an alias to its destination; optional custom aliases and expiry; let an owner disable a link; make repeated creates safe with an idempotency key.\n\n**Non-functional:** redirect availability 99.99% monthly; redirect latency p50 below 20 ms and p99 below 100 ms inside a region; creation availability 99.9%; an acknowledged create must not disappear; a disabled or expired link must stop redirecting within 60 seconds globally; the redirect path must keep working when cache nodes fail.\n\n**Out of scope for v1:** analytics dashboards, ads, QR codes, link previews, non-HTTP protocols."
+        },
+        {
+          "t": "diagram",
+          "title": "High-level design from the repo",
+          "direction": "LR",
+          "nodes": [
+            {
+              "id": "client",
+              "label": "Client",
+              "detail": "A browser or app that opens the short link.",
+              "group": "edge"
+            },
+            {
+              "id": "edge",
+              "label": "Edge / CDN / WAF",
+              "detail": "TLS termination, bot filtering and coarse rate limits before application work.",
+              "group": "edge"
+            },
+            {
+              "id": "redirect",
+              "label": "Redirect service",
+              "detail": "Stateless and minimal: look up the alias, check state and expiry, return the redirect.",
+              "group": "app"
+            },
+            {
+              "id": "cache",
+              "label": "Redis cache",
+              "detail": "Disposable cache of active mappings and short-lived negative results.",
+              "group": "store"
+            },
+            {
+              "id": "store",
+              "label": "Link store",
+              "detail": "Durable, replicated source of truth, partitioned by alias hash.",
+              "group": "store"
+            },
+            {
+              "id": "events",
+              "label": "Event log",
+              "detail": "Click and invalidation events processed outside the redirect response.",
+              "group": "async"
+            }
+          ],
+          "edges": [
+            [
+              "client",
+              "edge"
+            ],
+            [
+              "edge",
+              "redirect"
+            ],
+            [
+              "redirect",
+              "cache",
+              "1. lookup"
+            ],
+            [
+              "redirect",
+              "store",
+              "2. on miss"
+            ],
+            [
+              "redirect",
+              "events",
+              "async"
+            ]
+          ],
+          "caption": "The redirect path stays small; analytics, scanning and cleanup run off to the side."
+        }
+      ]
+    },
+    {
+      "id": "estimation",
+      "kind": "concepts",
+      "title": "Back-of-the-envelope estimation",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The repo's assumptions: 100 million new links per month, 100 redirects per creation, 1 KB per stored link, a 10x peak-to-average ratio and three database replicas. The calculation is short enough to run, so here it is as code."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "# Assumptions from SYSTEM_DESIGN/system-design-examples/01-url-shortener/SOLUTION.md\nnew_links_per_month = 100_000_000\nreads_per_write = 100\npeak_factor = 10\nrecord_bytes = 1_000\nreplicas = 3\n\nseconds_per_month = 30 * 86_400\nwrites_avg = new_links_per_month / seconds_per_month\nreads_avg = writes_avg * reads_per_write\nrecords_per_year = new_links_per_month * 12\nraw_tb = records_per_year * record_bytes / 1e12\n\nprint(f\"writes/s avg {writes_avg:.1f}, peak {writes_avg * peak_factor:.0f}\")      # 38.6, 386\nprint(f\"reads/s  avg {reads_avg:,.0f}, peak {reads_avg * peak_factor:,.0f}\")      # 3,858, 38,580\nprint(f\"records/year {records_per_year:,}; raw {raw_tb:.1f} TB; replicated {raw_tb * replicas:.1f} TB\")\n\n# How big is the alias space?\nprint(f\"62^7  = {62**7:,}\")                  # 3,521,614,606,208 (about 3.5 trillion)\nprint(f\"62^10 < 2^64 < 62^11 : {62**10 < 2**64 < 62**11}\")   # True -> 64 bits need 11 characters",
+          "caption": "The repo's capacity estimate, reproduced; every number matches SOLUTION.md"
+        },
+        {
+          "t": "md",
+          "text": "The conclusion in the repo: traffic is **read-heavy** (about 100 reads per write) but small enough to start on a managed database. The real concerns are tail latency and hot aliases, not bandwidth."
+        },
+        {
+          "t": "reveal",
+          "prompt": "If the read-to-write ratio were 1,000 to 1 instead of 100 to 1, what changes in the design?",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "Average reads become about 38,600 per second and peak about 386,000. Caching moves from 'useful' to 'essential': nearly all reads must come from cache or the edge, the database sees only misses, and you invest in cache replicas, in-process caches for hot keys and CDN rules. The write path and the alias scheme are unchanged."
+            }
+          ],
+          "hint": "Which component absorbs read traffic?"
+        }
+      ]
+    },
+    {
+      "id": "ids",
+      "kind": "how",
+      "title": "Generating short aliases",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The repo's choice: take a **cryptographically secure random unsigned 64-bit value**, encode it in **base62**, left-pad to 11 characters, and insert with a conditional **put-if-absent**. On the rare collision, generate another value and retry. Eleven base62 characters are needed because 62^10 is smaller than 2^64 and 62^11 is larger."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "ALPHABET = \"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz\"\nINDEX = {ch: i for i, ch in enumerate(ALPHABET)}\n\ndef encode_base62(n, width=0):\n    if n < 0:\n        raise ValueError(\"n must be non-negative\")\n    out = []\n    while n > 0:\n        n, remainder = divmod(n, 62)       # peel off the lowest base-62 digit\n        out.append(ALPHABET[remainder])\n    text = \"\".join(reversed(out)) or \"0\"   # zero encodes as \"0\"\n    return text.rjust(width, \"0\")          # optional left padding to a fixed width\n\ndef decode_base62(text):\n    n = 0\n    for ch in text:\n        n = n * 62 + INDEX[ch]             # KeyError on a character outside the alphabet\n    return n\n\nprint(encode_base62(0), encode_base62(61), encode_base62(62), encode_base62(125))   # 0 z 10 21\nprint(encode_base62(10**9), decode_base62(\"15ftgG\"))                                 # 15ftgG 1000000000\nprint(len(encode_base62(2**64 - 1)))       # 11: a full 64-bit value needs 11 characters\n\nimport secrets\nalias = encode_base62(secrets.randbits(64), width=11)    # the repo's random alias scheme\nassert len(alias) == 11 and decode_base62(alias) < 2**64\nprint(len(alias))",
+          "caption": "Base62 encode and decode, and the 11-character alias from the repo's scheme"
+        },
+        {
+          "t": "compare",
+          "title": "Four ways to make an alias",
+          "columns": [
+            "Random base62 (repo)",
+            "Counter + base62",
+            "Hash + base62",
+            "Snowflake ID"
+          ],
+          "rows": [
+            {
+              "label": "Idea",
+              "cells": [
+                "Secure random 64-bit value, put-if-absent, retry",
+                "Atomic counter or allocated ranges, encoded in base62",
+                "Hash of the URL, keep some characters, check for collisions",
+                "Time, region, worker and sequence packed into 63 bits"
+              ]
+            },
+            {
+              "label": "Length",
+              "cells": [
+                "11 chars for 64 bits (7 chars risk collisions at scale)",
+                "Short: about 7 chars for 3.5 trillion values",
+                "You choose it, bounded by collision risk",
+                "About 11 chars in base62, or a number"
+              ]
+            },
+            {
+              "label": "Collisions",
+              "cells": [
+                "Rare; detected by the conditional insert",
+                "None while the counter is unique",
+                "Expected as the space fills; need retry or salting",
+                "None if workers hold unique leases"
+              ]
+            },
+            {
+              "label": "Predictable?",
+              "cells": [
+                "No",
+                "Yes, unless scrambled",
+                "Not by order, but the same URL gives the same code",
+                "Partly: time and region are visible"
+              ]
+            },
+            {
+              "label": "Coordination",
+              "cells": [
+                "None",
+                "Counter or range allocator",
+                "None (but a shared uniqueness check)",
+                "Worker-ID leases at startup only"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "text": "The repo states that seven random base62 characters give about 3.5 trillion combinations, but the birthday collision probability becomes material at billion-link scale, so it uses 11. I checked this: with 1.2 billion links in a 7-character space, a new random alias collides about 0.034% of the time, which adds up to roughly 200,000 retries over the year. With a conditional insert those are harmless retries; without one, they would be silent overwrites.",
+          "title": "Checked numbers"
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import hashlib\n\nALPHABET = \"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz\"\n\ndef encode_base62(n, width=0):\n    out = []\n    while n > 0:\n        n, r = divmod(n, 62)\n        out.append(ALPHABET[r])\n    return (\"\".join(reversed(out)) or \"0\").rjust(width, \"0\")\n\ndef short_code(url, length, attempt=0):\n    data = f\"{url}#{attempt}\".encode()               # the attempt number is the \"salt\"\n    n = int.from_bytes(hashlib.sha256(data).digest(), \"big\")\n    return encode_base62(n % 62**length, length)     # keep only `length` base-62 digits\n\ndef shorten(url, store, length):\n    for attempt in range(10):\n        code = short_code(url, length, attempt)\n        owner = store.get(code)\n        if owner is None:                            # free: claim it\n            store[code] = url\n            return code\n        if owner == url:                             # same URL again: reuse (free dedupe)\n            return code\n        # a different URL owns this code: collision, retry with the next salt\n    raise RuntimeError(\"could not find a free code\")\n\nstore = {}\nurls = [f\"https://example.com/page/{i}\" for i in range(300)]\ncodes = [shorten(u, store, length=2) for u in urls]     # 2 characters = only 3,844 codes\nprint(len(set(codes)), \"distinct codes for\", len(urls), \"urls\")   # 300 distinct codes for 300 urls\nprint(shorten(urls[0], store, 2) == codes[0])                       # True: repeated URL, same code",
+          "caption": "Supplement: hash-based codes with a collision check and a salt"
+        },
+        {
+          "t": "expand",
+          "title": "Counters need scrambling",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "A counter gives the shortest codes (`1`, `2`, `3` become `1`, `2`, `3` in base62), but anyone can walk them in order and enumerate every link. The repo's trade-off line says counter IDs need 'obfuscation'. One approach is a **bijection** (a reversible scramble) on the counter, so ids stay unique while codes look unrelated. Multiplying by a constant is not enough: the last base62 digit stays predictable. A small Feistel permutation works. This is obfuscation, not encryption."
+            },
+            {
+              "t": "code",
+              "lang": "python",
+              "code": "import hashlib\n\nALPHABET = \"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz\"\ndef encode_base62(n, width=0):\n    out = []\n    while n > 0:\n        n, r = divmod(n, 62)\n        out.append(ALPHABET[r])\n    return (\"\".join(reversed(out)) or \"0\").rjust(width, \"0\")\n\nHALF = 20\nMASK = (1 << HALF) - 1\nSECRET = b\"change-me\"                  # keep the real key out of source control\n\ndef _f(value, rnd):\n    digest = hashlib.sha256(SECRET + bytes([rnd]) + value.to_bytes(4, \"big\")).digest()\n    return int.from_bytes(digest[:4], \"big\") & MASK\n\ndef scramble(x, rounds=4):             # a bijection on 0 .. 2**40 - 1\n    left, right = x >> HALF, x & MASK\n    for r in range(rounds):\n        left, right = right, left ^ _f(right, r)\n    return (left << HALF) | right\n\ndef unscramble(y, rounds=4):\n    left, right = y >> HALF, y & MASK\n    for r in reversed(range(rounds)):\n        left, right = right ^ _f(left, r), left\n    return (left << HALF) | right\n\nprint([encode_base62(scramble(i), 7) for i in (1, 2, 3)])    # consecutive ids, unrelated-looking codes\nassert all(unscramble(scramble(i)) == i for i in range(2000))\nassert len({scramble(i) for i in range(20000)}) == 20000       # no two counters collide\nprint(\"ok\")"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "snowflake",
+      "kind": "how",
+      "title": "Snowflake-style unique IDs",
+      "level": "advanced",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "`04-unique-id-generator/SOLUTION.md` designs IDs that are unique across machines **without a network call per ID**. The layout uses 63 payload bits so the value stays a positive signed 64-bit integer:\n\n- 41 bits: milliseconds since a custom epoch (2^41 ms is about 69.7 years)\n- 5 bits: region (32 regions)\n- 7 bits: worker (128 per region)\n- 10 bits: sequence (1,024 IDs per millisecond per worker)\n\nOne worker can therefore generate 1.024 million IDs per second."
+        },
+        {
+          "t": "diagram",
+          "title": "The 63-bit ID layout",
+          "direction": "LR",
+          "nodes": [
+            {
+              "id": "ts",
+              "label": "Timestamp (41 bits)",
+              "detail": "Milliseconds since the custom epoch; makes IDs roughly time-ordered.",
+              "group": "time"
+            },
+            {
+              "id": "region",
+              "label": "Region (5 bits)",
+              "detail": "Identifies one of 32 regions.",
+              "group": "id"
+            },
+            {
+              "id": "worker",
+              "label": "Worker (7 bits)",
+              "detail": "Identifies one of 128 workers in the region; assigned by a lease.",
+              "group": "id"
+            },
+            {
+              "id": "seq",
+              "label": "Sequence (10 bits)",
+              "detail": "Counts IDs issued within the same millisecond by the same worker.",
+              "group": "counter"
+            },
+            {
+              "id": "out",
+              "label": "63-bit ID",
+              "detail": "Packed as (timestamp << 22) | (region << 17) | (worker << 10) | sequence.",
+              "group": "result"
+            }
+          ],
+          "edges": [
+            [
+              "ts",
+              "out",
+              "<< 22"
+            ],
+            [
+              "region",
+              "out",
+              "<< 17"
+            ],
+            [
+              "worker",
+              "out",
+              "<< 10"
+            ],
+            [
+              "seq",
+              "out",
+              "low bits"
+            ]
+          ]
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import threading\n\nEPOCH_MS = 1_767_225_600_000       # 2026-01-01T00:00:00Z in milliseconds\nTS_SHIFT, REGION_SHIFT, WORKER_SHIFT = 22, 17, 10\nMAX_SEQ = 1023                     # 10 bits\n\nclass Snowflake:\n    def __init__(self, region, worker, clock_ms, max_rollback_ms=5):\n        assert 0 <= region < 32 and 0 <= worker < 128      # 5 and 7 bits\n        self.region, self.worker, self.clock_ms = region, worker, clock_ms\n        self.max_rollback_ms = max_rollback_ms\n        self.last, self.seq = -1, 0\n        self.lock = threading.Lock()                       # timestamp and sequence move together\n\n    def next_id(self):\n        with self.lock:\n            now = self.clock_ms()\n            if now < self.last:\n                if self.last - now > self.max_rollback_ms:\n                    raise RuntimeError(\"clock moved back too far; refusing to generate\")\n                now = self.last                            # small rollback: stay on the last timestamp\n            if now == self.last:\n                if self.seq == MAX_SEQ:                    # out of sequence numbers this millisecond\n                    while now <= self.last:                # wait for the next millisecond, never wrap\n                        now = max(self.clock_ms(), self.last + 1)\n                    self.seq = 0\n                else:\n                    self.seq += 1\n            else:\n                self.seq = 0\n            self.last = now\n            return (((now - EPOCH_MS) << TS_SHIFT) | (self.region << REGION_SHIFT)\n                    | (self.worker << WORKER_SHIFT) | self.seq)\n\ndef inspect(i):                    # diagnostic decoding only; never trust IDs for authorization\n    return {\"ms\": ((i >> 22) & ((1 << 41) - 1)) + EPOCH_MS, \"region\": (i >> 17) & 0x1F,\n            \"worker\": (i >> 10) & 0x7F, \"seq\": i & 0x3FF}\n\nt = [EPOCH_MS + 1000]\nsf = Snowflake(region=3, worker=9, clock_ms=lambda: t[0])\na, b = sf.next_id(), sf.next_id()\nprint(inspect(a))                  # region 3, worker 9, seq 0\nprint(b == a + 1)                  # True: same millisecond, next sequence number\nt[0] += 1\nprint(inspect(sf.next_id())[\"seq\"])        # 0: new millisecond resets the sequence\nt[0] -= 3                                  # a small clock step backwards\nprint(sf.next_id() > b)                    # True: logical time keeps IDs increasing\nt[0] -= 100                                # a large step backwards\ntry:\n    sf.next_id()\nexcept RuntimeError:\n    print(\"refused\")                       # refused",
+          "caption": "A Snowflake-style generator following the repo's bit layout, with clock-rollback handling"
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "text": "I used the repo's shifts (22, 17, 10), masks and limits, and checked that the largest possible value stays below 2^63, that 2^41 ms is 69.7 years, and that 128 workers at 1,024 IDs per millisecond is about 131 million IDs per second per region, as the repo says.",
+          "title": "Checked against the repo"
+        },
+        {
+          "t": "expand",
+          "title": "Worker leases and clock rollback in the repo's design",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "Worker IDs are allocated through **leases** in a small consensus-backed registry (the notes mention etcd, ZooKeeper or a transactional database). Each reassignment increments a **fencing epoch**, and a worker must stop generating before its lease expires. On clock rollback the repo says: small rollbacks hold logical time at the last timestamp and use the remaining sequence; large rollbacks stop generation and alert; if the sequence runs out while the clock is behind, wait and never wrap. IDs from one worker are strictly increasing, but IDs across workers are only roughly ordered."
+            }
+          ]
+        },
+        {
+          "t": "reveal",
+          "prompt": "Why must the timestamp and the sequence be updated together under one lock?",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "If two threads read the same millisecond and both took `sequence = 0`, they would produce the same ID. The repo's rule: never generate `sequence = 0` twice for the same worker and millisecond. Use a mutex, a compare-and-swap on packed state, or a single-threaded generator."
+            }
+          ],
+          "hint": "What if two requests arrive in the same millisecond?"
+        }
+      ]
+    },
+    {
+      "id": "redirect",
+      "kind": "how",
+      "title": "The redirect: 301 or 302?",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The repo's API: `GET /{alias}` returns a redirect, and the solution picks **302 by default** because destinations may later be disabled or edited, while a permanent 301 can be cached beyond the service's control and makes revocation harder. It also sends `Cache-Control: private, no-store`. The README mentions both 302 and 307."
+        },
+        {
+          "t": "compare",
+          "title": "Redirect status codes",
+          "columns": [
+            "301 Moved Permanently",
+            "302 Found",
+            "307 Temporary Redirect"
+          ],
+          "rows": [
+            {
+              "label": "Meaning",
+              "cells": [
+                "The target moved for good",
+                "The target is temporarily elsewhere",
+                "Like 302, but the client must repeat the same HTTP method"
+              ]
+            },
+            {
+              "label": "Browser caching (typical)",
+              "cells": [
+                "May be cached for a long time",
+                "Not cached unless headers allow it",
+                "Not cached unless headers allow it"
+              ]
+            },
+            {
+              "label": "Effect on this service",
+              "cells": [
+                "Later visits may skip the shortener, so clicks go uncounted and a disabled link may keep working in that browser",
+                "Every visit reaches the service, so it can count, disable or change the link",
+                "Same as 302 for GET links"
+              ]
+            },
+            {
+              "label": "Choose when",
+              "cells": [
+                "The mapping will never change and you do not need analytics or revocation",
+                "Default for a shortener (the repo's choice)",
+                "When non-GET methods must be preserved"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "text": "The repo itself states the 301 caching and revocation reasoning. The 'typical browser behaviour' cells and the 307 method rule are standard HTTP semantics that I did not test in this lesson.",
+          "title": "Origin of these claims"
+        },
+        {
+          "t": "reveal",
+          "prompt": "Product asks: 'Please switch to 301 so we save server load and SEO value counts.' How do you respond?",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "Explain the trade-off. 301 reduces repeat traffic but loses visibility (clicks go uncounted), makes disabling links unreliable for browsers that cached the redirect, and the repo's 60-second revocation requirement would break. If the business accepts those costs for some links, offer 301 as an opt-in per link rather than the default."
+            }
+          ],
+          "hint": "Think about the repo's 60-second revocation requirement."
+        }
+      ]
+    },
+    {
+      "id": "read-path",
+      "kind": "how",
+      "title": "Storage, caching and the read path",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The data model is addressed by alias, so the redirect path needs no secondary lookup: `Link(alias PK, destination, owner_id, status, created_at, expires_at, version)`. The repo recommends a replicated key-value store partitioned by a hash of the alias, with Redis as a disposable cache-aside layer. For a relational MVP it suggests a managed SQL table with a **unique index on alias** and no cache until measurements demand one."
+        },
+        {
+          "t": "stepper",
+          "title": "Redirect request, step by step",
+          "diagram": {
+            "direction": "LR",
+            "nodes": [
+              {
+                "id": "edge",
+                "label": "Edge",
+                "detail": "Validates and rate-limits.",
+                "group": "edge"
+              },
+              {
+                "id": "redirect",
+                "label": "Redirect service",
+                "detail": "Runs the lookup logic.",
+                "group": "app"
+              },
+              {
+                "id": "cache",
+                "label": "Redis",
+                "detail": "Holds active mappings and short negative entries.",
+                "group": "store"
+              },
+              {
+                "id": "store",
+                "label": "Link store",
+                "detail": "The authoritative, durable data.",
+                "group": "store"
+              },
+              {
+                "id": "events",
+                "label": "Event log",
+                "detail": "Receives click events asynchronously.",
+                "group": "async"
+              }
+            ],
+            "edges": [
+              [
+                "edge",
+                "redirect"
+              ],
+              [
+                "redirect",
+                "cache"
+              ],
+              [
+                "redirect",
+                "store"
+              ],
+              [
+                "redirect",
+                "events"
+              ]
+            ]
+          },
+          "steps": [
+            {
+              "title": "Validate the alias",
+              "text": "The edge checks the alias shape and blocks obvious abuse before any application work.",
+              "highlight": [
+                "edge"
+              ]
+            },
+            {
+              "title": "Look in the cache",
+              "text": "The redirect service checks Redis (and a tiny in-process cache for the hottest links).",
+              "highlight": [
+                "redirect",
+                "cache"
+              ]
+            },
+            {
+              "title": "On a miss, read the store",
+              "text": "One consistent primary-key read from the link store. A missing alias is negatively cached for roughly 10 to 30 seconds.",
+              "highlight": [
+                "redirect",
+                "store"
+              ]
+            },
+            {
+              "title": "Fill the cache",
+              "text": "Active mappings go into Redis with a TTL of about 15 minutes plus random jitter, capped at the link's expiry.",
+              "highlight": [
+                "redirect",
+                "cache"
+              ]
+            },
+            {
+              "title": "Verify and redirect",
+              "text": "Check status and expiry on every request, return 302, and publish a click event without blocking.",
+              "highlight": [
+                "redirect",
+                "events"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import secrets\n\nALPHABET = \"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz\"\ndef encode_base62(n, width=0):\n    out = []\n    while n > 0:\n        n, r = divmod(n, 62)\n        out.append(ALPHABET[r])\n    return (\"\".join(reversed(out)) or \"0\").rjust(width, \"0\")\n\nclass LinkStore:                     # stands in for the durable key-value store\n    def __init__(self):\n        self.rows = {}\n    def put_if_absent(self, alias, link):      # must be atomic in a real store\n        if alias in self.rows:\n            return False\n        self.rows[alias] = link\n        return True\n    def get(self, alias):\n        return self.rows.get(alias)\n\nclass Shortener:\n    def __init__(self, store, clock, random_alias=None):\n        self.store, self.clock = store, clock\n        self.cache = {}              # alias -> (link or None, expires_at); None is a negative entry\n        self.db_reads = 0\n        self.random_alias = random_alias or (lambda: encode_base62(secrets.randbits(64), 11))\n\n    def create(self, destination, custom_alias=None, max_attempts=5):\n        if not destination.startswith((\"http://\", \"https://\")):\n            return 422, None                             # only http and https\n        link = {\"destination\": destination, \"status\": \"ACTIVE\"}\n        if custom_alias:                                 # a custom collision is a user-visible 409\n            return (201, custom_alias) if self.store.put_if_absent(custom_alias, link) else (409, None)\n        for _ in range(max_attempts):                    # a random collision is retried silently\n            alias = self.random_alias()\n            if self.store.put_if_absent(alias, link):\n                return 201, alias\n        return 503, None\n\n    def resolve(self, alias):\n        hit = self.cache.get(alias)\n        if hit and hit[1] > self.clock():\n            link = hit[0]                                # cache hit (possibly a negative hit)\n        else:\n            self.db_reads += 1                           # miss: one primary-key read\n            link = self.store.get(alias)\n            ttl = 20 if link is None else 600            # short negative cache, longer positive\n            self.cache[alias] = (link, self.clock() + ttl)\n        if link is None:\n            return 404, None\n        if link[\"status\"] != \"ACTIVE\":\n            return 410, None\n        return 302, link[\"destination\"]                  # 302 keeps the service in control\n\nnow = [0.0]\nsvc = Shortener(LinkStore(), lambda: now[0])\nstatus, alias = svc.create(\"https://example.com/a\")\nprint(status, len(alias))                                # 201 11\nprint(svc.resolve(alias)[0], svc.resolve(alias)[0], svc.db_reads)   # 302 302 1  (second call was a cache hit)\nprint(svc.resolve(\"missing\"), svc.resolve(\"missing\"), svc.db_reads)  # (404, None) (404, None) 2\nprint(svc.create(\"ftp://x\"))                                          # (422, None)\nprint(svc.create(\"https://e.com\", custom_alias=\"docs\"), svc.create(\"https://f.com\", custom_alias=\"docs\"))\n# (201, 'docs') (409, None)\n\npicks = iter([\"dup\", \"dup\", \"fresh\"])            # force a random collision\nsvc2 = Shortener(LinkStore(), lambda: 0.0, random_alias=lambda: next(picks))\nprint(svc2.create(\"https://one.com\"), svc2.create(\"https://two.com\"))   # (201, 'dup') (201, 'fresh')",
+          "caption": "A runnable sketch of create (conditional insert, retry, 409) and resolve (cache, negative cache, 302 or 410)"
+        },
+        {
+          "t": "demo",
+          "id": "lru-cache"
+        },
+        {
+          "t": "callout",
+          "tone": "tip",
+          "text": "Three details from the repo that interviewers like: **TTL jitter** so many keys do not expire together; **request coalescing** so one expired hot key causes one database read instead of thousands; and **versioned cache entries** so a delayed invalidation for version 3 cannot delete a freshly cached version 4."
+        },
+        {
+          "t": "reveal",
+          "prompt": "Why is the negative-cache TTL only 10 to 30 seconds, not 15 minutes?",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "A missing alias can be created at any moment. A long negative TTL would make a brand-new link look broken. A short one still protects the database from repeated lookups of aliases that never exist (typos, scans)."
+            }
+          ],
+          "hint": "What happens if a user creates a link right after someone requested it?"
+        }
+      ]
+    },
+    {
+      "id": "scale",
+      "kind": "how",
+      "title": "Scaling, reliability and abuse",
+      "level": "advanced",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The repo's growth path: **Phase 1** one region, stateless service, a managed SQL table with a unique alias index, no cache. **Phase 2** add Redis, negative caching, TTL jitter and request coalescing; separate management and redirect deployments; add replicas and an asynchronous click-event log. **Phase 3** regional redirect fleets and read replicas, versioned invalidation, tested failover and abuse automation. It starts with a single write region so custom-alias uniqueness and failover stay correct."
+        },
+        {
+          "t": "compare",
+          "title": "Selected failure scenarios from the repo",
+          "columns": [
+            "Expected behaviour",
+            "Recovery"
+          ],
+          "rows": [
+            {
+              "label": "Redis unavailable",
+              "cells": [
+                "Redirects fall back to the link store with stricter rate limits",
+                "Replace cache nodes; warm only from real traffic"
+              ]
+            },
+            {
+              "label": "Cache stampede",
+              "cells": [
+                "Request coalescing allows one loader per alias",
+                "Add TTL jitter and monitor loader concurrency"
+              ]
+            },
+            {
+              "label": "Viral alias (hot key)",
+              "cells": [
+                "Cache replicas and an in-process hot cache absorb reads",
+                "Rate-limit abusive clients and add edge or cache capacity"
+              ]
+            },
+            {
+              "label": "Invalidation missed",
+              "cells": [
+                "The old mapping lives only until the bounded TTL",
+                "Replay the invalidation stream and repair caches"
+              ]
+            },
+            {
+              "label": "Whole write region fails",
+              "cells": [
+                "Cached and replicated redirects continue; creation may pause briefly",
+                "Fence the old primary and promote a designated region"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "md",
+          "text": "**Abuse and security** (repo): accept only http and https and reject credentials in URLs; rate-limit creation more aggressively than redirects; check blocklists asynchronously and support rapid blocking; prevent redirect loops; keep sensitive query strings out of logs; guard custom aliases against squatting and reserved words."
+        },
+        {
+          "t": "demo",
+          "id": "token-bucket"
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "text": "The token-bucket simulator above illustrates one common way to rate-limit creation; the repo asks for rate limiting but does not prescribe an algorithm.",
+          "title": "Supplement"
+        }
+      ]
+    },
+    {
+      "id": "mistakes",
+      "kind": "mistakes",
+      "title": "Common mistakes",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Frequent slips: skipping estimation, trusting a hash to be collision-free, using sequential public IDs, choosing 301 by default, letting analytics block the redirect, and forgetting to bound negative caching. The interactive list covers each one."
+        }
+      ]
+    },
+    {
+      "id": "best-practices",
+      "kind": "best-practices",
+      "title": "Best practices",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "- Start with requirements and numbers; write down your assumptions.\n- Let the **database enforce uniqueness** (put-if-absent or a unique index) instead of trusting generators.\n- Keep the redirect path tiny: cache, one key lookup, verify, respond.\n- Use 302 unless you can justify a permanent redirect; treat the cache as disposable.\n- Make analytics asynchronous and failure-tolerant.\n- State consumer rules for IDs: treat them as opaque, never infer authorization or business time from them (the repo says the same for Snowflake IDs).\n- Start simple (one region, SQL table) and add Redis and regions when measurements demand them."
+        }
+      ]
+    },
+    {
+      "id": "advanced",
+      "kind": "advanced",
+      "title": "Going deeper",
+      "level": "advanced",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "expand",
+          "title": "Range allocation: counters without a hot database row",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "Instead of hitting one counter per link, each app server asks an allocator for a **block** (for example 1,000 values) and serves them locally. This keeps codes short with little coordination. The costs are wasted values if a server dies mid-block and the allocator as a dependency; the repo lists range allocation in its alternatives table for ID generation."
+            }
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "Alternatives from the repo's ID generator notes",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "A database sequence is simple and strictly ordered but is a central dependency with a throughput ceiling. UUIDv4 needs no coordination but is 128 bits with poor index locality. UUIDv7 is time-ordered with no coordination but is still 128 bits and not a compact number. The repo's advice: use a database sequence or UUIDv7 first if they meet your throughput, size, privacy and index needs, and reach for Snowflake only when you need compact sortable IDs at high rate."
+            }
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "Multi-region aliases",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "At very large scale the repo suggests generated aliases can include region bits and be created locally without collision. Custom aliases still need one globally consistent namespace or a designated home region, and on regional failover you promote a region using database fencing so two writers cannot both claim the same custom alias."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "related",
+      "kind": "related",
+      "title": "Related topics",
+      "level": "beginner",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "A URL shortener builds on *Design Workflow* (requirements first) and *Database Design* (keys and indexes). Next, *Rate Limiter* covers the token bucket, and *Scalability and Caching* goes deeper on cache layers and hot keys."
+        }
+      ]
+    }
+  ],
+  "mistakes": [
+    {
+      "id": "m1",
+      "title": "Trusting a hash to be unique",
+      "wrong": "Take the first 7 characters of a hash and use them as the code.",
+      "why": "Truncated hashes collide as the space fills, and a plain insert silently overwrites the other URL's mapping.",
+      "fix": "Insert with put-if-absent; on a collision retry with a salt or a new random value (and decide how a repeated URL is handled)."
+    },
+    {
+      "id": "m2",
+      "title": "Sequential public IDs",
+      "wrong": "A counter encoded in base62 is fine as a public code.",
+      "why": "Anyone can enumerate every link by counting.",
+      "fix": "Scramble the counter with a reversible permutation, or use random aliases."
+    },
+    {
+      "id": "m3",
+      "title": "Defaulting to 301",
+      "wrong": "Permanent redirects are always faster and better.",
+      "why": "Browsers can cache them, so clicks go unseen and disabled links keep working for those users.",
+      "fix": "Default to 302; offer 301 per link when the mapping is truly permanent."
+    },
+    {
+      "id": "m4",
+      "title": "Blocking the redirect on analytics",
+      "wrong": "Increment a click counter synchronously on every redirect.",
+      "why": "A viral link turns the counter into a write hot spot, and an analytics outage becomes a redirect outage.",
+      "fix": "Publish a click event asynchronously and tolerate loss."
+    },
+    {
+      "id": "m5",
+      "title": "Caching 'not found' for too long",
+      "wrong": "A long negative TTL protects the database best.",
+      "why": "A link created a moment later looks broken until the entry expires.",
+      "fix": "Keep negative TTLs to about 10 to 30 seconds."
+    }
+  ],
+  "quiz": [
+    {
+      "id": "q1",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "A 301 redirect can be cached by browsers beyond the shortener's control, which makes disabling a link harder.",
+      "answer": true,
+      "explain": "This is the repo's reason for defaulting to 302: a cached permanent redirect may keep sending users to the destination after the link is disabled.",
+      "hint": "Who controls a browser's cache?"
+    },
+    {
+      "id": "q2",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "How many base62 characters are needed to represent any unsigned 64-bit value?",
+      "options": [
+        "8",
+        "10",
+        "11",
+        "12"
+      ],
+      "answer": 2,
+      "explain": "62^10 is about 8.4 x 10^17, which is less than 2^64 (about 1.8 x 10^19), while 62^11 is about 5.2 x 10^19, which is larger. So 11 characters are needed.",
+      "wrong": {
+        "0": "62^8 is about 2.2 x 10^14, far below 2^64.",
+        "1": "62^10 is about 8.4 x 10^17, still below 2^64, so 10 characters cannot cover every 64-bit value.",
+        "3": "12 would work but is more than needed; 11 is the minimum."
+      },
+      "hint": "Compare 62^10 and 62^11 with 2^64."
+    },
+    {
+      "id": "q3",
+      "type": "mcq",
+      "kind": "code",
+      "difficulty": 2,
+      "prompt": "What does this print?",
+      "code": {
+        "lang": "python",
+        "code": "ALPHABET = \"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz\"\n\ndef encode_base62(n):\n    out = []\n    while n > 0:\n        n, r = divmod(n, 62)\n        out.append(ALPHABET[r])\n    return \"\".join(reversed(out)) or \"0\"\n\nprint(encode_base62(125))"
+      },
+      "options": [
+        "1Z",
+        "21",
+        "2Z",
+        "12"
+      ],
+      "answer": 1,
+      "explain": "125 = 2 x 62 + 1, so the base-62 digits are 2 and 1: the string is '21'.",
+      "wrong": {
+        "0": "Digit 'Z' is 35, which does not match the remainder.",
+        "2": "That would be 2 x 62 + 35 = 159.",
+        "3": "The digits would be reversed; the most significant digit comes first."
+      },
+      "hint": "Divide 125 by 62 and look at the quotient and remainder."
+    },
+    {
+      "id": "q4",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 2,
+      "prompt": "Under the repo's assumptions (100 million new links per month, 100 reads per write), what is the average read rate?",
+      "options": [
+        "About 3,900 per second",
+        "About 39 per second",
+        "About 390 per second",
+        "About 39,000 per second"
+      ],
+      "answer": 0,
+      "explain": "Writes average 100,000,000 / (30 x 86,400) = 38.6 per second. Times 100 reads per write is about 3,900 reads per second.",
+      "wrong": {
+        "1": "That is roughly the write rate, not the read rate.",
+        "2": "That would be 10 reads per write.",
+        "3": "39,000 is the repo's peak read rate (10x the average), not the average."
+      },
+      "hint": "Compute writes per second first, then multiply by 100."
+    },
+    {
+      "id": "q5",
+      "type": "multi",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "Select the true drawbacks of using a plain auto-increment counter encoded in base62 as the short code.",
+      "options": [
+        "It needs a central counter or range allocator",
+        "Consecutive codes are guessable unless obfuscated",
+        "Base62 cannot represent large integers",
+        "It will produce frequent collisions"
+      ],
+      "answer": [
+        0,
+        1
+      ],
+      "explain": "A central counter or range allocator is a coordination point, and sequential codes can be enumerated unless scrambled. Base62 can encode any counter value, and a unique counter never collides.",
+      "wrong": {
+        "2": "Base62 can represent any non-negative integer.",
+        "3": "A unique counter never repeats, so there are no collisions."
+      },
+      "hint": "Think about who owns the counter, and what an attacker can do with 1, 2, 3."
+    },
+    {
+      "id": "q6",
+      "type": "mcq",
+      "kind": "debug",
+      "difficulty": 3,
+      "prompt": "Two different URLs sometimes end up with the same short code, and one link then redirects to the wrong site. What is the bug and fix?",
+      "code": {
+        "lang": "python",
+        "code": "import hashlib\n\ndef shorten(url, store):\n    n = int.from_bytes(hashlib.sha256(url.encode()).digest(), \"big\")\n    code = encode_base62(n % 62**7, 7)\n    store[code] = url\n    return code"
+      },
+      "options": [
+        "The hash is too fast; use a slower hash",
+        "Use a longer URL as input to the hash",
+        "Store the code in uppercase",
+        "The write overwrites existing codes; use put-if-absent and retry on a collision"
+      ],
+      "answer": 3,
+      "explain": "`store[code] = url` overwrites whatever URL already owned that code. Truncating a hash makes collisions inevitable at scale, so the write must be a put-if-absent, and on conflict you retry with a salt (reusing the code only if the same URL owns it).",
+      "wrong": {
+        "0": "Hash speed is unrelated to collisions.",
+        "1": "The input is not the problem; truncating the output to 7 base62 characters is.",
+        "2": "Case does not affect collisions."
+      },
+      "hint": "What happens if `code` already exists in store?"
+    },
+    {
+      "id": "q7",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 3,
+      "prompt": "With the repo's Snowflake-style design, IDs generated on different workers are totally ordered by the real time they were created.",
+      "answer": false,
+      "explain": "False. IDs from one worker are strictly increasing, but across workers they are only roughly ordered because clocks are skewed; the repo says to use event time plus a tie-breaker or an ordered log when business order matters.",
+      "hint": "Do two machines share exactly the same clock?"
+    },
+    {
+      "id": "q8",
+      "type": "short",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "In the repo's redirect logic, which HTTP status code is returned for a link that exists but is disabled or expired?",
+      "accept": [
+        "410",
+        "gone"
+      ],
+      "modelAnswer": "410 Gone",
+      "explain": "The repo's resultFromLink returns Gone, which is HTTP 410, when the status is not ACTIVE or the expiry has passed. A missing alias is NotFound (404).",
+      "hint": "It is not 404; the link did exist."
+    },
+    {
+      "id": "q9",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 3,
+      "prompt": "A celebrity shares one short link and a single alias receives tens of thousands of requests per second. Which combination best protects the link store?",
+      "options": [
+        "Partition the link table by alias hash more finely",
+        "Cache replicas, an in-process hot cache and request coalescing",
+        "Increase the TTL of negative cache entries",
+        "Switch the redirect to 301 for all links"
+      ],
+      "answer": 1,
+      "explain": "Replicated cache entries absorb the reads, a tiny in-process cache avoids even the cache round trip, and request coalescing means one expired entry causes one database read, which are the repo's hot-key defences.",
+      "wrong": {
+        "0": "A single alias always lands on one partition, so finer partitioning does not help a hot key.",
+        "2": "Negative cache TTLs affect missing aliases, not a popular existing one.",
+        "3": "A blanket switch to 301 sacrifices revocation and analytics for every link."
+      },
+      "hint": "One key means partitioning by alias hash cannot spread the load."
+    },
+    {
+      "id": "q10",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 3,
+      "prompt": "Why does the design cap negative-cache entries at roughly 10 to 30 seconds?",
+      "options": [
+        "Redis cannot store entries longer than 30 seconds",
+        "Negative entries use more memory than positive ones",
+        "A newly created alias should become reachable quickly",
+        "The cache would otherwise exceed its size limit"
+      ],
+      "answer": 2,
+      "explain": "A missing alias can be created at any time, and a long negative entry would make a brand-new link appear not to exist. A short entry still shields the database from repeated lookups of missing aliases.",
+      "wrong": {
+        "0": "Redis can store entries for much longer.",
+        "1": "Memory use is not the reason.",
+        "3": "Size limits are handled by eviction, not by this TTL."
+      },
+      "hint": "What if the alias is created right after being looked up?"
+    },
+    {
+      "id": "q11",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "Why does the repo use 11 random base62 characters rather than 7?",
+      "options": [
+        "Seven characters cannot be URL-safe",
+        "Birthday collisions become material at billion-link scale in a 7-character space",
+        "Seven characters cannot encode a number",
+        "Shorter codes are slower to look up"
+      ],
+      "answer": 1,
+      "explain": "Seven random characters give about 3.5 trillion combinations, but with billions of links the birthday collision chance becomes material, so the repo uses 11 characters for a negligible collision rate (and still checks with put-if-absent).",
+      "wrong": {
+        "0": "Base62 characters are URL-safe at any length.",
+        "2": "Seven characters can encode numbers up to about 3.5 trillion.",
+        "3": "Length does not change lookup speed in a key-value store."
+      },
+      "hint": "Think about the birthday problem at billions of links."
+    }
+  ],
+  "exercises": [
+    {
+      "id": "e1",
+      "title": "Implement base62",
+      "difficulty": 1,
+      "kind": "implementation",
+      "objective": "Write encode and decode and verify the 64-bit length claim.",
+      "concepts": [
+        "base62",
+        "number systems"
+      ],
+      "statement": "Implement `encode_base62(n)` and `decode_base62(s)` using the alphabet `0-9A-Za-z` (digits first, then uppercase, then lowercase). Zero encodes as `\"0\"`. Show that a full 64-bit value needs 11 characters.",
+      "starter": {
+        "lang": "python",
+        "code": "ALPHABET = \"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz\"\n\ndef encode_base62(n):\n    pass\n\ndef decode_base62(s):\n    pass\n\nassert encode_base62(0) == \"0\"\nassert encode_base62(61) == \"z\"\nassert encode_base62(62) == \"10\"\nassert decode_base62(encode_base62(123456789)) == 123456789\nassert len(encode_base62(2**64 - 1)) == 11"
+      },
+      "hints": [
+        "Repeatedly divide by 62 and collect remainders.",
+        "The remainders come out least significant digit first, so reverse them.",
+        "Decoding is `n = n * 62 + digit_value` for each character."
+      ],
+      "expected": "The asserts pass.",
+      "checklist": [
+        "Zero is handled",
+        "Digits are reversed correctly",
+        "decode(encode(n)) equals n",
+        "64-bit values give length 11"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "ALPHABET = \"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz\"\n\ndef encode_base62(n):\n    if n < 0:\n        raise ValueError(\"n must be non-negative\")\n    out = []\n    while n > 0:\n        n, r = divmod(n, 62)\n        out.append(ALPHABET[r])\n    return \"\".join(reversed(out)) or \"0\"\n\ndef decode_base62(s):\n    n = 0\n    for ch in s:\n        n = n * 62 + ALPHABET.index(ch)\n    return n\n\nassert encode_base62(0) == \"0\"\nassert encode_base62(61) == \"z\"\nassert encode_base62(62) == \"10\"\nassert decode_base62(encode_base62(123456789)) == 123456789\nassert len(encode_base62(2**64 - 1)) == 11\nprint(\"ok\")"
+        }
+      ],
+      "explanation": "Base62 is just positional notation with a 62-symbol alphabet. Divmod peels digits from the right; decoding rebuilds the number from the left.",
+      "extra": "Add a `width` argument that left-pads with zeros, then write a property test with random values."
+    },
+    {
+      "id": "e2",
+      "title": "Fix the hash collision bug",
+      "difficulty": 2,
+      "kind": "debug",
+      "objective": "Detect collisions with a conditional insert and retry with a salt.",
+      "concepts": [
+        "hash collisions",
+        "put-if-absent",
+        "salting"
+      ],
+      "statement": "This `shorten` truncates a SHA-256 hash to 2 characters (3,844 codes) and overwrites on collision, so some links point to the wrong URL. Fix it so every URL keeps its own code, and the same URL always gets the same code back. (The tiny length is only to make collisions easy to see.)",
+      "starter": {
+        "lang": "python",
+        "code": "import hashlib\n\nALPHABET = \"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz\"\ndef encode_base62(n, width=0):\n    out = []\n    while n > 0:\n        n, r = divmod(n, 62)\n        out.append(ALPHABET[r])\n    return (\"\".join(reversed(out)) or \"0\").rjust(width, \"0\")\n\ndef shorten(url, store, length=2):\n    n = int.from_bytes(hashlib.sha256(url.encode()).digest(), \"big\")\n    code = encode_base62(n % 62**length, length)\n    store[code] = url                      # BUG: silently overwrites another URL's code\n    return code\n\nstore = {}\nurls = [f\"https://example.com/page/{i}\" for i in range(300)]\ncodes = [shorten(u, store) for u in urls]\nassert all(store[c] == u for c, u in zip(codes, urls)), \"some code now points to the wrong URL\""
+      },
+      "hints": [
+        "What should happen when the code is already in the store?",
+        "Is the existing owner the same URL?",
+        "Add an attempt number to the hashed input to get a different code."
+      ],
+      "expected": "All 300 links resolve to their own URL and the codes are distinct.",
+      "checklist": [
+        "Collision detected before writing",
+        "Retry uses a different salt",
+        "Same URL gets the same code",
+        "Bounded number of attempts"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import hashlib\n\nALPHABET = \"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz\"\ndef encode_base62(n, width=0):\n    out = []\n    while n > 0:\n        n, r = divmod(n, 62)\n        out.append(ALPHABET[r])\n    return (\"\".join(reversed(out)) or \"0\").rjust(width, \"0\")\n\ndef shorten(url, store, length=2):\n    for attempt in range(20):\n        n = int.from_bytes(hashlib.sha256(f\"{url}#{attempt}\".encode()).digest(), \"big\")\n        code = encode_base62(n % 62**length, length)\n        owner = store.get(code)\n        if owner is None:\n            store[code] = url\n            return code\n        if owner == url:\n            return code\n    raise RuntimeError(\"no free code\")\n\nstore = {}\nurls = [f\"https://example.com/page/{i}\" for i in range(300)]\ncodes = [shorten(u, store) for u in urls]\nassert all(store[c] == u for c, u in zip(codes, urls))\nassert len(set(codes)) == 300\nprint(\"ok\")"
+        }
+      ],
+      "explanation": "The conditional write turns a silent overwrite into an observable collision. The attempt number in the hashed input gives each retry a fresh candidate, and checking the owner preserves the 'same URL, same code' property.",
+      "extra": "With 3,844 codes, what happens when you shorten 3,844 distinct URLs? Why does the bounded retry eventually fail, and what would you change in production?"
+    },
+    {
+      "id": "e3",
+      "title": "Re-estimate for a bigger service",
+      "difficulty": 2,
+      "kind": "scenario",
+      "objective": "Redo the capacity estimate with different assumptions and choose a code length.",
+      "concepts": [
+        "estimation",
+        "alias space"
+      ],
+      "statement": "New assumptions: 500 million new links per month, 50 reads per write, 500 bytes per record, 5 years of retention, 3 replicas. Compute average writes/s, average reads/s, total records, raw and replicated storage, and decide between 6, 7 and 8 base62 characters for random aliases. Justify the choice.",
+      "hints": [
+        "Writes per second = links per month / (30 x 86,400).",
+        "Records over 5 years = per month x 12 x 5.",
+        "Compare records to 62^length: how full is the space?"
+      ],
+      "expected": "About 193 writes/s, 9,645 reads/s, 30 billion records, about 15 TB raw and 45 TB replicated.",
+      "checklist": [
+        "Numbers computed with stated assumptions",
+        "I compared fill ratio for each length",
+        "My choice mentions collision retries"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import math\n\nnew_links_per_month = 500_000_000\nreads_per_write = 50\nrecord_bytes = 500\nyears = 5\nreplicas = 3\n\nwrites_per_s = new_links_per_month / (30 * 86_400)\nreads_per_s = writes_per_s * reads_per_write\nrecords = new_links_per_month * 12 * years\nraw_tb = records * record_bytes / 1e12\n\nprint(f\"writes/s {writes_per_s:.0f}, reads/s {reads_per_s:,.0f}\")\nprint(f\"records {records:,}, raw {raw_tb:.0f} TB, x{replicas} = {raw_tb * replicas:.0f} TB\")\n\nfor length in (6, 7, 8):\n    space = 62 ** length\n    fill = records / space\n    print(length, f\"space {space:.2e}\", f\"fill {fill:.4%}\")\nneeded = math.ceil(math.log(records, 62))\nprint(\"minimum length just to hold the records:\", needed)\nassert round(writes_per_s) == 193 and round(reads_per_s) == 9645\nassert records == 30_000_000_000 and round(raw_tb) == 15"
+        },
+        {
+          "t": "md",
+          "text": "Fill ratios: 6 characters is about 53%, which is far too full for random aliases (most inserts would collide). 7 characters is about 0.85%: random aliases work with put-if-absent retries. 8 characters is about 0.014%. A 7-character code with conditional insert is a reasonable choice; the repo's 11-character scheme is the safe option if length does not matter."
+        }
+      ],
+      "explanation": "The estimate starts from the same formula as the repo. Code length is a collision-probability decision: records divided by alias space is the chance that a fresh random alias is already taken.",
+      "extra": "How would your answer change if you used counters instead of random aliases?"
+    },
+    {
+      "id": "e4",
+      "title": "Build and test an ID generator",
+      "difficulty": 3,
+      "kind": "implementation",
+      "objective": "Handle sequence exhaustion and clock rollback in a Snowflake-style generator.",
+      "concepts": [
+        "snowflake",
+        "sequence",
+        "clock rollback"
+      ],
+      "statement": "The starter generator never handles sequence overflow or a clock that moves backwards. Fix it so that: (1) 10,000 IDs from each of two workers are all unique, (2) IDs from one worker increase, (3) a backwards clock raises an error. The layout is 41-bit time | 10-bit worker | 12-bit sequence.",
+      "starter": {
+        "lang": "python",
+        "code": "EPOCH = 1_000\nclass Gen:\n    def __init__(self, worker, clock):\n        self.worker, self.clock = worker, clock\n        self.last, self.seq = -1, 0\n    def next_id(self):\n        now = self.clock()\n        if now == self.last:\n            self.seq += 1               # BUG: never checks for 12-bit overflow or a backwards clock\n        else:\n            self.seq = 0\n        self.last = now\n        return ((now - EPOCH) << 22) | (self.worker << 12) | self.seq"
+      },
+      "hints": [
+        "The sequence has 12 bits, so it overflows after 4,096 values within one millisecond.",
+        "When it overflows, wait until the clock moves past the last millisecond; do not wrap.",
+        "If now is less than last, refuse to generate."
+      ],
+      "expected": "The tests in the solution pass: unique IDs, increasing per worker, and an error on rollback.",
+      "checklist": [
+        "Overflow waits for the next millisecond",
+        "Rollback raises an error",
+        "Uniqueness and ordering are asserted"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "EPOCH = 1_000\nclass Gen:\n    \"\"\"Minimal Snowflake-style generator: 41-bit time | 10-bit worker | 12-bit sequence.\"\"\"\n    def __init__(self, worker, clock):\n        self.worker, self.clock = worker, clock\n        self.last, self.seq = -1, 0\n    def next_id(self):\n        now = self.clock()\n        if now < self.last:\n            raise RuntimeError(\"clock moved backwards\")\n        if now == self.last:\n            self.seq += 1\n            if self.seq == 4096:                 # 12 bits exhausted: wait for the next millisecond\n                while now <= self.last:\n                    now = self.clock()\n                self.seq = 0\n        else:\n            self.seq = 0\n        self.last = now\n        return ((now - EPOCH) << 22) | (self.worker << 12) | self.seq\n\nt = [EPOCH + 10]\nticks = [0]\ndef clock():\n    ticks[0] += 1\n    if ticks[0] % 50 == 0:\n        t[0] += 1                                  # time advances slowly, forcing sequence exhaustion\n    return t[0]\n\ng1, g2 = Gen(1, clock), Gen(2, clock)\nids = [g1.next_id() for _ in range(10_000)] + [g2.next_id() for _ in range(10_000)]\nassert len(set(ids)) == len(ids), \"duplicate id\"\nassert ids[:10_000] == sorted(ids[:10_000]), \"ids from one worker must increase\"\nt[0] -= 5\ntry:\n    g2.next_id()\n    raise SystemExit(\"should have refused\")\nexcept RuntimeError:\n    pass\nprint(\"ok\")"
+        }
+      ],
+      "explanation": "Uniqueness comes from the (worker, millisecond, sequence) triple, so you must never reuse a pair. When the sequence runs out, the only safe move is to wait for a new millisecond. The repo's more careful design tolerates tiny rollbacks with logical time; this exercise uses the stricter refuse-on-rollback rule.",
+      "extra": "Add the repo's small-rollback rule: hold logical time at the last timestamp for rollbacks up to 5 ms, refuse beyond that."
+    }
+  ],
+  "interview": [
+    {
+      "id": "i1",
+      "level": 1,
+      "type": "conceptual",
+      "question": "Walk me through the requirements and a quick capacity estimate for a URL shortener.",
+      "hint": "Functional, non-functional, then numbers.",
+      "answer": "**Functional:** create a short link for an http(s) URL, redirect, optional custom alias and expiry, owner can disable. **Non-functional:** redirects are highly available and fast (p99 under 100 ms in a region), creation can be slower, an acknowledged create is durable, a disabled link stops redirecting within about a minute.\n\n**Estimate** (say your assumptions): 100M new links per month is about 39 writes/s; with 100 reads per write that is about 3,900 reads/s, and about 39,000 at a 10x peak. At 1 KB per record, a year is about 1.2 TB (3.6 TB with three replicas). The system is read-heavy, so the cache and hot keys matter more than the database size.",
+      "keyPoints": [
+        "Functional and non-functional split",
+        "Stated assumptions",
+        "Writes per second and reads per second",
+        "Storage per year and replication",
+        "Read-heavy conclusion"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Jump straight to a hash function and a database.",
+          "why": "You have not established scale or constraints, so you cannot justify any choice."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What changes if reads per write are 1,000?",
+          "a": "Cache becomes essential: roughly 38,600 average reads/s, so nearly all reads come from cache or the edge."
+        },
+        {
+          "q": "How would you size the cache?",
+          "a": "Estimate the hot set (for example the top 20% of links by traffic) times the entry size, and add headroom; measure the hit ratio."
+        }
+      ]
+    },
+    {
+      "id": "i2",
+      "level": 1,
+      "type": "conceptual",
+      "question": "Should the redirect be a 301 or a 302?",
+      "hint": "What do you give up with a permanent redirect?",
+      "answer": "Default to **302**. A 301 may be cached by browsers for a long time, so later clicks skip the service: you lose click counts, and a disabled or edited link can keep redirecting for those users, which breaks a revocation requirement like 'within 60 seconds'. 301 is justified only when the mapping is permanent and you do not need analytics or revocation. A 307 is like 302 but forces the same HTTP method.",
+      "keyPoints": [
+        "302 by default",
+        "301 caching effects on analytics",
+        "Revocation",
+        "When 301 is acceptable",
+        "307 keeps the method"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Always use 301 because it is faster.",
+          "why": "It saves traffic but costs control: caching, analytics and revocation all suffer."
+        }
+      ],
+      "followups": [
+        {
+          "q": "Does 302 hurt SEO?",
+          "a": "Search engines generally treat 302 as temporary; if SEO value of the short link matters, discuss it with product. I have not tested this."
+        },
+        {
+          "q": "What Cache-Control would you send?",
+          "a": "The repo's solution sends `private, no-store` on the redirect response."
+        }
+      ]
+    },
+    {
+      "id": "i3",
+      "level": 2,
+      "type": "coding",
+      "question": "Implement base62 encode and decode. How long must a code be to cover 64-bit values?",
+      "hint": "Divide by 62 and map remainders to an alphabet.",
+      "answer": "```python\nALPHABET = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'\n\ndef encode(n):\n    out = []\n    while n > 0:\n        n, r = divmod(n, 62)\n        out.append(ALPHABET[r])\n    return ''.join(reversed(out)) or '0'\n\ndef decode(s):\n    n = 0\n    for ch in s:\n        n = n * 62 + ALPHABET.index(ch)\n    return n\n```\nLength: 62^10 < 2^64 < 62^11, so 11 characters are enough for any 64-bit value.",
+      "keyPoints": [
+        "Divmod loop",
+        "Reverse the digits",
+        "Zero edge case",
+        "Decode by Horner's rule",
+        "11 characters for 64 bits"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Use Python's `base64` module.",
+          "why": "Base64 uses 64 symbols and includes characters like `+` and `/` that are not URL-safe, and it encodes bytes rather than numbers."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What are the complexities?",
+          "a": "O(L) for L characters (about log base 62 of n)."
+        },
+        {
+          "q": "How do you avoid look-alike characters?",
+          "a": "Remove them from the alphabet (a base58-style alphabet) and accept a slightly longer code."
+        }
+      ]
+    },
+    {
+      "id": "i4",
+      "level": 2,
+      "type": "conceptual",
+      "question": "Compare ways to generate short codes: counter, hash, random, and Snowflake IDs.",
+      "hint": "Think collisions, predictability and coordination.",
+      "answer": "- **Random base62 (the repo's choice):** secure random 64-bit value, put-if-absent, retry on collision. No coordination, not guessable, 11 characters.\n- **Counter + base62:** shortest codes, no collisions, but needs a central counter or range allocator and must be scrambled to avoid enumeration.\n- **Hash + truncate:** same URL gives the same code, but truncation collides, so you need retries with a salt.\n- **Snowflake:** compact, time-sortable 63-bit numbers from time, region, worker and sequence; needs worker leases and clock monitoring.\n\nIn every case, let the database enforce uniqueness.",
+      "keyPoints": [
+        "Collision handling per approach",
+        "Predictability",
+        "Coordination needs",
+        "Length trade-off",
+        "Database enforces uniqueness"
+      ],
+      "commonWrong": [
+        {
+          "answer": "A good hash never collides, so no check is needed.",
+          "why": "Truncated hashes do collide; at billion-link scale it is a certainty."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How do you handle custom aliases?",
+          "a": "Same conditional insert after reserved-word and policy checks; on conflict return 409."
+        },
+        {
+          "q": "How would you prevent guessing with a counter?",
+          "a": "Apply a reversible scramble (such as a small Feistel permutation) before base62 encoding."
+        }
+      ]
+    },
+    {
+      "id": "i5",
+      "level": 2,
+      "type": "scenario",
+      "question": "A link is reported as malicious. How do you stop redirects to it within a minute even though you cache aggressively?",
+      "hint": "Source of truth, invalidation, version, TTL bound.",
+      "answer": "Write the new status (`DISABLED` or `BLOCKED`) to the source of truth with a version increment, then publish an **invalidation event** with the alias and new version. Redirect nodes delete cached entries whose version is older, and the cache TTL is the final safety bound if an event is missed. Because every redirect checks status and expiry, a correct cache entry cannot serve a disabled link once it is refreshed. Cache entries carry versions so a late invalidation cannot remove a newer mapping.",
+      "keyPoints": [
+        "Update the source of truth first",
+        "Versioned invalidation event",
+        "TTL as the safety net",
+        "Status checked on every redirect",
+        "Replay invalidations if missed"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Delete the key from Redis and finish.",
+          "why": "Other nodes' in-process caches and CDN caches may still hold it; you need an event plus a bounded TTL."
+        }
+      ],
+      "followups": [
+        {
+          "q": "Why a version number?",
+          "a": "Without it, a delayed invalidation of version 3 could delete a freshly cached version 4."
+        },
+        {
+          "q": "What status code do blocked links return?",
+          "a": "The repo's design returns Gone (410) for non-active links."
+        }
+      ]
+    },
+    {
+      "id": "i6",
+      "level": 3,
+      "type": "scenario",
+      "question": "Design a distributed unique ID generator for 10 million IDs per second across 32 regions.",
+      "hint": "Bits for time, region, worker and sequence.",
+      "answer": "Use a Snowflake-style 63-bit layout: 41 bits of milliseconds since a custom epoch (about 69.7 years), 5 bits region, 7 bits worker, 10 bits sequence (1,024 per millisecond per worker, about a million per second per worker). Workers get identities via leases from a consensus store with a fencing epoch; the hot path is local with no network call. Handle clock rollback: tolerate tiny rollbacks with logical time, refuse and alert on large ones, and never wrap the sequence. IDs are roughly ordered across workers, strictly ordered within one worker, and consumers must treat them as opaque.",
+      "keyPoints": [
+        "Bit layout and capacity",
+        "Worker leases and fencing",
+        "Local hot path",
+        "Clock rollback rules",
+        "Ordering guarantees"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Use the system clock and a random number.",
+          "why": "Random numbers in a small field collide; uniqueness must come from worker identity plus a never-reused (time, sequence) pair."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What if a worker crashes and restarts?",
+          "a": "It checkpoints the last timestamp and a lease quarantine prevents reuse of the identity while stale IDs might exist."
+        },
+        {
+          "q": "When would you not use Snowflake?",
+          "a": "If a database sequence or UUIDv7 meets your throughput, size and privacy needs; the repo recommends trying those first."
+        }
+      ]
+    },
+    {
+      "id": "i7",
+      "level": 3,
+      "type": "scenario",
+      "question": "The Redis cluster in front of the link store fails. What happens and what do you do?",
+      "hint": "The cache is disposable.",
+      "answer": "Because the database is authoritative and Redis is disposable, redirects keep working: the redirect service falls back to primary-key reads from the link store. That increases load and latency, so apply stricter rate limits and rely on request coalescing, an in-process hot cache and the edge to limit the stampede. Replace the cache nodes and warm them from real traffic rather than a bulk preload. Alert on cache error rate, hit ratio and database latency.",
+      "keyPoints": [
+        "Cache failure must not break correctness",
+        "Fallback to the store",
+        "Protect the store (rate limits, coalescing)",
+        "Warm from real traffic",
+        "Alerting"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Return errors until the cache is back.",
+          "why": "That violates the requirement that the redirect path stays usable without the cache."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How do you protect the database during the failover?",
+          "a": "Request coalescing per alias, an in-process cache for hot keys, and rate limits."
+        },
+        {
+          "q": "How do you test this?",
+          "a": "Fault-injection drills: take the cache down in staging and watch p99 latency and database load."
+        }
+      ]
+    },
+    {
+      "id": "i8",
+      "level": 2,
+      "type": "debugging",
+      "question": "Customers complain they got two different short links for one 'Create' click after a network timeout. How do you fix it?",
+      "hint": "The client retried. What does the server remember?",
+      "answer": "The client retried a non-idempotent POST. The repo's design requires an `Idempotency-Key` on creation: the server stores `(owner, key)` with a hash of the request and the response, returns the stored response for a repeat, and returns 409 if the same key arrives with a different request. In a relational first version the link and idempotency row share one transaction; with separate key-value tables a concurrent loser enqueues its orphan alias for cleanup and returns the winner's response.",
+      "keyPoints": [
+        "Idempotency key per logical create",
+        "Store the request hash and response",
+        "Same key and same request returns the original",
+        "Same key with a different body is 409",
+        "Orphan cleanup for key-value stores"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Deduplicate by destination URL.",
+          "why": "Two users, or one user with different options, can legitimately create separate links for the same URL."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How long do you keep idempotency records?",
+          "a": "Long enough to cover client retry windows; the repo's record has an expires_at field."
+        },
+        {
+          "q": "What if two identical requests race?",
+          "a": "One conditional insert wins; the other reads the winner's stored response."
+        }
+      ]
+    }
+  ],
+  "flashcards": [
+    {
+      "id": "f1",
+      "kind": "concept",
+      "front": "Repo's capacity estimate (100M links/month, 100 reads per write)",
+      "back": "About 38.6 writes/s and 3,900 reads/s average; peak about 386 and 39,000. About 1.2 TB per year (3.6 TB with 3 replicas)."
+    },
+    {
+      "id": "f2",
+      "kind": "concept",
+      "front": "Why 11 base62 characters for a 64-bit value",
+      "back": "62^10 < 2^64 < 62^11, so 11 characters cover every 64-bit value."
+    },
+    {
+      "id": "f3",
+      "kind": "concept",
+      "front": "How the repo avoids duplicate aliases",
+      "back": "Conditional insert (put-if-absent) with retry on collision; custom alias conflicts return 409."
+    },
+    {
+      "id": "f4",
+      "kind": "concept",
+      "front": "301 versus 302 for a shortener",
+      "back": "301 may be cached by browsers, hurting analytics and revocation. 302 keeps the service in control, so it is the default."
+    },
+    {
+      "id": "f5",
+      "kind": "concept",
+      "front": "Negative caching",
+      "back": "Cache 'alias not found' briefly (10 to 30 s in the repo) to protect the database, but short because the alias may be created soon."
+    },
+    {
+      "id": "f6",
+      "kind": "concept",
+      "front": "Hot key defences",
+      "back": "Cache replicas, a small in-process cache, request coalescing, and rate limiting abusive clients."
+    },
+    {
+      "id": "f7",
+      "kind": "concept",
+      "front": "Snowflake 63-bit layout (repo)",
+      "back": "41 bits timestamp, 5 bits region, 7 bits worker, 10 bits sequence: (ts << 22) | (region << 17) | (worker << 10) | seq."
+    },
+    {
+      "id": "f8",
+      "kind": "concept",
+      "front": "Snowflake clock-rollback rules (repo)",
+      "back": "Small rollback: hold logical time at the last timestamp. Large rollback: stop and alert. Sequence exhausted: wait for the next millisecond, never wrap."
+    },
+    {
+      "id": "f9",
+      "kind": "concept",
+      "front": "Why versioned cache entries",
+      "back": "So a delayed invalidation for an old version cannot delete a newer cached mapping."
+    },
+    {
+      "id": "f10",
+      "kind": "concept",
+      "front": "Counter-based IDs: pros and cons",
+      "back": "Compact and collision-free, but need coordination and obfuscation because consecutive codes are guessable."
+    },
+    {
+      "id": "f11",
+      "kind": "definition",
+      "front": "Put-if-absent",
+      "back": "An atomic write that succeeds only when the key is not present; the building block for collision-safe alias creation."
+    }
+  ]
+}

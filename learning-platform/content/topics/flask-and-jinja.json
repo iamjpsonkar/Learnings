@@ -1,0 +1,1119 @@
+{
+  "id": "flask-and-jinja",
+  "summary": "How a Flask app maps URLs to view functions and renders HTML with Jinja2: variables, expressions, filters, tests, macros and template inheritance.",
+  "minutes": 40,
+  "tags": [
+    "flask",
+    "jinja2",
+    "templates",
+    "routing",
+    "macros",
+    "inheritance"
+  ],
+  "sources": [
+    {
+      "path": "FLASK_Learn/app.py",
+      "note": "Routes for each demo page and the custom Jinja test"
+    },
+    {
+      "path": "FLASK_Learn/templates/jinja_intro.html",
+      "note": "Variables"
+    },
+    {
+      "path": "FLASK_Learn/templates/jinja_expression.html",
+      "note": "Expressions and dict lookup"
+    },
+    {
+      "path": "FLASK_Learn/templates/jinja_filters.html",
+      "note": "Filters"
+    },
+    {
+      "path": "FLASK_Learn/templates/jinja_test.html",
+      "note": "Custom test"
+    },
+    {
+      "path": "FLASK_Learn/templates/macro_todo_li.jinja2",
+      "note": "Macro"
+    },
+    {
+      "path": "FLASK_Learn/templates/jinja_inheritance_base.html",
+      "note": "Base template"
+    },
+    {
+      "path": "FLASK_Learn/templates/jinja_inheritance_extend.html",
+      "note": "Child template"
+    },
+    {
+      "path": "CRUD_Learnings/README.md",
+      "note": "Introduction to Flask: what and why, environment setup, basic app structure"
+    }
+  ],
+  "recap": {
+    "summary": "Flask maps a URL to a Python view function; the function returns a string or renders a Jinja2 template. Jinja2 puts values into HTML with {{ }}, runs logic with {% %}, and reuses markup with macros and inheritance. HTML templates are autoescaped by default.",
+    "keyPoints": [
+      "@app.route(path) registers a view function; Flask looks up the URL and calls it.",
+      "render_template('x.html', a=1) loads templates/x.html and passes a as a variable.",
+      "{{ expr }} prints a value, {% stmt %} runs logic (for, if, set, macro, block), {# #} is a comment.",
+      "Filters transform a value (todos | length, todos | join(' | ')); tests ask yes/no questions (n is Divide(3)).",
+      "A macro is a reusable template function; import it with {% from 'file' import name %}.",
+      "{% extends %} plus {% block %} lets child pages fill gaps in a base layout.",
+      "Autoescape is on for .html templates; use |safe only for trusted markup.",
+      "Never build a template from user input with render_template_string."
+    ],
+    "definitions": [
+      {
+        "term": "View function",
+        "meaning": "The Python function Flask calls when a request matches a route; it returns the response."
+      },
+      {
+        "term": "Jinja2",
+        "meaning": "The template engine Flask uses to turn a template and some variables into HTML."
+      },
+      {
+        "term": "Filter",
+        "meaning": "A transformation applied with a pipe, such as {{ name | upper }}."
+      },
+      {
+        "term": "Macro",
+        "meaning": "A reusable block of template markup that takes arguments, like a function."
+      },
+      {
+        "term": "Template inheritance",
+        "meaning": "A child template extends a base template and overrides named blocks."
+      }
+    ]
+  },
+  "sections": [
+    {
+      "id": "intro",
+      "kind": "intro",
+      "title": "What are Flask and Jinja?",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "**Flask** is a lightweight Python web framework. The CRUD notes describe it as simple, modular and easy to extend: it gives you routing and request handling and leaves other choices to you. **Jinja2** is the template engine Flask uses to build HTML pages from a template file plus some data.\n\nThe repo's `FLASK_Learn` folder is a small app with one route per idea: a plain string, a rendered page, then variables, expressions, filters, tests, macros and inheritance. This lesson walks through it in that order."
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "text": "Sections marked *repo* follow `FLASK_Learn/` and the Flask introduction in `CRUD_Learnings/README.md`. Sections marked *supplement* add background the repo does not cover. I ran the repo app with Flask 3.1.0's test client to check its behaviour, and checked the Jinja snippets with Jinja2 3.1.6.",
+          "title": "How to read this lesson"
+        }
+      ]
+    },
+    {
+      "id": "why",
+      "kind": "why",
+      "title": "Why it matters",
+      "level": "beginner",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "- Server-rendered pages are still the simplest way to ship a small web app: no JavaScript build needed.\n- Separating **Python logic** (views) from **HTML layout** (templates) keeps both readable.\n- Template safety (escaping) is a security basic: most XSS bugs are an un-escaped variable.\n- The next topic, *CRUD APIs with Flask*, reuses routes and request handling from here."
+        }
+      ]
+    },
+    {
+      "id": "setup",
+      "kind": "concepts",
+      "title": "Setting up and the smallest app",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The notes start with an isolated environment, so project libraries do not clash with system ones, then install Flask and create `app.py`."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "# Create and activate a virtual environment, then install Flask\n#   python -m venv venv\n#   source venv/bin/activate        (Windows: venv\\Scripts\\activate)\n#   pip install Flask\n\nfrom flask import Flask\n\napp = Flask(__name__)\n\n@app.route(\"/\")\ndef home():\n    return \"<h1>Hello!!!</h1>\"      # a returned string becomes the HTML response\n\nif __name__ == \"__main__\":\n    app.run(debug=True)             # development server only",
+          "caption": "Setup commands (as comments) and the basic app structure from CRUD_Learnings/README.md",
+          "file": "CRUD_Learnings/README.md",
+          "run": false
+        },
+        {
+          "t": "md",
+          "text": "`Flask(__name__)` creates the application; `__name__` tells Flask where the app lives so it can find the `templates` folder next to it. `app.run(debug=True)` starts the development server with auto-reload and an interactive debugger."
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "text": "`debug=True` is for development only: the interactive debugger can execute code in the browser if it is ever exposed. In production, run Flask behind a real WSGI server (for example Gunicorn).",
+          "title": "Do not ship debug mode"
+        }
+      ]
+    },
+    {
+      "id": "routing",
+      "kind": "how",
+      "title": "From URL to HTML: how a request flows",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "A **route** connects a URL path to a **view function**. The function returns either a string (sent as HTML) or the result of `render_template`, which fills a template."
+        },
+        {
+          "t": "stepper",
+          "title": "What happens on GET /jinja_route/",
+          "diagram": {
+            "direction": "LR",
+            "nodes": [
+              {
+                "id": "browser",
+                "label": "Browser",
+                "detail": "Sends GET /jinja_route/ to the Flask server.",
+                "group": "client"
+              },
+              {
+                "id": "routing",
+                "label": "URL routing",
+                "detail": "Flask compares the path with every @app.route and picks the match.",
+                "group": "flask"
+              },
+              {
+                "id": "view",
+                "label": "View function",
+                "detail": "jinja_route_f() runs and calls render_template with some variables.",
+                "group": "flask"
+              },
+              {
+                "id": "jinja",
+                "label": "Jinja2",
+                "detail": "Loads templates/jinja_intro.html and replaces {{ name }} and {{ template_name }}.",
+                "group": "template"
+              },
+              {
+                "id": "resp",
+                "label": "HTML response",
+                "detail": "Flask wraps the rendered HTML in a 200 response for the browser.",
+                "group": "client"
+              }
+            ],
+            "edges": [
+              [
+                "browser",
+                "routing",
+                "request"
+              ],
+              [
+                "routing",
+                "view",
+                "match"
+              ],
+              [
+                "view",
+                "jinja",
+                "render_template"
+              ],
+              [
+                "jinja",
+                "resp",
+                "HTML"
+              ],
+              [
+                "resp",
+                "browser",
+                "response"
+              ]
+            ]
+          },
+          "steps": [
+            {
+              "title": "Request arrives",
+              "text": "The browser asks for `/jinja_route/`.",
+              "highlight": [
+                "browser"
+              ]
+            },
+            {
+              "title": "Route matched",
+              "text": "Flask finds `@app.route(\"/jinja_route/\")` and chooses `jinja_route_f`.",
+              "highlight": [
+                "routing"
+              ]
+            },
+            {
+              "title": "View runs",
+              "text": "The function calls `render_template(\"jinja_intro.html\", name=..., template_name=...)`.",
+              "highlight": [
+                "view"
+              ]
+            },
+            {
+              "title": "Template rendered",
+              "text": "Jinja2 loads the file from the `templates` folder and substitutes the variables.",
+              "highlight": [
+                "jinja"
+              ]
+            },
+            {
+              "title": "Response sent",
+              "text": "The finished HTML goes back to the browser.",
+              "highlight": [
+                "resp",
+                "browser"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "from flask import Flask, render_template\n\napp = Flask(__name__)\n\n@app.route(\"/normal/\")\ndef hello_world_f():\n    return \"<h1>Hello!!!</h1>\"\n\n@app.route(\"/fancy_render/\")\ndef fancy_render_f():\n    return render_template(\"first_page.html\")      # looks in the templates/ folder\n\n@app.route(\"/jinja_route/\")\ndef jinja_route_f():\n    # keyword arguments become variables inside the template\n    return render_template(\"jinja_intro.html\", name=\"Jay Prakash Sonkar\", template_name=\"Jinja2\")",
+          "caption": "Routes from FLASK_Learn/app.py (shortened)",
+          "file": "FLASK_Learn/app.py",
+          "run": false
+        },
+        {
+          "t": "code",
+          "lang": "html",
+          "code": "<body>\n    <h1>Hello, {{ name }}</h1>\n    <p>This is your introduction to {{ template_name }} .</p>\n</body>",
+          "caption": "templates/jinja_intro.html: the body that receives name and template_name",
+          "file": "FLASK_Learn/templates/jinja_intro.html"
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "text": "In `FLASK_Learn/app.py` the routes are written with a trailing slash (`/fancy/`), but `home.html` links to `/fancy`. I tested it: Flask answers `/fancy` with a 308 redirect to `/fancy/`, so the link works. A route declared **without** the slash would instead return 404 for `/path/`.",
+          "title": "Trailing slashes"
+        }
+      ]
+    },
+    {
+      "id": "jinja-syntax",
+      "kind": "concepts",
+      "title": "Jinja syntax: variables, expressions, loops",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Jinja has three kinds of markers:\n\n- `{{ ... }}` evaluates an expression and prints it.\n- `{% ... %}` is a statement: `for`, `if`, `set`, `macro`, `block`.\n- `{# ... #}` is a comment that never appears in the output.\n\nInside `{{ }}` you can do arithmetic, index dictionaries and call functions such as `range`."
+        },
+        {
+          "t": "code",
+          "lang": "html",
+          "code": "{% set t_val=2 %}\n<table>\n  <tr><th>Table of {{ t_val }}</th></tr>\n  {% for i in range(1,11) %}\n  <tr><td>{{ t_val*i }}</td></tr>\n  {% endfor %}\n</table>\n\n{# jinja_expression.html: look a value up in a dict, then do arithmetic #}\n{% for x in data %}\n  <td>{{ x['name'] }}</td>\n  <td>{{ price[x['f_fruit']] }}</td>\n  <td>{{ price[x['f_fruit']]*x['qty'] }}</td>\n{% endfor %}",
+          "caption": "From jinja_variables.html and jinja_expression.html (abbreviated)",
+          "file": "FLASK_Learn/templates/jinja_expression.html"
+        },
+        {
+          "t": "reveal",
+          "prompt": "In `jinja_expression.html`, `{{ price[x['f_fruit']]*x['qty'] }}` is evaluated for `x = {'name': 'ankit', 'f_fruit': 'apple', 'qty': 1.3}` with `price['apple'] = 90`. What is printed?",
+          "hint": "Python float arithmetic.",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "**117.0**. Jinja uses Python arithmetic, so 90 * 1.3 is a float and prints as `117.0`. (I rendered the repo page to confirm.) Currency in real apps should use `Decimal` or integer cents, not floats."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "filters-tests",
+      "kind": "concepts",
+      "title": "Filters and tests",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "A **filter** transforms a value and is written with a pipe: `todos | length`, `todos | join(\" | \")`. Filters can be chained. A **test** asks a yes/no question with `is`: `n is Divide(3)`. Flask lets you register your own test with a decorator."
+        },
+        {
+          "t": "tabs",
+          "tabs": [
+            {
+              "label": "Filters (template)",
+              "blocks": [
+                {
+                  "t": "code",
+                  "lang": "html",
+                  "code": "{% set todos_cnt = todos | length %}\n{% if todos_cnt > 0 %}\n    <h3>You have {{ todos_cnt }} task in your todos</h3>\n    <ul>\n        {% for x in todos %}\n            <li>{{ x }}</li>\n        {% endfor %}\n    </ul>\n    {% set joined_task = todos | join(\" | \") %}\n    <p>{{ joined_task }}</p>\n{% else %}\n    <h3>No task in your todos</h3>\n{% endif %}",
+                  "caption": "templates/jinja_filters.html",
+                  "file": "FLASK_Learn/templates/jinja_filters.html"
+                }
+              ]
+            },
+            {
+              "label": "Custom test (Python)",
+              "blocks": [
+                {
+                  "t": "code",
+                  "lang": "python",
+                  "code": "@app.template_test(\"Divide\")          # registers a test usable as:  n is Divide(3)\ndef isDivide(n, m):\n    return n % m == 0",
+                  "caption": "Registered in FLASK_Learn/app.py",
+                  "file": "FLASK_Learn/app.py",
+                  "run": false
+                },
+                {
+                  "t": "md",
+                  "text": "The test name (`\"Divide\"`) is case-sensitive; the template must write `n is Divide(3)` exactly. Using lower-case names such as `divisible` is the usual convention."
+                }
+              ]
+            },
+            {
+              "label": "Custom test (template)",
+              "blocks": [
+                {
+                  "t": "code",
+                  "lang": "html",
+                  "code": "{% for n in range(1,100) %}\n  {% if n is Divide(3) and n is Divide(5) %}\n  <li>FizzBuzz</li>\n  {% elif n is Divide(3) %}\n  <li>Fizz</li>\n  {% elif n is Divide(5) %}\n  <li>Buzz</li>\n  {% else %}\n  <li>{{ n }}</li>\n  {% endif %}\n{% endfor %}",
+                  "caption": "templates/jinja_test.html: a FizzBuzz game from 1 to 99",
+                  "file": "FLASK_Learn/templates/jinja_test.html"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "t": "md",
+          "text": "Other useful built-ins (supplement): `upper`, `lower`, `title`, `default('x')`, `round(2)`, `safe`, `is defined`, `is even`."
+        }
+      ]
+    },
+    {
+      "id": "macros-inheritance",
+      "kind": "code",
+      "title": "Macros and template inheritance",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "A **macro** is a template function: define it once, call it many times. **Inheritance** lets many pages share one layout: the base template declares `{% block name %}` gaps, and each child `extends` the base and fills the blocks."
+        },
+        {
+          "t": "code",
+          "lang": "html",
+          "code": "{# macro_todo_li.jinja2 (as in the repo) #}\n{% macro todo_li(text,done=False) %}\n    <li>{{ \"[]\" if done else \"[X]\" }} - {{ text }} </li>\n{% endmacro %}\n\n{# jinja_macro.html / jinja_inheritance_extend.html use it like this #}\n{% from \"macro_todo_li.jinja2\" import todo_li %}\n{% for x in todos %}\n  {{ todo_li(x[0],x[1]) }}\n{% endfor %}",
+          "caption": "The repo's macro file and how pages import it",
+          "file": "FLASK_Learn/templates/macro_todo_li.jinja2"
+        },
+        {
+          "t": "code",
+          "lang": "html",
+          "code": "{# jinja_inheritance_base.html #}\n<body>\n    {% block todo_block %}\n    <h1>Default Code here</h1>\n    {% endblock %}\n</body>\n\n{# jinja_inheritance_extend.html #}\n{% extends 'jinja_inheritance_base.html' %}\n{% block todo_block %}\n    <h2>Todos using extend block</h2>\n    <ul>\n        {% for x in todos %}{{ todo_li(x[0],x[1]) }}{% endfor %}\n    </ul>\n{% endblock %}",
+          "caption": "Base and child templates (shortened; the child also imports todo_li)",
+          "file": "FLASK_Learn/templates/jinja_inheritance_extend.html"
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "text": "I rendered the repo's pages and found two real defects. (1) The macro prints `[X]` when `done` is **false** and `[]` when it is true, which is inverted: in the output the finished task \"Create some project\" shows `[]`. (2) `macro_todo_li.jinja2` does not end in `.html`, so Flask does not autoescape it. I rendered `jinja_inheritance_extend.html` with a todo text of `<b>x</b>` and the page contained raw `<b>x</b>`, whereas the `.html` templates escaped it. If todo text ever came from users, that is a cross-site scripting hole. Also, `jinja_macro.html` wraps a second copy of the macro in an HTML comment (`<!-- {% macro ... %} -->`); Jinja still executes tags inside HTML comments, so the comment does not disable it.",
+          "title": "Verified bugs in FLASK_Learn"
+        },
+        {
+          "t": "code",
+          "lang": "html",
+          "code": "{# fixed macro: correct checkbox, and the value escaped even in a non-.html file #}\n{% macro todo_li(text, done=False) %}\n    <li>{{ \"[X]\" if done else \"[ ]\" }} - {{ text | e }}</li>\n{% endmacro %}",
+          "caption": "Corrected macro (supplement)"
+        },
+        {
+          "t": "reveal",
+          "prompt": "A child template extends `base.html`, but you write `<h2>Hi</h2>` directly in the child, outside any block. What appears in the page?",
+          "hint": "How does the child connect to the base?",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "The `<h2>` does **not** appear. In a child template, content outside blocks is ignored: only `{% block %}` sections replace the parent's blocks. Put the heading inside the block the base defines."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "run-jinja",
+      "kind": "example",
+      "title": "Try Jinja without Flask",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Jinja2 is an independent library, so you can experiment with plain Python. This block recreates the repo's ideas with `jinja2` only. It needs `jinja2` installed (`pip install Jinja2`), which Flask installs for you."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "from jinja2 import Environment, DictLoader\n\nenv = Environment(autoescape=True)      # Flask turns this on for .html templates\n\n# variables, expressions, comments\nprint(env.from_string(\"Hello, {{ name }}! {# not shown #}\").render(name=\"<Jay>\"))\n# Hello, &lt;Jay&gt;!\n\n# dict lookup and arithmetic, as in jinja_expression.html\ntpl = \"{% for x in data %}{{ x['name'] }}={{ price[x['f_fruit']] * x['qty'] }};{% endfor %}\"\ndata = [{\"name\": \"ajay\", \"f_fruit\": \"orange\", \"qty\": 1}, {\"name\": \"ankit\", \"f_fruit\": \"apple\", \"qty\": 1.3}]\nprint(env.from_string(tpl).render(data=data, price={\"orange\": 70, \"apple\": 90}))\n# ajay=70;ankit=117.0;\n\n# filters and a custom test\nprint(env.from_string(\"{{ todos|length }} | {{ todos|join(' | ') }} | {{ missing|default('n/a') }}\").render(todos=[\"a\", \"b\"]))\n# 2 | a | b | n/a\nenv.tests[\"divide\"] = lambda n, m: n % m == 0\nprint(env.from_string(\"{% for n in range(1, 7) %}{{ 'Fizz' if n is divide(3) else n }} {% endfor %}\").render())\n# 1 2 Fizz 4 5 Fizz\n\n# macro + inheritance with an in-memory loader\ntemplates = {\n    \"macros.html\": \"{% macro todo_li(text, done=False) %}<li>{{ '[x]' if done else '[ ]' }} {{ text }}</li>{% endmacro %}\",\n    \"base.html\": \"<body>{% block content %}default{% endblock %}</body>\",\n    \"page.html\": \"{% extends 'base.html' %}{% from 'macros.html' import todo_li %}\"\n                 \"{% block content %}<ul>{% for t, d in todos %}{{ todo_li(t, d) }}{% endfor %}</ul>{% endblock %}\",\n}\nenv2 = Environment(loader=DictLoader(templates), autoescape=True)\nprint(env2.get_template(\"page.html\").render(todos=[(\"write\", True), (\"<b>test</b>\", False)]))\n# <body><ul><li>[x] write</li><li>[ ] &lt;b&gt;test&lt;/b&gt;</li></ul></body>",
+          "caption": "Variables, expressions, filters, a custom test, a macro and inheritance, with in-memory templates",
+          "run": false
+        },
+        {
+          "t": "md",
+          "text": "The output comments show what I got running this with Jinja2 3.1.6. Note the `&lt;b&gt;` in the last line: autoescape protects the page from the todo text."
+        }
+      ]
+    },
+    {
+      "id": "mistakes",
+      "kind": "mistakes",
+      "title": "Common mistakes",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Typical problems: templates in the wrong folder (`TemplateNotFound`), expecting content outside blocks to render, treating `|safe` as a convenience, and building templates from user strings. See the interactive list."
+        }
+      ]
+    },
+    {
+      "id": "best-practices",
+      "kind": "best-practices",
+      "title": "Best practices",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "- Keep logic in views and presentation in templates; pass ready-to-print data.\n- Put shared layout in a base template and shared fragments in macros or `{% include %}`.\n- Keep autoescape on; mark text safe only when you generated the markup.\n- Generate links with `url_for('view_name')` rather than hard-coded paths.\n- Never pass user input to `render_template_string` as the template source.\n- Use a virtual environment and pin versions in `requirements.txt`."
+        }
+      ]
+    },
+    {
+      "id": "advanced",
+      "kind": "advanced",
+      "title": "Going deeper",
+      "level": "advanced",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "expand",
+          "title": "Server-side template injection (SSTI)",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "`render_template_string(\"Hello \" + name)` with a user-controlled `name` lets an attacker send `{{ ... }}` expressions that Jinja evaluates on your server, which can lead to remote code execution. Always pass user data as **variables** (`render_template_string(\"Hello {{ name }}\", name=name)`), never as part of the template text."
+            }
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "Whitespace control and more tags",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "`{%- ... -%}` strips whitespace on the marked side, which cleans up the blank lines visible in the repo's rendered pages. `{% include 'nav.html' %}` pastes another template in; `{{ super() }}` inside a block includes the parent's content for that block; `loop.index` and `{% for ... %}{% else %}` handle numbering and empty lists."
+            }
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "Filters versus tests, and registering your own",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "A test returns a boolean and is used after `is`. A filter returns a value and is used after `|`. In Flask, register a filter with `@app.template_filter('name')` and a test with `@app.template_test('name')`, as the repo does for tests."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "related",
+      "kind": "related",
+      "title": "Related topics",
+      "level": "beginner",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "*HTML & CSS Foundations* is the markup these templates produce. *CRUD APIs with Flask* adds request data, a database and an MVC structure; *Django: Projects, Models, Templates and Forms* uses a similar template idea with different syntax."
+        }
+      ]
+    }
+  ],
+  "mistakes": [
+    {
+      "id": "m1",
+      "title": "Template in the wrong place",
+      "wrong": "I can keep my .html files anywhere and render_template will find them.",
+      "why": "By default Flask looks only in a templates folder next to the application module, so other locations raise TemplateNotFound.",
+      "fix": "Create templates/ beside app.py and pass the file name relative to it (subfolders allowed: 'admin/index.html')."
+    },
+    {
+      "id": "m2",
+      "title": "Content outside blocks in a child template",
+      "wrong": "Anything I write in a child template will show up.",
+      "why": "When a template extends another, only the contents of blocks it overrides are used.",
+      "fix": "Put the child's markup inside the {% block %} the base template defines."
+    },
+    {
+      "id": "m3",
+      "title": "Using |safe to make output 'work'",
+      "wrong": "{{ comment | safe }} is fine because it renders the HTML nicely.",
+      "why": "|safe turns off escaping, so a user can inject a script tag into your page (XSS).",
+      "fix": "Leave autoescape on; sanitise HTML with a library if you must render user markup."
+    },
+    {
+      "id": "m4",
+      "title": "Building a template from user input",
+      "wrong": "render_template_string(\"Hello \" + name) is a quick way to greet a user.",
+      "why": "The user's text becomes template code, enabling server-side template injection.",
+      "fix": "Pass data as variables: render_template_string(\"Hello {{ name }}\", name=name)."
+    },
+    {
+      "id": "m5",
+      "title": "Assuming files other than .html are escaped",
+      "wrong": "All my templates are protected by autoescape.",
+      "why": "Flask enables autoescape by file extension (.html, .htm, .xml, .xhtml, .svg); a macro file named .jinja2 is not escaped.",
+      "fix": "Name template files .html, or call | e explicitly inside macros."
+    }
+  ],
+  "quiz": [
+    {
+      "id": "q1",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "By default, render_template(\"home.html\") looks for the file in a folder named templates next to the Flask application.",
+      "answer": true,
+      "explain": "Flask's default template folder is templates, relative to the application's root path.",
+      "hint": "Look at the folder layout of FLASK_Learn."
+    },
+    {
+      "id": "q2",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "Which Jinja delimiters evaluate an expression and print its value?",
+      "options": [
+        "{% ... %}",
+        "{# ... #}",
+        "{{ ... }}",
+        "<% ... %>"
+      ],
+      "answer": 2,
+      "explain": "Double curly braces print the value of an expression. {% %} is for statements and {# #} for comments.",
+      "wrong": {
+        "0": "Statement tags run logic such as for and if but do not print by themselves.",
+        "1": "That is the comment syntax; nothing is output.",
+        "3": "That is not Jinja syntax."
+      },
+      "hint": "jinja_intro.html uses it for {{ name }}."
+    },
+    {
+      "id": "q3",
+      "type": "mcq",
+      "kind": "code",
+      "difficulty": 2,
+      "prompt": "What does this template produce when todos is ['a', 'b', 'c']?",
+      "code": {
+        "lang": "html",
+        "code": "{{ todos | length }}: {{ todos | join('-') }}"
+      },
+      "options": [
+        "a-b-c: 3",
+        "3 a-b-c",
+        "3: a, b, c",
+        "3: a-b-c"
+      ],
+      "answer": 3,
+      "explain": "length gives 3 and join('-') glues the items with a hyphen, separated by the literal colon and space.",
+      "wrong": {
+        "0": "The expressions appear in the opposite order.",
+        "1": "The literal colon is missing.",
+        "2": "join('-') uses a hyphen, not a comma and space."
+      },
+      "hint": "Evaluate each {{ }} separately."
+    },
+    {
+      "id": "q4",
+      "type": "mcq",
+      "kind": "debug",
+      "difficulty": 2,
+      "prompt": "Completed tasks show '[]' and unfinished ones show '[X]'. What is wrong with this macro?",
+      "code": {
+        "lang": "html",
+        "code": "{% macro todo_li(text, done=False) %}\n  <li>{{ \"[]\" if done else \"[X]\" }} - {{ text }}</li>\n{% endmacro %}"
+      },
+      "options": [
+        "The macro must be defined in the view function",
+        "The two strings in the conditional expression are swapped",
+        "done=False is not allowed as a default value",
+        "text must be passed with the safe filter"
+      ],
+      "answer": 1,
+      "explain": "The expression returns the first string when done is true, so it should be \"[X]\" if done else \"[]\" (or \"[ ]\"). This is the inverted macro in the repo.",
+      "wrong": {
+        "0": "Macros live in templates, not in Python view code.",
+        "2": "Macro parameters can have defaults, like Python functions.",
+        "3": "The problem is the logic, not escaping; |safe would make things worse."
+      },
+      "hint": "Which branch runs when done is True?"
+    },
+    {
+      "id": "q5",
+      "type": "multi",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "Which statements about Jinja2 autoescaping in Flask are true? Select all that apply.",
+      "options": [
+        "It is on by default for templates ending in .html",
+        "|safe disables escaping for that value",
+        "It applies to every template file whatever its extension",
+        "{% set x = '<b>' %} prints the value immediately"
+      ],
+      "answer": [
+        0,
+        1
+      ],
+      "explain": "Flask enables autoescape for certain extensions including .html, and |safe marks a value as trusted markup.",
+      "wrong": {
+        "2": "The setting depends on the file name, so a .jinja2 file is not escaped.",
+        "3": "set only assigns a variable; nothing is printed until you use {{ x }}."
+      },
+      "hint": "Remember what happened with the .jinja2 macro file."
+    },
+    {
+      "id": "q6",
+      "type": "short",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "Which Jinja filter returns the number of items in a list?",
+      "accept": [
+        "length",
+        "count"
+      ],
+      "modelAnswer": "length (written todos | length); count is an alias.",
+      "explain": "The repo's jinja_filters.html uses `todos | length` to show how many tasks there are.",
+      "hint": "See jinja_filters.html."
+    },
+    {
+      "id": "q7",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 2,
+      "prompt": "A child page extends base.html. Its heading is written at the top level of the child, and the page shows only the base's default content. What is the fix?",
+      "options": [
+        "Rename base.html to base.jinja2",
+        "Add |safe to the heading",
+        "Move the heading into the same {% block %} the base template defines",
+        "Call render_template twice"
+      ],
+      "answer": 2,
+      "explain": "Child templates only contribute through blocks. Content outside blocks is ignored.",
+      "wrong": {
+        "0": "The extension does not affect which content is used.",
+        "1": "Escaping is unrelated to content being ignored.",
+        "3": "One render call renders the whole page; calling it twice does not merge templates."
+      },
+      "hint": "How does a child connect to the parent's layout?"
+    },
+    {
+      "id": "q8",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "In a child template that uses {% extends %}, markup written outside any {% block %} is rendered in the final page.",
+      "answer": false,
+      "explain": "Only block contents replace the parent's blocks; everything else in the child is ignored.",
+      "hint": "What does the base template render?"
+    },
+    {
+      "id": "q9",
+      "type": "mcq",
+      "kind": "code",
+      "difficulty": 3,
+      "prompt": "The route is declared as @app.route(\"/fancy/\"). What does Flask do for a request to /fancy (no trailing slash)?",
+      "code": {
+        "lang": "python",
+        "code": "@app.route(\"/fancy/\")\ndef fancy_f():\n    return \"<h1>Hello!!!</h1>\""
+      },
+      "options": [
+        "Returns 404",
+        "Redirects to /fancy/ with a 308 status",
+        "Serves the same page directly with 200",
+        "Raises a 500 error"
+      ],
+      "answer": 1,
+      "explain": "A route defined with a trailing slash redirects the slash-less URL to the canonical one. I confirmed 308 with the repo app.",
+      "wrong": {
+        "0": "404 is what you get in the opposite case: route without slash, request with slash.",
+        "2": "It redirects first; the browser then loads /fancy/.",
+        "3": "No error occurs; this is normal routing behaviour."
+      },
+      "hint": "The repo's home.html links to /fancy."
+    },
+    {
+      "id": "q10",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 3,
+      "prompt": "A view does return render_template_string(\"Hello \" + request.args[\"name\"]). What is the main risk?",
+      "options": [
+        "Server-side template injection: the user's text is evaluated as template code",
+        "The page will be cached forever",
+        "Jinja cannot render strings that contain spaces",
+        "The query string will be logged twice"
+      ],
+      "answer": 0,
+      "explain": "Concatenating user input into the template source lets a visitor send {{ ... }} expressions that Jinja executes on the server. Pass the name as a variable instead.",
+      "wrong": {
+        "1": "Caching is unrelated.",
+        "2": "Spaces are fine in templates.",
+        "3": "Logging is not affected by how the template is built."
+      },
+      "hint": "Who controls the template source?"
+    }
+  ],
+  "exercises": [
+    {
+      "id": "e1",
+      "title": "A greeting page with a list",
+      "difficulty": 1,
+      "kind": "implementation",
+      "objective": "Write a route, pass variables and loop in a template.",
+      "concepts": [
+        "routes",
+        "render_template",
+        "for loop"
+      ],
+      "statement": "Create a route `/hello/` that renders `hello.html` with `name=\"Asha\"` and `skills=[\"Python\", \"Flask\", \"SQL\"]`. The template shows `Hello, Asha` in an `h1` and the skills as an `ul`, with a message \"No skills yet\" if the list is empty.",
+      "hints": [
+        "render_template takes keyword arguments for variables.",
+        "Use {% for s in skills %} inside a <ul>.",
+        "The for loop has an else branch for empty lists."
+      ],
+      "expected": "A page with the greeting and three list items.",
+      "checklist": [
+        "Template is in templates/hello.html",
+        "Variables are passed as keyword arguments",
+        "Empty-list case handled"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "from flask import Flask, render_template\n\napp = Flask(__name__)\n\n@app.route(\"/hello/\")\ndef hello():\n    return render_template(\"hello.html\", name=\"Asha\", skills=[\"Python\", \"Flask\", \"SQL\"])",
+          "run": false
+        },
+        {
+          "t": "code",
+          "lang": "html",
+          "code": "<h1>Hello, {{ name }}</h1>\n<ul>\n  {% for s in skills %}\n    <li>{{ s }}</li>\n  {% else %}\n    <li>No skills yet</li>\n  {% endfor %}\n</ul>"
+        }
+      ],
+      "explanation": "The view only prepares data; the template decides how to show it. The for-else branch runs when the list is empty.",
+      "extra": "Add a filter so the name is shown in upper case."
+    },
+    {
+      "id": "e2",
+      "title": "Fix the repo's todo macro",
+      "difficulty": 2,
+      "kind": "debug",
+      "objective": "Find a logic bug and a missing-escape risk in a macro.",
+      "concepts": [
+        "macros",
+        "autoescape",
+        "conditional expressions"
+      ],
+      "statement": "The macro below is from `FLASK_Learn/templates/macro_todo_li.jinja2`. Done tasks show the wrong marker, and a task text such as `<b>x</b>` is printed as real HTML when the file is imported from a `.jinja2` file. Fix both.",
+      "starter": {
+        "lang": "html",
+        "code": "{% macro todo_li(text,done=False) %}\n    <li>{{ \"[]\" if done else \"[X]\" }} - {{ text }} </li>\n{% endmacro %}"
+      },
+      "hints": [
+        "Which string is chosen when done is true?",
+        "Autoescape depends on the file extension.",
+        "The e filter escapes a value explicitly."
+      ],
+      "expected": "Done tasks show [X], unfinished show [ ], and <b>x</b> appears as text.",
+      "checklist": [
+        "Markers swapped",
+        "Text escaped with | e",
+        "I can explain why .jinja2 files are not autoescaped"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "html",
+          "code": "{% macro todo_li(text, done=False) %}\n    <li>{{ \"[X]\" if done else \"[ ]\" }} - {{ text | e }}</li>\n{% endmacro %}"
+        }
+      ],
+      "explanation": "The conditional expression returns its first value when the condition is true. Escaping with |e is harmless in an autoescaped file because Jinja does not double-escape an already-escaped value, and it protects you in files that are not autoescaped.",
+      "extra": "Rename the file to macro_todo_li.html and remove |e. Verify with a todo text of <b>x</b> that it is still escaped."
+    },
+    {
+      "id": "e3",
+      "title": "Design a shared layout with a custom filter",
+      "difficulty": 3,
+      "kind": "design",
+      "objective": "Combine inheritance, a macro and a custom filter.",
+      "concepts": [
+        "inheritance",
+        "macros",
+        "filters"
+      ],
+      "statement": "Design a small shop: `base.html` with a nav bar and a `content` block, a `products.html` page extending it, a macro `product_row(name, price)` in `macros.html`, and a custom filter `money` that formats 1234.5 as `$1,234.50`. Show the Python registration, the three templates and the filter usage.",
+      "hints": [
+        "Register the filter with @app.template_filter(\"money\").",
+        "Format with an f-string: f\"${value:,.2f}\".",
+        "Import the macro in the child and call it inside the block."
+      ],
+      "expected": "products.html renders rows with prices like $1,234.50 inside the base layout.",
+      "checklist": [
+        "Filter registered in Python",
+        "Macro imported with {% from %}",
+        "Content placed inside the block",
+        "Layout shared through extends"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "from flask import Flask, render_template\n\napp = Flask(__name__)\n\n@app.template_filter(\"money\")\ndef money(value):\n    return f\"${value:,.2f}\"\n\n@app.route(\"/products/\")\ndef products():\n    items = [(\"Keyboard\", 1234.5), (\"Mouse\", 19.99)]\n    return render_template(\"products.html\", items=items)",
+          "run": false
+        },
+        {
+          "t": "code",
+          "lang": "html",
+          "code": "{# templates/base.html #}\n<!DOCTYPE html>\n<html lang=\"en\">\n<head><meta charset=\"UTF-8\"><title>Shop</title></head>\n<body>\n  <nav><a href=\"/products/\">Products</a></nav>\n  {% block content %}{% endblock %}\n</body>\n</html>"
+        },
+        {
+          "t": "code",
+          "lang": "html",
+          "code": "{# templates/macros.html #}\n{% macro product_row(name, price) %}\n  <tr><td>{{ name }}</td><td>{{ price | money }}</td></tr>\n{% endmacro %}"
+        },
+        {
+          "t": "code",
+          "lang": "html",
+          "code": "{# templates/products.html #}\n{% extends \"base.html\" %}\n{% from \"macros.html\" import product_row %}\n{% block content %}\n  <table>\n    {% for name, price in items %}{{ product_row(name, price) }}{% endfor %}\n  </table>\n{% endblock %}"
+        }
+      ],
+      "explanation": "The filter lives in Python because it is code; the layout lives in the base template; the macro removes repeated row markup. Filters registered on the app are available to imported macros because they belong to the app's Jinja environment.",
+      "extra": "Add a `{% block title %}` so each page sets its own title."
+    }
+  ],
+  "interview": [
+    {
+      "id": "i1",
+      "level": 1,
+      "type": "conceptual",
+      "question": "Describe what happens, step by step, when a browser requests a page from a Flask app that renders a template.",
+      "hint": "Route, view, template, response.",
+      "answer": "Flask matches the URL against registered routes (`@app.route`), calls the matching **view function**, which gathers data and calls `render_template(\"page.html\", ...)`. Jinja2 loads the template from the `templates` folder, substitutes variables, runs loops and conditionals, and returns HTML. Flask wraps that in an HTTP response (status 200, content type `text/html`) and sends it back.",
+      "keyPoints": [
+        "Routing by URL path",
+        "View function returns the response",
+        "Jinja2 renders the template with variables",
+        "Response is HTML with a status code"
+      ],
+      "commonWrong": [
+        {
+          "answer": "The browser runs the Jinja code.",
+          "why": "Jinja runs on the server; the browser only receives the final HTML."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What if no route matches?",
+          "a": "Flask returns a 404 response."
+        },
+        {
+          "q": "Where does Flask look for templates?",
+          "a": "In the templates folder relative to the application's root path."
+        }
+      ]
+    },
+    {
+      "id": "i2",
+      "level": 1,
+      "type": "coding",
+      "question": "Write a Flask route that passes a name and a list to a template and show the template that prints them.",
+      "hint": "Keyword arguments become template variables.",
+      "answer": "```python\n@app.route('/hello/')\ndef hello():\n    return render_template('hello.html', name='Asha', items=['a', 'b'])\n```\n```html\n<h1>Hello, {{ name }}</h1>\n<ul>{% for i in items %}<li>{{ i }}</li>{% endfor %}</ul>\n```",
+      "keyPoints": [
+        "render_template with keyword arguments",
+        "{{ }} to print, {% for %} to loop",
+        "Template lives in templates/"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Build the HTML string in Python with f-strings.",
+          "why": "It mixes logic and markup and skips autoescaping, so user data can inject HTML."
+        }
+      ],
+      "followups": []
+    },
+    {
+      "id": "i3",
+      "level": 2,
+      "type": "conceptual",
+      "question": "What is the difference between {{ }}, {% %} and {# #} in Jinja, and between a filter, a test and a macro?",
+      "hint": "Print, run, comment; transform, ask, reuse.",
+      "answer": "`{{ }}` prints an expression, `{% %}` runs statements (for, if, set, block, macro) and `{# #}` is a comment. A **filter** transforms a value (`name | upper`), a **test** answers true/false after `is` (`n is even`), and a **macro** is a reusable template function with parameters.",
+      "keyPoints": [
+        "Three delimiter types",
+        "Filter transforms, test returns a boolean",
+        "Macro is a reusable fragment",
+        "Custom filters and tests can be registered in Flask"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Filters and tests are the same thing.",
+          "why": "Filters return a transformed value; tests return a boolean and are used with is."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How do you add a custom test in Flask?",
+          "a": "Decorate a function with @app.template_test('name'); use it as x is name(args)."
+        },
+        {
+          "q": "How does template inheritance work?",
+          "a": "A child uses {% extends 'base.html' %} and overrides {% block %} sections the base defines."
+        }
+      ]
+    },
+    {
+      "id": "i4",
+      "level": 2,
+      "type": "conceptual",
+      "question": "How does Flask protect against XSS in templates, and when is it unsafe?",
+      "hint": "Autoescape and |safe.",
+      "answer": "For templates with extensions such as `.html`, Flask turns on Jinja autoescape: `<`, `>`, `&` and quotes in variables are converted to entities, so injected text appears as text. It becomes unsafe when you use `|safe` or `Markup` on untrusted data, when a template file's extension is not autoescaped (for example `.jinja2`), or when you build HTML strings in Python and return them directly.",
+      "keyPoints": [
+        "Autoescape on for .html, .htm, .xml, .xhtml, .svg",
+        "|safe disables it per value",
+        "Check non-.html template files",
+        "Sanitise HTML if you must render user markup"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Escape input when it is saved to the database.",
+          "why": "Escape on output, in the context where it is used; stored text should stay as typed."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What is server-side template injection?",
+          "a": "User input used as template source, e.g. render_template_string('Hello ' + name), lets the user run template expressions on the server."
+        }
+      ]
+    },
+    {
+      "id": "i5",
+      "level": 2,
+      "type": "debugging",
+      "question": "A new view raises jinja2.exceptions.TemplateNotFound: profile.html. What do you check?",
+      "hint": "Where does Flask search?",
+      "answer": "1. The file exists under a `templates` folder next to the module that creates `Flask(__name__)` (or a configured `template_folder`).\n2. The name is spelled exactly, including case and subfolder (`users/profile.html`).\n3. The app was created in the module you think (a Blueprint can have its own template folder).\n4. The file is included when deployed (packaged or copied into the container).",
+      "keyPoints": [
+        "Default folder is templates/ beside the app",
+        "Names are relative to the template folder and case-sensitive",
+        "Blueprints can have separate template folders",
+        "Check deployment packaging"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Use the absolute path of the file in render_template.",
+          "why": "Flask resolves names through the Jinja loader, not file-system paths."
+        }
+      ],
+      "followups": [
+        {
+          "q": "Does the current working directory matter?",
+          "a": "No. The template folder is resolved relative to the application's root path, not the directory you started the server from."
+        }
+      ]
+    },
+    {
+      "id": "i6",
+      "level": 3,
+      "type": "scenario",
+      "question": "You maintain a Flask app where ten pages repeat the same header, nav and footer, and a todo item snippet appears on three of them. How do you restructure the templates, and what do you watch for?",
+      "hint": "Inheritance for layout, macros for fragments.",
+      "answer": "Create `base.html` with the shared header/nav/footer and `{% block title %}` and `{% block content %}`. Each page `extends` it and fills the blocks. Move the repeated todo snippet into a macro (or `{% include %}` for static fragments) and import it. Watch for: escaping in macro files (name them `.html` or escape explicitly), passing everything the macro needs as arguments (macros do not see the caller's variables), and using `url_for` for links so routes can change.",
+      "keyPoints": [
+        "Base template with named blocks",
+        "Macros for parameterised fragments, include for static ones",
+        "Escaping rules depend on file extension",
+        "url_for instead of hard-coded URLs"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Copy the header into every page; it is simpler.",
+          "why": "A single change then needs ten edits and the copies drift apart."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How do you keep the parent's content in a block while adding to it?",
+          "a": "Call {{ super() }} inside the child's block."
+        }
+      ]
+    }
+  ],
+  "flashcards": [
+    {
+      "id": "f1",
+      "kind": "concept",
+      "front": "What does @app.route(\"/x/\") do?",
+      "back": "Registers the function below it as the view for the URL path /x/."
+    },
+    {
+      "id": "f2",
+      "kind": "concept",
+      "front": "How do variables reach a template?",
+      "back": "As keyword arguments to render_template(\"file.html\", name=value)."
+    },
+    {
+      "id": "f3",
+      "kind": "definition",
+      "front": "{{ }} vs {% %} vs {# #}",
+      "back": "Print an expression; run a statement (for, if, set, macro, block); comment."
+    },
+    {
+      "id": "f4",
+      "kind": "definition",
+      "front": "Jinja filter",
+      "back": "Transforms a value with a pipe, e.g. todos | length, todos | join(' | ')."
+    },
+    {
+      "id": "f5",
+      "kind": "definition",
+      "front": "Jinja test",
+      "back": "A yes/no check with is, e.g. n is Divide(3); register with @app.template_test."
+    },
+    {
+      "id": "f6",
+      "kind": "concept",
+      "front": "What does a macro give you?",
+      "back": "A reusable template function: {% macro f(a, b=1) %}...{% endmacro %}, imported with {% from 'file' import f %}."
+    },
+    {
+      "id": "f7",
+      "kind": "concept",
+      "front": "How does template inheritance work?",
+      "back": "Child: {% extends 'base.html' %} and overrides {% block name %}; content outside blocks is ignored."
+    },
+    {
+      "id": "f8",
+      "kind": "concept",
+      "front": "Which templates does Flask autoescape?",
+      "back": "Those ending in .html, .htm, .xml, .xhtml, .svg. A .jinja2 file is not autoescaped."
+    },
+    {
+      "id": "f9",
+      "kind": "concept",
+      "front": "Why avoid render_template_string(user_input)?",
+      "back": "Server-side template injection: user text is evaluated as template code. Pass data as variables."
+    },
+    {
+      "id": "f10",
+      "kind": "concept",
+      "front": "Route /a/ vs request /a",
+      "back": "Flask redirects /a to /a/ with a 308. A route declared as /a returns 404 for /a/."
+    }
+  ]
+}

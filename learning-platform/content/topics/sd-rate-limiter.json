@@ -1,0 +1,1135 @@
+{
+ "id": "sd-rate-limiter",
+ "summary": "How to design a rate limiter: the main algorithms, why Redis needs atomic scripts, how to share quota across gateways and regions, and what to do when the limiter itself fails.",
+ "minutes": 40,
+ "tags": [
+  "rate limiting",
+  "token bucket",
+  "redis",
+  "api gateway",
+  "429"
+ ],
+ "sources": [
+  {
+   "path": "SYSTEM_DESIGN/system-design-examples/03-distributed-rate-limiter/README.md",
+   "note": "Scope, API, trade-off summary"
+  },
+  {
+   "path": "SYSTEM_DESIGN/system-design-examples/03-distributed-rate-limiter/SOLUTION.md",
+   "note": "Token bucket, atomic Redis logic, sharding, leasing, global limits, failure table"
+  },
+  {
+   "path": "SYSTEM_DESIGN/system-design-examples/10-api-gateway/README.md",
+   "note": "Gateway scope and trade-off"
+  },
+  {
+   "path": "SYSTEM_DESIGN/system-design-examples/10-api-gateway/SOLUTION.md",
+   "note": "Where quota sits in the request pipeline, 429 error envelope, retry rules"
+  }
+ ],
+ "recap": {
+  "summary": "A rate limiter decides allow or reject per key (tenant, user, IP, route) and returns remaining quota and retry time. Token bucket is the repo's default: constant state per key, controlled bursts, and one atomic Redis script per decision. Failure behaviour (open, closed, local fallback) must be chosen per policy.",
+  "keyPoints": [
+   "Fixed window is simple but allows up to 2x the limit across a window boundary.",
+   "Sliding window log is exact but stores one entry per request; sliding window counter approximates with two counters.",
+   "Token bucket allows bursts up to its capacity and refills at a steady rate; leaky bucket smooths output to a constant rate.",
+   "Read-modify-write on Redis from many gateways races; do refill and consume inside one Lua script on one shard.",
+   "Use the counter store's clock (Redis TIME), not each gateway's clock, to avoid skew.",
+   "Reject with 429 plus Retry-After; keep 401/403 for auth failures.",
+   "Choose fail-open, fail-closed or local fallback per policy: login may fail closed, a public read API may fail open.",
+   "Strict global quotas cost cross-region latency; regional budgets are faster but can overshoot within a bound."
+  ],
+  "definitions": [
+   {
+    "term": "Token bucket",
+    "meaning": "A counter of tokens that refills at a fixed rate up to a capacity; each request spends tokens and is rejected when there are not enough."
+   },
+   {
+    "term": "Burst",
+    "meaning": "A short spike above the steady rate that the policy intentionally allows (bounded by the bucket capacity)."
+   },
+   {
+    "term": "Fail open / fail closed",
+    "meaning": "What the gateway does when the limiter is unreachable: allow the request (open) or reject it (closed)."
+   },
+   {
+    "term": "Hot key",
+    "meaning": "One limit key that receives so much traffic that its single shard becomes the bottleneck."
+   },
+   {
+    "term": "Token leasing",
+    "meaning": "A gateway reserves a batch of tokens from the shared bucket and spends them locally, trading accuracy for fewer network calls."
+   }
+  ]
+ },
+ "sections": [
+  {
+   "id": "intro",
+   "kind": "intro",
+   "title": "What is a rate limiter?",
+   "level": "beginner",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "A **rate limiter** caps how often a client may do something, for example 100 requests per minute per API key. When a client goes over, the service answers `429 Too Many Requests` instead of doing the work.\n\nThe repo's *Distributed Rate Limiter* example enforces user, tenant, IP and endpoint quotas, with burst support, across many gateway instances. The gateway calls `check(key, policy, cost)` and gets back `allowed`, `remaining` and `retry_after`."
+    },
+    {
+     "t": "callout",
+     "tone": "note",
+     "text": "Sections marked *repo* follow the notes in `SYSTEM_DESIGN/system-design-examples`. Sections marked *supplement* add background the repo only mentions in a line, such as the fixed and sliding window algorithms.",
+     "title": "How to read this lesson"
+    }
+   ]
+  },
+  {
+   "id": "why",
+   "kind": "why",
+   "title": "Why limit at all?",
+   "level": "beginner",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "- **Protect the service:** one runaway client or retry storm should not starve everyone else.\n- **Fairness:** per-tenant budgets stop noisy neighbours.\n- **Abuse and cost control:** login guessing, scraping and expensive endpoints need ceilings.\n- **Predictable capacity:** limits turn unbounded demand into a number you can plan for.\n\nThe repo is careful about scope: a rate limiter does not replace authentication, billing metering or downstream concurrency limits. A client can be within its rate and still be shed when the service is saturated."
+    }
+   ]
+  },
+  {
+   "id": "algorithms",
+   "kind": "concepts",
+   "title": "The four classic algorithms",
+   "level": "beginner",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "The repo picks token bucket and mentions fixed windows, sliding logs and sliding counters in one paragraph. Here is the full picture, since interviewers ask you to compare them."
+    },
+    {
+     "t": "compare",
+     "title": "Rate limiting algorithms",
+     "columns": [
+      "Fixed window",
+      "Sliding window log",
+      "Sliding window counter",
+      "Token bucket"
+     ],
+     "rows": [
+      {
+       "label": "Idea",
+       "cells": [
+        "Count requests per clock window (e.g. each minute); reset at the boundary",
+        "Store a timestamp per request; count those in the last N seconds",
+        "Weighted sum of the previous and current fixed-window counts",
+        "Bucket refills at a steady rate; each request spends tokens"
+       ]
+      },
+      {
+       "label": "State per key",
+       "cells": [
+        "1 counter",
+        "Up to `limit` timestamps",
+        "2 counters",
+        "tokens and last-refill time"
+       ]
+      },
+      {
+       "label": "Accuracy",
+       "cells": [
+        "Poor at boundaries: up to 2x the limit in a short span",
+        "Exact",
+        "Approximate, assumes even traffic in the previous window",
+        "Exact for its model"
+       ]
+      },
+      {
+       "label": "Bursts",
+       "cells": [
+        "Allowed at window start",
+        "Not beyond the limit in any window",
+        "Mostly smoothed",
+        "Allowed up to capacity, by design"
+       ]
+      },
+      {
+       "label": "Best for",
+       "cells": [
+        "Cheap coarse limits",
+        "Low-volume, strict limits",
+        "Large scale with near-window accuracy",
+        "Public APIs that allow bursts; the repo's default"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "callout",
+     "tone": "tip",
+     "text": "The leaky bucket is the mirror image of the token bucket: requests join a queue that drains at a constant rate, so output is smooth and bursts are delayed or dropped instead of passed through. Use it when the downstream needs a steady rate."
+    }
+   ]
+  },
+  {
+   "id": "boundary",
+   "kind": "concepts",
+   "title": "Why fixed windows leak",
+   "level": "beginner",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "The repo notes that fixed windows are simpler but allow a **2x boundary burst**. With a limit of 100 per minute, a client can send 100 requests at 12:00:59 and another 100 at 12:01:00. Each window sees only 100, but 200 requests landed within two seconds."
+    },
+    {
+     "t": "reveal",
+     "prompt": "A limit is 100 per minute with fixed windows. What is the largest number of requests that can be accepted in any 2-second span, and how would a sliding window change that?",
+     "hint": "Think about two windows touching at a boundary.",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "**200** (100 just before the boundary and 100 just after). A sliding window log counts requests in the last 60 seconds from *now*, so the second burst would be rejected. A sliding counter estimates the same thing with `prev * (1 - fraction_into_current) + current`, so the late burst of the previous window still weighs on the current decision."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "token-bucket",
+   "kind": "how",
+   "title": "How a token bucket decides",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "The repo's chosen algorithm. Capacity sets the maximum burst; tokens refill continuously. State is constant per key: `tokens` and `last_refill_ms`. A decision refills first, then spends:"
+    },
+    {
+     "t": "stepper",
+     "title": "One token-bucket decision (capacity 5, refill 1 token/s)",
+     "diagram": {
+      "direction": "LR",
+      "nodes": [
+       {
+        "id": "req",
+        "label": "Request",
+        "detail": "Arrives with a key and a cost (usually 1).",
+        "group": "in"
+       },
+       {
+        "id": "refill",
+        "label": "Refill",
+        "detail": "available = min(capacity, tokens + elapsed * rate).",
+        "group": "calc"
+       },
+       {
+        "id": "test",
+        "label": "available >= cost?",
+        "detail": "The only comparison that decides allow or deny.",
+        "group": "calc"
+       },
+       {
+        "id": "allow",
+        "label": "Allow",
+        "detail": "Subtract cost, save state, forward the request.",
+        "group": "ok"
+       },
+       {
+        "id": "deny",
+        "label": "Deny (429)",
+        "detail": "Save the refilled tokens and return retry_after = ceil((cost - available) / rate).",
+        "group": "bad"
+       }
+      ],
+      "edges": [
+       [
+        "req",
+        "refill"
+       ],
+       [
+        "refill",
+        "test"
+       ],
+       [
+        "test",
+        "allow",
+        "yes"
+       ],
+       [
+        "test",
+        "deny",
+        "no"
+       ]
+      ]
+     },
+     "steps": [
+      {
+       "title": "Request arrives",
+       "text": "The key could be `tenant:t1:user:u9:route:POST-/orders`. The bucket starts full at 5 tokens.",
+       "highlight": [
+        "req"
+       ]
+      },
+      {
+       "title": "Refill from elapsed time",
+       "text": "If 2 seconds passed since the last decision and the bucket held 1 token, it now holds min(5, 1 + 2) = 3. There is no timer thread: refill is computed lazily.",
+       "highlight": [
+        "refill"
+       ]
+      },
+      {
+       "title": "Compare with cost",
+       "text": "Cost is 1 and 3 >= 1, so the request is allowed.",
+       "highlight": [
+        "test"
+       ]
+      },
+      {
+       "title": "Allow path",
+       "text": "Tokens drop to 2 and the request is forwarded. Remaining quota 2 goes into the response headers.",
+       "highlight": [
+        "allow"
+       ]
+      },
+      {
+       "title": "Deny path",
+       "text": "With 0 tokens and a 1-token cost, retry_after = ceil(1 / 0.001) = 1000 ms. The state is still saved so the refill is not lost.",
+       "highlight": [
+        "deny"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "demo",
+     "id": "token-bucket"
+    }
+   ]
+  },
+  {
+   "id": "code",
+   "kind": "code",
+   "title": "Token bucket in Python with an injectable clock",
+   "level": "intermediate",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Time makes limiters hard to test. If the bucket calls `time.time()` directly, tests must sleep. Instead, pass the clock in. This code follows the pseudocode in the repo's `SOLUTION.md` section 4 (refill, compare, deny with retry math) and is runnable as-is."
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "import math\n\n\nclass FakeClock:\n    \"\"\"A clock you control, so tests never sleep.\"\"\"\n    def __init__(self, now_ms=0):\n        self.now_ms = now_ms\n\n    def __call__(self):\n        return self.now_ms\n\n    def advance(self, ms):\n        self.now_ms += ms\n\n\nclass TokenBucket:\n    def __init__(self, capacity, refill_per_sec, clock):\n        self.capacity = capacity\n        self.rate_per_ms = refill_per_sec / 1000.0\n        self.clock = clock\n        self.tokens = float(capacity)       # start full: allows a burst\n        self.last_ms = clock()\n\n    def check(self, cost=1):\n        now = self.clock()\n        elapsed = max(0, now - self.last_ms)             # never go backwards\n        self.tokens = min(self.capacity, self.tokens + elapsed * self.rate_per_ms)\n        self.last_ms = now\n        if self.tokens >= cost:\n            self.tokens -= cost\n            return True, int(self.tokens), 0\n        retry_ms = math.ceil((cost - self.tokens) / self.rate_per_ms)\n        return False, int(self.tokens), retry_ms\n\n\nclock = FakeClock()\nbucket = TokenBucket(capacity=5, refill_per_sec=1, clock=clock)\nresults = [bucket.check()[0] for _ in range(6)]\nprint(results)               # five True, then False\nprint(bucket.check())        # (False, 0, 1000)\nclock.advance(1000)\nprint(bucket.check())        # (True, 0, 0)\nclock.advance(60_000)\nprint(bucket.check())        # refill is capped at capacity: (True, 4, 0)",
+     "caption": "Self-contained token bucket and a fake clock"
+    },
+    {
+     "t": "reveal",
+     "prompt": "Why does `check` save `last_ms = now` even when it denies the request?",
+     "hint": "If it did not, what would happen to the elapsed time at the next call?",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "The refilled tokens are written back, so `last_ms` must move with them. If you kept the old `last_ms` but stored the new token count, the same elapsed time would be credited again on the next call and the bucket would hand out free tokens. The repo's pseudocode also updates both fields on the deny branch."
+      }
+     ]
+    },
+    {
+     "t": "callout",
+     "tone": "note",
+     "text": "If `cost` is larger than `capacity`, tokens can never reach it, so `retry_after` is a promise that can never come true. Validate cost against capacity when the policy is created. (The repo bounds cost, capacity and refill values for a related reason: abuse prevention.)",
+     "title": "Edge case"
+    }
+   ]
+  },
+  {
+   "id": "distributed",
+   "kind": "concepts",
+   "title": "Going distributed: shared state and atomicity",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "With many gateways, per-instance buckets would multiply the limit by the number of instances. The repo keeps counters in an **atomic in-memory store** (Redis) in the region, sharded by a stable hash of the full limit key, with policies cached in gateway memory.\n\nThe danger is a **race**: two gateways both read `tokens = 1`, both decide to allow, and both write `0`. Two requests got through on one token. The fix is not a smarter client; it is to run the whole read-refill-spend-write step as one Lua script on the owning shard, where Redis executes it without interleaving."
+    },
+    {
+     "t": "diagram",
+     "title": "Request path with a distributed limiter",
+     "direction": "LR",
+     "nodes": [
+      {
+       "id": "client",
+       "label": "Client",
+       "detail": "Sends API requests with credentials.",
+       "group": "edge"
+      },
+      {
+       "id": "gw",
+       "label": "Gateway",
+       "detail": "Authenticates, builds canonical limit keys, calls the limiter.",
+       "group": "edge"
+      },
+      {
+       "id": "cache",
+       "label": "Local policy cache",
+       "detail": "Policies are cached in gateway memory and never fetched per request.",
+       "group": "edge"
+      },
+      {
+       "id": "proxy",
+       "label": "Regional limiter",
+       "detail": "A proxy or library that routes each key to its shard.",
+       "group": "limit"
+      },
+      {
+       "id": "redis",
+       "label": "Redis shards",
+       "detail": "Counters sharded by hash of the full key; Lua runs refill and consume atomically.",
+       "group": "limit"
+      },
+      {
+       "id": "svc",
+       "label": "Backend service",
+       "detail": "Receives only allowed requests.",
+       "group": "back"
+      },
+      {
+       "id": "events",
+       "label": "Decision events",
+       "detail": "Sampled asynchronously for analysis; not required for correctness.",
+       "group": "obs"
+      }
+     ],
+     "edges": [
+      [
+       "client",
+       "gw"
+      ],
+      [
+       "gw",
+       "cache",
+       "policy"
+      ],
+      [
+       "gw",
+       "proxy",
+       "check"
+      ],
+      [
+       "proxy",
+       "redis"
+      ],
+      [
+       "gw",
+       "svc",
+       "if allowed"
+      ],
+      [
+       "redis",
+       "events",
+       "sampled"
+      ]
+     ],
+     "caption": "Adapted from the architecture diagram in the repo's SOLUTION.md section 5."
+    },
+    {
+     "t": "code",
+     "lang": "text",
+     "code": "local key      = KEYS[1]\nlocal capacity = tonumber(ARGV[1])\nlocal rate     = tonumber(ARGV[2])   -- tokens per millisecond\nlocal cost     = tonumber(ARGV[3])\nlocal ttl_ms   = tonumber(ARGV[4])\n\nlocal t   = redis.call('TIME')       -- {seconds, microseconds} from the Redis server\nlocal now = t[1] * 1000 + math.floor(t[2] / 1000)\n\nlocal s      = redis.call('HMGET', key, 'tokens', 'last_ms')\nlocal tokens = tonumber(s[1])\nlocal last   = tonumber(s[2])\nif tokens == nil then tokens = capacity; last = now end\n\nlocal elapsed = math.max(0, now - last)\ntokens = math.min(capacity, tokens + elapsed * rate)\n\nlocal allowed, retry = 0, 0\nif tokens >= cost then\n  tokens = tokens - cost\n  allowed = 1\nelse\n  retry = math.ceil((cost - tokens) / rate)\nend\n\nredis.call('HSET', key, 'tokens', tokens, 'last_ms', now)\nredis.call('PEXPIRE', key, ttl_ms)\nreturn {allowed, math.floor(tokens), retry}",
+     "caption": "Illustrative Redis Lua following SOLUTION.md section 7 (not executed in this lesson)",
+     "file": "SYSTEM_DESIGN/system-design-examples/03-distributed-rate-limiter/SOLUTION.md"
+    }
+   ]
+  },
+  {
+   "id": "keys",
+   "kind": "concepts",
+   "title": "Keys, headers and 429",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "**Keys.** Canonicalise so equivalent requests share a bucket: use the route template (`/users/{id}`), not the raw path, include the tenant, and hash IPs and API keys before storing. The repo's shape is `rl:{tenant_hash}:{scope}:{subject_hash}:{route_id}`.\n\n**Rejection.** Return `429 Too Many Requests` with `Retry-After` and rate-limit headers. Invalid credentials stay `401`/`403`; do not hide auth failures as quota errors. In the gateway pipeline the quota check runs after auth and before backend work and body validation."
+    },
+    {
+     "t": "code",
+     "lang": "text",
+     "code": "HTTP/1.1 429 Too Many Requests\nRetry-After: 1\nContent-Type: application/json\n\n{\"error\":{\"code\":\"rate_limited\",\"message\":\"Request quota exceeded\",\"request_id\":\"req_123\",\"retryable\":true}}",
+     "caption": "Error envelope shape from 10-api-gateway SOLUTION.md section 12 (request_id value is a placeholder)"
+    },
+    {
+     "t": "callout",
+     "tone": "note",
+     "text": "The repo says \"rate-limit headers\" without naming them. Common conventions are `X-RateLimit-Limit`, `X-RateLimit-Remaining` and the newer `RateLimit-*` fields from an IETF draft. Verify which your API contract uses; `Retry-After` is standard HTTP.",
+     "title": "Header names"
+    }
+   ]
+  },
+  {
+   "id": "failure",
+   "kind": "advanced",
+   "title": "When the limiter fails",
+   "level": "advanced",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "The limiter is on the hot path of every request, so its failure policy matters as much as its algorithm. The repo makes this a per-policy field: `failure_mode = OPEN | CLOSED | LOCAL_FALLBACK`. Login attempts may fail closed; a public read API may fail open with local protection. One universal choice is unsafe."
+    },
+    {
+     "t": "compare",
+     "title": "Failure choices",
+     "columns": [
+      "Fail open",
+      "Fail closed",
+      "Local fallback"
+     ],
+     "rows": [
+      {
+       "label": "Behaviour",
+       "cells": [
+        "Allow everything while the limiter is down",
+        "Reject everything",
+        "Use an in-process bucket with a conservative limit"
+       ]
+      },
+      {
+       "label": "Risk",
+       "cells": [
+        "Abuse and overload while down",
+        "Self-inflicted outage",
+        "Limit is per-gateway, so total can exceed the intent"
+       ]
+      },
+      {
+       "label": "Fits",
+       "cells": [
+        "Low-risk, public reads",
+        "Login, payment, fraud-sensitive",
+        "Most general APIs"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "expand",
+     "title": "Extreme scale: token leasing, hot keys and global limits",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "**Leasing:** a gateway reserves e.g. 100 tokens from the regional bucket and spends them locally. Leases expire fast; overshoot is bounded by lease size times active gateways. Keep per-request atomic checks for authentication, payment and fraud limits.\n\n**Hot keys:** a single celebrity key is hot on one shard. Use leasing, a dedicated shard or hierarchical budgets. The repo warns against salting a strict counter because it loses accuracy.\n\n**Global limits:** strict cross-region counters add latency and cut availability. Prefer regional budgets that report consumption and are rebalanced, with a bounded, monitored overshoot."
+      }
+     ]
+    },
+    {
+     "t": "expand",
+     "title": "Checking several keys at once",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "A request may need tenant, user and route buckets that live on different shards. Those cannot be one atomic transaction, so one bucket may spend a token before another rejects. The repo accepts this conservative over-count: rollback adds complexity and opens abuse races."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "mistakes",
+   "kind": "mistakes",
+   "title": "Common mistakes",
+   "level": "intermediate",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Most limiter bugs come from races, clocks and one-size-fits-all failure handling. The interactive list below covers the usual four."
+    }
+   ]
+  },
+  {
+   "id": "best-practices",
+   "kind": "best-practices",
+   "title": "Best practices",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "- Evaluate policies from gateway memory; never query the policy database per request.\n- Run refill-and-consume atomically on one shard, using the store's server time.\n- Set a TTL on idle counters so memory tracks active keys (the repo estimates ~10 GB for 100M keys at ~100 B).\n- Version policies and attach the version to decisions; keep last-known-good during control-plane outages.\n- Treat internal gateway retries carefully: one real attempt should cost one decision.\n- Measure decision latency, reject rate, store saturation, policy staleness and fail-open counts per tenant.\n- Test boundary bursts, clock anomalies, policy reductions, shard loss and that `Retry-After` matches refill math."
+    }
+   ]
+  },
+  {
+   "id": "related",
+   "kind": "related",
+   "title": "Related topics",
+   "level": "beginner",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "The limiter sits inside the API gateway pipeline and depends on Redis-style caching from *Scalability and Caching*. The 429 contract belongs to your REST API design, and URL shorteners are the classic neighbouring design question."
+    }
+   ]
+  }
+ ],
+ "mistakes": [
+  {
+   "id": "m1",
+   "title": "Read-then-write from the gateway",
+   "wrong": "Each gateway can GET the counter, compute, and SET it back.",
+   "why": "Concurrent gateways read the same value and both allow, so the limit is exceeded under exactly the load it exists for.",
+   "fix": "Execute refill and consume in one atomic Lua script on the owning Redis shard."
+  },
+  {
+   "id": "m2",
+   "title": "Using each gateway's own clock",
+   "wrong": "Pass time.time() from the gateway into the bucket.",
+   "why": "Gateways disagree, so refill amounts differ and a skewed clock can grant or withhold tokens.",
+   "fix": "Use the counter store's time (Redis TIME) and clamp negative elapsed time to zero."
+  },
+  {
+   "id": "m3",
+   "title": "One failure mode for every policy",
+   "wrong": "If the limiter is down, always allow (or always reject).",
+   "why": "Always-open lets login abuse through; always-closed turns a limiter outage into a full outage.",
+   "fix": "Set OPEN, CLOSED or LOCAL_FALLBACK per policy."
+  },
+  {
+   "id": "m4",
+   "title": "Believing a fixed window enforces the limit in any minute",
+   "wrong": "100 per fixed minute means no more than 100 in any 60 seconds.",
+   "why": "Traffic around the boundary can reach 200 in seconds.",
+   "fix": "Use a token bucket or sliding window when boundary accuracy matters."
+  }
+ ],
+ "quiz": [
+  {
+   "id": "q1",
+   "type": "tf",
+   "kind": "concept",
+   "difficulty": 1,
+   "prompt": "A fixed-window limiter of 100 requests per minute can accept 200 requests within two seconds.",
+   "answer": true,
+   "explain": "100 requests just before the window boundary and 100 just after each fit their own window, so 200 arrive within a short span.",
+   "hint": "What happens to the counter at the boundary?"
+  },
+  {
+   "id": "q2",
+   "type": "mcq",
+   "kind": "concept",
+   "difficulty": 1,
+   "prompt": "Which algorithm lets a client burst up to a configured size and then proceeds at a steady refill rate?",
+   "options": [
+    "Token bucket",
+    "Fixed window counter",
+    "Sliding window log",
+    "Round robin"
+   ],
+   "answer": 0,
+   "explain": "Token bucket capacity is the maximum burst; the refill rate is the steady-state rate.",
+   "wrong": {
+    "1": "A fixed window resets at the boundary; it has no refill rate.",
+    "2": "A sliding log enforces the limit over any window and does not grant a burst above it.",
+    "3": "Round robin is a load-balancing strategy, not a limiter."
+   },
+   "hint": "Which one has both a capacity and a refill rate?"
+  },
+  {
+   "id": "q3",
+   "type": "mcq",
+   "kind": "concept",
+   "difficulty": 1,
+   "prompt": "Which HTTP status should the gateway return when a valid client exceeds its quota?",
+   "options": [
+    "403 Forbidden",
+    "429 Too Many Requests",
+    "401 Unauthorized",
+    "503 Service Unavailable"
+   ],
+   "answer": 1,
+   "explain": "429 with Retry-After is the standard signal for quota exceeded. The repo keeps 401/403 for authentication and authorization failures.",
+   "wrong": {
+    "0": "403 means the caller is not allowed, not that it is going too fast.",
+    "2": "401 means the credentials are missing or invalid.",
+    "3": "503 means the service itself is unavailable or shedding load."
+   },
+   "hint": "The status name describes the problem."
+  },
+  {
+   "id": "q4",
+   "type": "mcq",
+   "kind": "code",
+   "difficulty": 2,
+   "prompt": "With the TokenBucket from this lesson (capacity 5, 1 token per second, FakeClock at 0), five calls to check() have already been allowed. What does the sixth call return?",
+   "code": {
+    "lang": "python",
+    "code": "clock = FakeClock()\nbucket = TokenBucket(capacity=5, refill_per_sec=1, clock=clock)\nfor _ in range(5):\n    bucket.check()\nprint(bucket.check())"
+   },
+   "options": [
+    "(True, 0, 0)",
+    "(False, 0, 1)",
+    "(False, 0, 1000)",
+    "(False, 5, 1000)"
+   ],
+   "answer": 2,
+   "explain": "All five tokens are spent and no time passed, so 0 tokens remain. retry_ms = ceil(1 / 0.001) = 1000 and remaining is 0.",
+   "wrong": {
+    "0": "There are no tokens left and no time has advanced, so the call is denied.",
+    "1": "retry_after is in milliseconds, so one second is 1000, not 1.",
+    "3": "Remaining is the token count (0), not the capacity."
+   },
+   "hint": "How many milliseconds does one token take at 1 token per second?"
+  },
+  {
+   "id": "q5",
+   "type": "mcq",
+   "kind": "debug",
+   "difficulty": 2,
+   "prompt": "This limiter lets about 1,100 requests through in tests that should allow 1,000 when 20 threads call it. What is the most likely bug?",
+   "code": {
+    "lang": "python",
+    "code": "def allow(r, key, limit):\n    count = int(r.get(key) or 0)\n    if count >= limit:\n        return False\n    r.set(key, count + 1)\n    return True"
+   },
+   "options": [
+    "The limit should be compared with > instead of >=",
+    "Reads and writes are separate commands, so concurrent callers can read the same count",
+    "Redis cannot store integers as strings",
+    "count should be a float"
+   ],
+   "answer": 1,
+   "explain": "Two callers can both read 999, both pass the check, and both write 1000. The read-check-write sequence must be atomic (INCR or a Lua script).",
+   "wrong": {
+    "0": "The comparison with >= is correct for a count of requests already admitted.",
+    "2": "Redis stores values as strings and int() handles that correctly.",
+    "3": "Float versus int has no effect on the race."
+   },
+   "hint": "What can happen between get and set?"
+  },
+  {
+   "id": "q6",
+   "type": "multi",
+   "kind": "concept",
+   "difficulty": 2,
+   "prompt": "Which are valid reasons to run the token-bucket update as a Lua script on the Redis shard? Select all that apply.",
+   "options": [
+    "It makes refill and consume one indivisible step",
+    "It lets the script use the Redis server's clock",
+    "It lets the decision be atomic across two keys on different shards",
+    "It removes the need for key expiry"
+   ],
+   "answer": [
+    0,
+    1
+   ],
+   "explain": "A script runs without interleaving and can call TIME, which avoids gateway clock skew.",
+   "wrong": {
+    "2": "A script only runs on one shard; cross-shard checks are not atomic, which the repo accepts as a conservative over-count.",
+    "3": "Idle keys still accumulate in memory, so the script still sets an expiry (PEXPIRE)."
+   },
+   "hint": "A script lives on a single server."
+  },
+  {
+   "id": "q7",
+   "type": "mcq",
+   "kind": "scenario",
+   "difficulty": 2,
+   "prompt": "The login endpoint's limiter store becomes unreachable. Which failure mode fits best?",
+   "options": [
+    "Fail open, so users are never blocked",
+    "Fail closed, or a conservative local fallback",
+    "Skip the check but log it",
+    "Retry forever until it responds"
+   ],
+   "answer": 1,
+   "explain": "Login is a brute-force target. The repo says login attempts may fail closed, while low-risk public reads may fail open.",
+   "wrong": {
+    "0": "Failing open lets credential-guessing run unchecked during the outage.",
+    "2": "Logging a skipped check is still failing open, just with a record.",
+    "3": "Unbounded retries blow the request deadline and make the outage worse."
+   },
+   "hint": "What is the risk if an attacker can force the limiter to be down?"
+  },
+  {
+   "id": "q8",
+   "type": "short",
+   "kind": "concept",
+   "difficulty": 2,
+   "prompt": "Name the Redis time source a distributed limiter script should use instead of each gateway's clock (one command name).",
+   "accept": [
+    "time"
+   ],
+   "modelAnswer": "The Redis TIME command (server time).",
+   "explain": "Using the store's own time gives every gateway the same notion of now, as the repo's design does.",
+   "hint": "It is a Redis command with a four-letter name."
+  },
+  {
+   "id": "q9",
+   "type": "tf",
+   "kind": "concept",
+   "difficulty": 3,
+   "prompt": "A strict global quota enforced across 20 regions can be decided locally in each region with no added latency.",
+   "answer": false,
+   "explain": "A strict global counter needs coordination with a home region or consensus, adding latency and reducing availability. Regional budgets avoid that at the cost of bounded overshoot.",
+   "hint": "Where does the single global count live?"
+  },
+  {
+   "id": "q10",
+   "type": "mcq",
+   "kind": "scenario",
+   "difficulty": 3,
+   "prompt": "A sliding-window-counter limiter allows 100 requests per minute. The previous window had 80 requests, the current window has 30 so far, and we are 25% into the current window. What is the estimated count, and is the next request allowed?",
+   "options": [
+    "110; no",
+    "90; yes",
+    "105; no",
+    "30; yes"
+   ],
+   "answer": 1,
+   "explain": "estimate = 80 * (1 - 0.25) + 30 = 60 + 30 = 90. Adding this request gives 91, which is within 100, so it is allowed.",
+   "wrong": {
+    "0": "110 would add the full previous count (80 + 30); the weighting drops 25% of it.",
+    "2": "That uses the wrong weight (0.25 of the previous window plus an offset).",
+    "3": "That ignores the previous window entirely, which defeats the sliding estimate."
+   },
+   "hint": "Weight the previous window by the portion still inside the sliding minute."
+  }
+ ],
+ "exercises": [
+  {
+   "id": "e1",
+   "title": "Trace the token bucket",
+   "difficulty": 1,
+   "kind": "concept",
+   "objective": "Predict decisions and retry times by hand.",
+   "concepts": [
+    "token bucket",
+    "retry_after"
+   ],
+   "statement": "A bucket has capacity 3 and refills 2 tokens per second. It starts full. Requests (cost 1) arrive at t = 0 ms, 0 ms, 0 ms, 0 ms and 500 ms. For each, say allowed or denied, tokens left, and retry_after for denials.",
+   "hints": [
+    "Refill per millisecond is 0.002.",
+    "At 500 ms, elapsed is 500 ms since the last check."
+   ],
+   "expected": "A table of five decisions.",
+   "checklist": [
+    "I refilled before comparing",
+    "I gave retry_after in milliseconds",
+    "I used the cap on capacity"
+   ],
+   "solution": [
+    {
+     "t": "md",
+     "text": "- t=0: allow, 2 left\n- t=0: allow, 1 left\n- t=0: allow, 0 left\n- t=0: deny, retry_after = ceil(1 / 0.002) = 500 ms\n- t=500: refill 500 * 0.002 = 1 token, so allow, 0 left"
+    }
+   ],
+   "explanation": "The deny at t=0 predicts exactly when the next token arrives, which is what Retry-After advertises. At 500 ms that token has appeared.",
+   "extra": "What is the longest burst this policy allows after a long idle period?"
+  },
+  {
+   "id": "e2",
+   "title": "Make the bucket reject impossible costs",
+   "difficulty": 2,
+   "kind": "implementation",
+   "objective": "Add input validation and test it with a fake clock.",
+   "concepts": [
+    "validation",
+    "fake clock"
+   ],
+   "statement": "Extend the lesson's `TokenBucket.check` so that `cost <= 0` or `cost > capacity` raises `ValueError`, then write assertions with FakeClock showing a request of cost 2 on a bucket of capacity 5 consumes two tokens.",
+   "starter": {
+    "lang": "python",
+    "code": "# Reuse FakeClock and TokenBucket from the lesson.\ndef check_validated(bucket, cost=1):\n    # your code here\n    pass"
+   },
+   "hints": [
+    "Validate before touching state.",
+    "Use bucket.capacity for the upper bound."
+   ],
+   "expected": "Invalid costs raise; a cost-2 request leaves 3 tokens.",
+   "checklist": [
+    "Validation happens before refill",
+    "I tested both invalid cases",
+    "I tested a normal multi-token cost"
+   ],
+   "solution": [
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "import math\n\n\nclass FakeClock:\n    \"\"\"A clock you control, so tests never sleep.\"\"\"\n    def __init__(self, now_ms=0):\n        self.now_ms = now_ms\n\n    def __call__(self):\n        return self.now_ms\n\n    def advance(self, ms):\n        self.now_ms += ms\n\n\nclass TokenBucket:\n    def __init__(self, capacity, refill_per_sec, clock):\n        self.capacity = capacity\n        self.rate_per_ms = refill_per_sec / 1000.0\n        self.clock = clock\n        self.tokens = float(capacity)       # start full: allows a burst\n        self.last_ms = clock()\n\n    def check(self, cost=1):\n        now = self.clock()\n        elapsed = max(0, now - self.last_ms)             # never go backwards\n        self.tokens = min(self.capacity, self.tokens + elapsed * self.rate_per_ms)\n        self.last_ms = now\n        if self.tokens >= cost:\n            self.tokens -= cost\n            return True, int(self.tokens), 0\n        retry_ms = math.ceil((cost - self.tokens) / self.rate_per_ms)\n        return False, int(self.tokens), retry_ms\n\n\n\ndef check_validated(bucket, cost=1):\n    if cost <= 0 or cost > bucket.capacity:\n        raise ValueError(f\"cost must be in 1..{bucket.capacity}, got {cost}\")\n    return bucket.check(cost)\n\n\nclock = FakeClock()\nb = TokenBucket(capacity=5, refill_per_sec=1, clock=clock)\nfor bad in (0, -1, 6):\n    try:\n        check_validated(b, bad)\n        raise SystemExit(\"should have raised\")\n    except ValueError:\n        pass\nassert check_validated(b, 2) == (True, 3, 0)\nprint(\"ok\")"
+    }
+   ],
+   "explanation": "A cost above capacity can never be satisfied, so retry_after would be a lie. Checking first also keeps bad input from mutating state.",
+   "extra": "Where in the gateway pipeline would you enforce the cost bound so the limiter itself is protected?"
+  },
+  {
+   "id": "e3",
+   "title": "Why does the limit overshoot?",
+   "difficulty": 2,
+   "kind": "debug",
+   "objective": "Spot a race and design the atomic fix.",
+   "concepts": [
+    "atomicity",
+    "redis"
+   ],
+   "statement": "Production shows tenants occasionally exceeding their limit by about the number of gateway instances during spikes. The gateway does `HGET tokens`, computes locally, then `HSET`. Explain the cause and the fix, and say what remains imperfect.",
+   "hints": [
+    "Two gateways can read the same value.",
+    "Where can multi-step logic execute without interleaving?",
+    "Consider keys that live on different shards."
+   ],
+   "expected": "Names the race, the Lua fix, server time, and the cross-shard caveat.",
+   "checklist": [
+    "I named the lost-update race",
+    "I moved logic into one script per shard",
+    "I mentioned the cross-shard over-count"
+   ],
+   "solution": [
+    {
+     "t": "md",
+     "text": "Cause: a lost update. Gateways A and B both read 1 token, both allow, both write 0, so two requests passed on one token.\n\nFix: move refill-and-consume into a Lua script executed on the shard that owns the key (see SOLUTION.md section 7), use Redis TIME for the clock, and keep a TTL.\n\nStill imperfect: when a request needs several buckets on different shards, they cannot be one transaction, so one bucket may spend a token that another then rejects. The repo accepts that conservative over-count."
+    }
+   ],
+   "explanation": "Atomic server-side execution removes the interleaving; the repo explicitly chooses over-counting over rollback complexity.",
+   "extra": "How large can the overshoot be with token leasing, using the repo's bound?"
+  },
+  {
+   "id": "e4",
+   "title": "Design limits for an API gateway",
+   "difficulty": 3,
+   "kind": "design",
+   "objective": "Choose algorithm, key, failure mode and response for three endpoints.",
+   "concepts": [
+    "policy design",
+    "failure modes",
+    "keys"
+   ],
+   "statement": "Your gateway serves `POST /login`, `GET /products/{id}` and `POST /orders`. For each, choose the key, the algorithm, the failure mode, and what the 429 response carries. Then say where in the request pipeline the check runs.",
+   "hints": [
+    "Which endpoints are abuse targets?",
+    "Do reads benefit from bursts?",
+    "Check the pipeline order in 10-api-gateway SOLUTION.md section 6."
+   ],
+   "expected": "A short table plus pipeline placement.",
+   "checklist": [
+    "Each endpoint has a failure mode with a reason",
+    "Keys use route templates, not raw paths",
+    "Placement is after auth and before backend work"
+   ],
+   "solution": [
+    {
+     "t": "md",
+     "text": "| Endpoint | Key | Algorithm | Failure mode |\n|---|---|---|---|\n| POST /login | hashed IP + hashed username + route id | token bucket with small capacity | CLOSED |\n| GET /products/{id} | tenant + user + route template | token bucket, larger burst | OPEN or LOCAL_FALLBACK |\n| POST /orders | tenant + user + route template | token bucket | LOCAL_FALLBACK |\n\n429 carries `Retry-After`, remaining quota, and the error envelope with a request id. The check runs after authentication and scope checks and before body validation and the proxy call. For login, where there is no identity yet, key on the hashed client IP only from trusted edge headers."
+    }
+   ],
+   "explanation": "Login is an abuse target so it fails closed; public reads tolerate failing open. Using templates avoids a bucket per product id.",
+   "extra": "How would you give enterprise tenants a higher limit without redeploying gateways?"
+  }
+ ],
+ "interview": [
+  {
+   "id": "i1",
+   "level": 1,
+   "type": "conceptual",
+   "question": "Explain token bucket versus fixed window. When would you choose each?",
+   "hint": "Think about boundaries and bursts.",
+   "answer": "A **fixed window** counts requests per clock window and resets at the boundary. It is one counter and trivial, but a client can send the limit just before and just after the boundary, getting about 2x in a short span.\n\nA **token bucket** refills at a steady rate up to a capacity, so bursts are explicit and bounded and there is no boundary artifact. State is two numbers per key.\n\nChoose fixed window for cheap coarse limits; token bucket (the repo's default) for public APIs that tolerate bursts.",
+   "keyPoints": [
+    "Fixed window has a boundary 2x burst",
+    "Token bucket capacity is the max burst",
+    "Token bucket state is tokens plus last refill time",
+    "Refill is computed lazily"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Token bucket stops all bursts.",
+     "why": "It deliberately allows bursts up to capacity; leaky bucket is the one that smooths them."
+    }
+   ],
+   "followups": [
+    {
+     "q": "How does leaky bucket differ?",
+     "a": "It drains a queue at a constant rate, so output is smooth; bursts are queued or dropped rather than passed."
+    },
+    {
+     "q": "Memory cost of a sliding log?",
+     "a": "Up to `limit` timestamps per key, which is why counters are preferred at scale."
+    }
+   ]
+  },
+  {
+   "id": "i2",
+   "level": 2,
+   "type": "conceptual",
+   "question": "How do you make a distributed token bucket correct across many gateways?",
+   "hint": "Where does the race occur and who owns the clock?",
+   "answer": "Keep state in Redis, shard by a hash of the full key, and run refill and consume as one Lua script on the owning shard so Redis executes it atomically. Use Redis TIME so gateway clocks do not matter, clamp negative elapsed time, store the policy version, and PEXPIRE idle keys. Policies come from gateway memory.",
+   "keyPoints": [
+    "Atomic script on one shard",
+    "Server time, not gateway time",
+    "TTL on idle keys",
+    "Policy version stored with the state",
+    "Cross-shard checks are not atomic"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Use a distributed lock around GET and SET.",
+     "why": "It adds latency and failure modes to the hottest path; a script is simpler and atomic."
+    }
+   ],
+   "followups": [
+    {
+     "q": "What if a request needs three buckets on different shards?",
+     "a": "Check them in parallel; accept that one may over-count when another rejects, as the repo does."
+    },
+    {
+     "q": "How do you avoid unintended bursts when capacity is lowered?",
+     "a": "Clamp existing tokens to the new capacity in the script."
+    }
+   ]
+  },
+  {
+   "id": "i3",
+   "level": 2,
+   "type": "coding",
+   "question": "Implement a token bucket that is easy to test.",
+   "hint": "Inject the clock.",
+   "answer": "Pass a callable clock into the constructor; store tokens as float and last refill time; refill lazily; return allowed, remaining and retry_after.\n\n```python\nelapsed = max(0, now - self.last_ms)\nself.tokens = min(self.capacity, self.tokens + elapsed * self.rate_per_ms)\n```\nWith a fake clock you can assert exact decisions without sleeping.",
+   "keyPoints": [
+    "Injectable clock",
+    "Lazy refill",
+    "Cap at capacity",
+    "Clamp negative elapsed",
+    "Compute retry_after from missing tokens"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Use a background thread that adds tokens each second.",
+     "why": "It wastes work per key and drifts; lazy refill is exact and costs nothing while idle."
+    }
+   ],
+   "followups": [
+    {
+     "q": "What is retry_after?",
+     "a": "ceil((cost - tokens) / rate)."
+    }
+   ]
+  },
+  {
+   "id": "i4",
+   "level": 3,
+   "type": "scenario",
+   "question": "Design rate limiting for 1M decisions per second across 20 regions with a p99 added latency under 5 ms.",
+   "hint": "Regional first; budgets for global.",
+   "answer": "Per region about 50,000 decisions/s average and plan for 3x peak, 150,000/s. Use sharded Redis with atomic scripts, policies cached in gateways, per-policy failure modes, and sampled async events. For global quotas split budgets across regions and rebalance by reported consumption rather than strict cross-region counting; bound and monitor overshoot. Use leasing only where a bounded overshoot is acceptable.",
+   "keyPoints": [
+    "Capacity math per region",
+    "Atomic shard scripts",
+    "Regional budgets over strict global counters",
+    "Per-policy failure mode",
+    "Hot-key mitigation"
+   ],
+   "commonWrong": [
+    {
+     "answer": "One global Redis for all regions.",
+     "why": "Cross-region round trips break the 5 ms budget and a regional outage becomes global."
+    }
+   ],
+   "followups": [
+    {
+     "q": "Memory estimate?",
+     "a": "100M keys at about 100 B is about 10 GB before replicas."
+    },
+    {
+     "q": "A celebrity key is hot. What now?",
+     "a": "Bounded token leasing, a dedicated shard or hierarchical budgets; do not salt a strict counter."
+    }
+   ]
+  },
+  {
+   "id": "i5",
+   "level": 3,
+   "type": "debugging",
+   "question": "Clients report that Retry-After tells them to wait 1 second but they are still rejected after waiting. What do you check?",
+   "hint": "Compare the retry math with the actual refill.",
+   "answer": "Check that retry is computed from the missing tokens and the refill rate, that the state was saved on deny (so refill is not credited twice), that units match (ms versus seconds), that clock skew is bounded by using server time, and that internal gateway retries are not consuming extra tokens. Also check for a cost greater than capacity.",
+   "keyPoints": [
+    "Units: ms versus seconds",
+    "State saved on deny",
+    "Server clock",
+    "Hidden internal retries",
+    "Cost versus capacity"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Add a fixed 5-second Retry-After to be safe.",
+     "why": "It hides the bug and punishes well-behaved clients."
+    }
+   ],
+   "followups": [
+    {
+     "q": "How would you test it?",
+     "a": "With an injectable clock, assert that advancing by retry_after makes the next call succeed."
+    }
+   ]
+  }
+ ],
+ "flashcards": [
+  {
+   "id": "f1",
+   "kind": "definition",
+   "front": "Token bucket",
+   "back": "Tokens refill at a fixed rate up to a capacity; each request spends tokens and is denied when there are too few."
+  },
+  {
+   "id": "f2",
+   "kind": "concept",
+   "front": "Fixed window weakness?",
+   "back": "A boundary burst can let through up to 2x the limit within a short span."
+  },
+  {
+   "id": "f3",
+   "kind": "concept",
+   "front": "Sliding window log vs counter?",
+   "back": "Log stores a timestamp per request (exact, memory heavy); counter weights two window counts (approximate, tiny)."
+  },
+  {
+   "id": "f4",
+   "kind": "concept",
+   "front": "Why a Lua script in Redis?",
+   "back": "It makes refill and consume one atomic step on one shard and can use Redis TIME."
+  },
+  {
+   "id": "f5",
+   "kind": "concept",
+   "front": "Which status for quota exceeded?",
+   "back": "429 Too Many Requests with Retry-After; keep 401/403 for auth."
+  },
+  {
+   "id": "f6",
+   "kind": "concept",
+   "front": "Three failure modes in the repo's policy?",
+   "back": "OPEN, CLOSED and LOCAL_FALLBACK, chosen per policy."
+  },
+  {
+   "id": "f7",
+   "kind": "definition",
+   "front": "Token leasing",
+   "back": "A gateway reserves a batch of tokens and spends them locally; overshoot is bounded by lease size times gateways."
+  },
+  {
+   "id": "f8",
+   "kind": "concept",
+   "front": "Why use route templates in keys?",
+   "back": "So /users/1 and /users/2 share a bucket instead of creating one bucket per id."
+  },
+  {
+   "id": "f9",
+   "kind": "concept",
+   "front": "Global quota trade-off?",
+   "back": "Strict global needs cross-region coordination (latency, availability); regional budgets are faster but can overshoot within a bound."
+  }
+ ]
+}

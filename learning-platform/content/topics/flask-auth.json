@@ -1,0 +1,1160 @@
+{
+  "id": "flask-auth",
+  "summary": "Authentication versus authorization in Flask: sessions, JWT tokens, role and access checks, what the repo's examples get wrong, and how to do it safely.",
+  "minutes": 45,
+  "tags": [
+    "flask",
+    "authentication",
+    "authorization",
+    "jwt",
+    "session",
+    "password hashing",
+    "security"
+  ],
+  "sources": [
+    {
+      "path": "CRUD_Learnings/README.md",
+      "note": "Authentication and Authorization sections (session-based, token-based, role-based, access-based)"
+    },
+    {
+      "path": "CRUD_Learnings/flask_session_authentication.py",
+      "note": "Session cookie login"
+    },
+    {
+      "path": "CRUD_Learnings/flask_token_authentication.py",
+      "note": "JWT login with flask_jwt_extended"
+    },
+    {
+      "path": "CRUD_Learnings/flask_token_access_based_authorization.py",
+      "note": "Access (permission) check"
+    },
+    {
+      "path": "CRUD_Learnings/flask_token_role_based_authorization.py",
+      "note": "Role check"
+    }
+  ],
+  "recap": {
+    "summary": "Authentication proves who a caller is; authorization decides what they may do. Flask apps use a signed session cookie or a signed token (JWT). Safe implementations hash passwords, keep secrets out of source, expire tokens, and answer 401 for unauthenticated and 403 for forbidden requests.",
+    "keyPoints": [
+      "Authentication = who are you; authorization = what may you do.",
+      "A session stores state on the client in a signed cookie (or server-side); a JWT is a signed, expiring token sent in the Authorization header.",
+      "Signing prevents tampering but does not hide the contents: session and JWT payloads are readable.",
+      "Never store plaintext passwords; store a salted, slow hash and compare in constant time.",
+      "Keep SECRET_KEY / JWT_SECRET_KEY out of source code; anyone who has it can forge sessions and tokens.",
+      "Return 401 when not authenticated, 403 when authenticated but not allowed, never 200 for a failure.",
+      "Give access tokens a short life; plan refresh and revocation.",
+      "Treat unknown user and wrong password identically to avoid user enumeration."
+    ],
+    "definitions": [
+      {
+        "term": "Authentication",
+        "meaning": "Verifying the identity of a user or system."
+      },
+      {
+        "term": "Authorization",
+        "meaning": "Deciding which actions an authenticated identity is allowed to perform."
+      },
+      {
+        "term": "JWT",
+        "meaning": "JSON Web Token: header.payload.signature, where the signature proves the token was issued by the holder of the secret."
+      },
+      {
+        "term": "Salt",
+        "meaning": "Random data mixed into a password hash so identical passwords produce different hashes."
+      },
+      {
+        "term": "RBAC",
+        "meaning": "Role-based access control: permissions are granted to roles, and users get roles."
+      }
+    ]
+  },
+  "sections": [
+    {
+      "id": "intro",
+      "kind": "intro",
+      "title": "Authentication and authorization",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "**Authentication** answers *who are you?* by verifying an identity, typically a username and password. **Authorization** answers *what are you allowed to do?* once the identity is known. The repo's notes teach them with four small Flask apps: a **session** login, a **JWT** (token) login, and two authorization checks on top of the token, one by **role** and one by **access** (permission)."
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "text": "Sections marked *repo* follow `CRUD_Learnings/README.md` and the four `flask_*` example files. Sections marked *supplement* add safe practice the repo does not cover. I ran the repo's four apps in a throw-away virtual environment (Flask 3.1.3, Flask-JWT-Extended 4.7.1, PyJWT 2.x, Python 3.9) with Flask's test client; every defect listed as verified was observed in those runs. The repo files were copied, not modified.",
+          "title": "How to read this lesson"
+        }
+      ]
+    },
+    {
+      "id": "why",
+      "kind": "why",
+      "title": "Why it matters",
+      "level": "beginner",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "- Broken authentication and broken access control are consistently at the top of web security risk lists (OWASP).\n- The repo examples are good for seeing the *shape* of the flows, but they are written for learning and contain several weaknesses. Knowing exactly what is wrong is the interview-grade skill.\n- Every protected API you build later (the CRUD endpoints from the previous topic) needs these two layers."
+        }
+      ]
+    },
+    {
+      "id": "concepts",
+      "kind": "concepts",
+      "title": "Authentication vs authorization, sessions vs tokens",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "compare",
+          "title": "Authentication vs authorization",
+          "columns": [
+            "Authentication",
+            "Authorization"
+          ],
+          "rows": [
+            {
+              "label": "Question",
+              "cells": [
+                "Who are you?",
+                "What may you do?"
+              ]
+            },
+            {
+              "label": "Happens",
+              "cells": [
+                "At login, and on each request when the credential is checked",
+                "After identity is known, on each protected action"
+              ]
+            },
+            {
+              "label": "Failure response",
+              "cells": [
+                "401 Unauthorized",
+                "403 Forbidden"
+              ]
+            },
+            {
+              "label": "In the repo",
+              "cells": [
+                "/login with session or JWT",
+                "sample_role and sample_access checks in /update"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "compare",
+          "title": "Session vs token",
+          "columns": [
+            "Session cookie",
+            "JWT access token"
+          ],
+          "rows": [
+            {
+              "label": "What is sent",
+              "cells": [
+                "A cookie named session that the browser returns automatically",
+                "An Authorization: Bearer <token> header the client adds"
+              ]
+            },
+            {
+              "label": "Where state lives",
+              "cells": [
+                "In Flask's default session, inside the signed cookie on the client",
+                "Inside the signed token on the client"
+              ]
+            },
+            {
+              "label": "Expiry",
+              "cells": [
+                "Browser session or a configured lifetime",
+                "exp claim; the repo sets 1 minute"
+              ]
+            },
+            {
+              "label": "Browser risks",
+              "cells": [
+                "CSRF (the cookie is sent automatically)",
+                "XSS if the token is kept in JavaScript-readable storage"
+              ]
+            },
+            {
+              "label": "Good for",
+              "cells": [
+                "Server-rendered web apps",
+                "APIs, mobile apps, service-to-service calls"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "session",
+      "kind": "how",
+      "title": "Session-based login",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "On successful login the server writes `session['username']`. Flask serialises the session, **signs** it with `app.secret_key`, and sends it as a cookie. The browser sends the cookie back on each request; Flask verifies the signature and rebuilds the session."
+        },
+        {
+          "t": "stepper",
+          "title": "Session login flow",
+          "diagram": {
+            "direction": "LR",
+            "nodes": [
+              {
+                "id": "b",
+                "label": "Browser",
+                "detail": "Holds the session cookie and sends it with every request to the site.",
+                "group": "client"
+              },
+              {
+                "id": "login",
+                "label": "POST /login",
+                "detail": "Checks username and password, then sets session['username'].",
+                "group": "server"
+              },
+              {
+                "id": "cookie",
+                "label": "Signed cookie",
+                "detail": "Flask serialises the session and signs it with the secret key. Readable, but tamper-evident.",
+                "group": "state"
+              },
+              {
+                "id": "home",
+                "label": "GET /",
+                "detail": "Reads the cookie, verifies the signature, then greets session['username'] or asks to log in.",
+                "group": "server"
+              },
+              {
+                "id": "logout",
+                "label": "/logout",
+                "detail": "Removes the username from the session.",
+                "group": "server"
+              }
+            ],
+            "edges": [
+              [
+                "b",
+                "login",
+                "credentials"
+              ],
+              [
+                "login",
+                "cookie",
+                "Set-Cookie"
+              ],
+              [
+                "cookie",
+                "b",
+                "stored"
+              ],
+              [
+                "b",
+                "home",
+                "cookie sent"
+              ],
+              [
+                "b",
+                "logout",
+                "cookie sent"
+              ]
+            ]
+          },
+          "steps": [
+            {
+              "title": "Send credentials",
+              "text": "The client POSTs a JSON body with username and password to `/login`.",
+              "highlight": [
+                "b",
+                "login"
+              ]
+            },
+            {
+              "title": "Server sets the session",
+              "text": "If the password matches, `session['username']` is set.",
+              "highlight": [
+                "login"
+              ]
+            },
+            {
+              "title": "Cookie issued",
+              "text": "Flask signs the session data and returns it in a `Set-Cookie` header.",
+              "highlight": [
+                "cookie"
+              ]
+            },
+            {
+              "title": "Later requests",
+              "text": "The browser sends the cookie; `GET /` finds `username` in the session.",
+              "highlight": [
+                "b",
+                "home"
+              ]
+            },
+            {
+              "title": "Logout",
+              "text": "`session.pop('username')` clears the login.",
+              "highlight": [
+                "logout"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "from flask import Flask, request, jsonify, session\n\napp = Flask(__name__)\napp.secret_key = \"my_secret_key\"          # signs the session cookie\n\nsample_users = {f\"user_{i}\": f\"password_{i}\" for i in range(10)}\n\n@app.route(\"/login\", methods=[\"POST\"])\ndef login():\n    data = request.json\n    if sample_users[data.get(\"username\")] == data.get(\"password\"):\n        session['username'] = data.get(\"username\")      # stored in a signed cookie\n        return jsonify({\"message\": \"login successful\"})\n    else:\n        return jsonify({\"message\": \"login failed\"})\n\n@app.route(\"/logout\")\ndef logout():\n    session.pop('username', None)\n    return jsonify({\"message\": \"logout successful\"})\n\n@app.route(\"/\")\ndef home():\n    if 'username' in session:\n        return f\"<h1>Welcome {session['username']}</h1>\"\n    return jsonify({\"message\": \"Please login\"})",
+          "caption": "The repo's session example (shortened)",
+          "file": "CRUD_Learnings/flask_session_authentication.py",
+          "run": false
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "text": "The signed cookie is **not encrypted**. I decoded the cookie from the repo app and its payload was plainly readable JSON: `{\"username\": \"user_1\"}`. Never put secrets in the Flask session.",
+          "title": "Signed, not secret"
+        }
+      ]
+    },
+    {
+      "id": "jwt",
+      "kind": "how",
+      "title": "Token-based login with JWT",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "With **Flask-JWT-Extended**, `/login` returns an access token and protected routes use `@jwt_required()`. The client sends `Authorization: Bearer <token>`. A JWT has three dot-separated parts: a header, a payload of **claims** (for example `sub`, the user, and `exp`, the expiry) and a **signature** over the first two. The repo sets `JWT_ACCESS_TOKEN_EXPIRES` to one minute, which is the right idea: short-lived tokens limit the damage of theft."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "from flask import Flask, request, jsonify\nfrom flask_jwt_extended import JWTManager, create_access_token, jwt_required, get_jwt_identity\nfrom datetime import timedelta\n\napp = Flask(__name__)\napp.config[\"JWT_SECRET_KEY\"] = 'jwt_secret_key'\napp.config['JWT_ACCESS_TOKEN_EXPIRES'] = timedelta(minutes=1)\njwt = JWTManager(app)\n\n# ... /login checks the password, then:\n#     access_token = create_access_token(identity=data.get(\"username\"))\n#     return jsonify({'access_token': access_token})\n\n@app.route(\"/\")\n@jwt_required()                     # rejects the request unless a valid, unexpired token is sent\ndef home():\n    current_user = get_jwt_identity()\n    return f\"<h1>Welcome {current_user}</h1>\"",
+          "caption": "The repo's token example (shortened)",
+          "file": "CRUD_Learnings/flask_token_authentication.py",
+          "run": false
+        },
+        {
+          "t": "code",
+          "lang": "bash",
+          "code": "# 1. log in and keep the token\ncurl -s -X POST -H \"Content-Type: application/json\" \\\n     -d '{\"username\": \"user_0\", \"password\": \"password_0\"}' http://127.0.0.1:5000/login\n\n# 2. call a protected route with the token\ncurl -s -H \"Authorization: Bearer <access_token>\" http://127.0.0.1:5000/update",
+          "caption": "Calling the protected API with curl (supplement)"
+        },
+        {
+          "t": "md",
+          "text": "To see what the library does, here is a teaching implementation using only the standard library. It signs with HMAC-SHA256, checks the signature in constant time, and enforces expiry."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import base64, hashlib, hmac, json, secrets, time\n\ndef b64e(raw):\n    return base64.urlsafe_b64encode(raw).rstrip(b\"=\").decode()\n\ndef b64d(text):\n    return base64.urlsafe_b64decode(text + \"=\" * (-len(text) % 4))\n\ndef sign(payload, secret, ttl):\n    \"\"\"Teaching version of an HS256 JWT. In real code use a maintained library.\"\"\"\n    header = {\"alg\": \"HS256\", \"typ\": \"JWT\"}\n    claims = dict(payload, exp=int(time.time()) + ttl)       # exp = expiry time\n    signing_input = b64e(json.dumps(header).encode()) + \".\" + b64e(json.dumps(claims).encode())\n    signature = hmac.new(secret, signing_input.encode(), hashlib.sha256).digest()\n    return signing_input + \".\" + b64e(signature)\n\ndef verify(token, secret):\n    try:\n        head, body, sig = token.split(\".\")\n        expected = hmac.new(secret, f\"{head}.{body}\".encode(), hashlib.sha256).digest()\n        if not hmac.compare_digest(expected, b64d(sig)):\n            return None                                      # wrong secret or tampered\n        claims = json.loads(b64d(body))\n    except ValueError:\n        return None                                          # malformed token\n    if claims[\"exp\"] < time.time():\n        return None                                          # expired\n    return claims\n\nsecret = secrets.token_bytes(32)\ntoken = sign({\"sub\": \"user_1\", \"role\": \"user\"}, secret, ttl=60)\nprint(verify(token, secret))                                 # claims dictionary\n\nhead, body, sig = token.split(\".\")\nprint(json.loads(b64d(body)))                                # payload is readable WITHOUT the secret\n\nclaims = json.loads(b64d(body))\nclaims[\"role\"] = \"admin\"                                     # try to promote ourselves\nforged = \".\".join([head, b64e(json.dumps(claims).encode()), sig])\nassert verify(forged, secret) is None                        # signature no longer matches\nassert verify(token, secrets.token_bytes(32)) is None        # a different secret fails\nassert verify(sign({\"sub\": \"u\"}, secret, ttl=-1), secret) is None   # expired token\nassert verify(\"not.a.token\", secret) is None\nprint(\"tamper, wrong-secret and expiry checks all rejected\")",
+          "caption": "A mini HS256 token: tamper-proof and expiring, but readable (supplement, runnable)"
+        },
+        {
+          "t": "reveal",
+          "prompt": "Anyone can base64-decode a JWT payload. So what does the signature actually protect?",
+          "hint": "Think tamper-evidence versus secrecy.",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "It protects **integrity and origin**: without the secret, you cannot change a claim (such as `role`) or mint a token and still have the signature match. It does **not** hide the claims. Put nothing secret in a JWT payload."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "authorization",
+      "kind": "code",
+      "title": "Authorization: roles and access",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "After authentication, the `/update` route decides whether the user may proceed. The two repo examples differ only in the table they consult:"
+        },
+        {
+          "t": "compare",
+          "title": "Role-based vs access-based",
+          "columns": [
+            "Role-based (RBAC)",
+            "Access-based"
+          ],
+          "rows": [
+            {
+              "label": "Table in the repo",
+              "cells": [
+                "sample_role: user to 'admin'",
+                "sample_access: user to 'write'"
+              ]
+            },
+            {
+              "label": "Unit of permission",
+              "cells": [
+                "A named role (admin, editor) that bundles many abilities",
+                "A specific permission on a resource (read, write)"
+              ]
+            },
+            {
+              "label": "Use when",
+              "cells": [
+                "Groups of users share duties",
+                "You need fine-grained rights per user or per resource"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "sample_role   = {f\"user_{i}\": \"admin\" for i in range(0, 10, 2)}   # even-numbered users are admins\nsample_access = {f\"user_{i}\": \"write\" for i in range(0, 10, 2)}   # even-numbered users may write\n\n@app.route(\"/update\", methods=[\"GET\"])\n@jwt_required()\ndef update():\n    user = get_jwt_identity()                       # who the token says you are\n    if sample_role.get(user) == 'admin':            # what are you allowed to do?\n        return jsonify({\"message\": f\"Welcome admin {user}\"})\n    else:\n        return jsonify({\"message\": f\"You are not admin! {user}\"})",
+          "caption": "The authorization check, from flask_token_role_based_authorization.py and its access-based twin",
+          "file": "CRUD_Learnings/flask_token_role_based_authorization.py",
+          "run": false
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "text": "Verified in the repo apps: when a non-admin calls `/update`, the response is `200` with the body \"You are not admin!\". Authorization failure should be a `403 Forbidden`, otherwise clients, gateways and monitoring cannot tell success from refusal. The same happens for a wrong password: `200` with \"login failed\" instead of `401`.",
+          "title": "Refusals returned as 200"
+        }
+      ]
+    },
+    {
+      "id": "audit",
+      "kind": "example",
+      "title": "Audit: what the repo's examples get wrong",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "I ran the four apps and checked each point below. These are teaching apps, so none is a surprise, but each one is a classic vulnerability worth recognising."
+        },
+        {
+          "t": "md",
+          "text": "| Finding | What I observed or verified | Safe approach |\n|---|---|---|\n| Plaintext passwords | `sample_users` stores `password_1` in clear and compares with `==` | Store a salted slow hash; compare in constant time |\n| Hard-coded secrets | `\"my_secret_key\"` and `\"jwt_secret_key\"` are in source; with the key I minted an admin token with `create_access_token` and forged a session cookie that the app accepted (`Welcome user_9`) | Load from environment or a secret manager; rotate if ever committed |\n| Unknown user crashes | `sample_users[data.get(\"username\")]` raises `KeyError`: unknown username gives HTTP 500, wrong password gives 200 | Use `.get`, same response for both |\n| Failures returned as 200 | wrong password and non-admin both return 200 | 401 for authentication, 403 for authorization |\n| Logout is a GET | `GET /logout` clears the session | State-changing actions on POST (with CSRF protection for cookies) |\n| Cookie flags | Flask defaults I read: `HttpOnly` True, `Secure` False, `SameSite` None | Set `SESSION_COOKIE_SECURE=True` and `SESSION_COOKIE_SAMESITE='Lax'` in production |\n| Dead code | `if request.method != 'POST'` can never be true because the route allows only POST | Remove |\n| Unescaped HTML | `f\"<h1>Welcome {user}</h1>\"` is safe here only because usernames come from a fixed list | Render through a template so output is escaped |"
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "text": "The one-minute token lifetime is good practice for access tokens, but the repo has no refresh-token endpoint, so a client must log in again every minute. Real apps pair short access tokens with a refresh flow.",
+          "title": "What the repo does right"
+        }
+      ]
+    },
+    {
+      "id": "safe",
+      "kind": "code",
+      "title": "Doing it safely",
+      "level": "advanced",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Three fixes cover most of the table: hash passwords, verify tokens or signatures in constant time, and return honest status codes. First, password hashing with the standard library (frameworks provide helpers such as Werkzeug's `generate_password_hash`, used in the Flask example below):"
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import hashlib, hmac, os\n\ndef hash_password(password, iterations=600_000):\n    salt = os.urandom(16)                                    # unique random salt per password\n    digest = hashlib.pbkdf2_hmac(\"sha256\", password.encode(), salt, iterations)\n    return f\"pbkdf2_sha256${iterations}${salt.hex()}${digest.hex()}\"\n\ndef check_password(password, stored):\n    _, iterations, salt_hex, digest_hex = stored.split(\"$\")\n    digest = hashlib.pbkdf2_hmac(\"sha256\", password.encode(), bytes.fromhex(salt_hex), int(iterations))\n    return hmac.compare_digest(digest.hex(), digest_hex)     # constant-time comparison\n\nh1 = hash_password(\"password_1\")\nh2 = hash_password(\"password_1\")\nprint(h1 == h2)                                              # False: different salts\nassert check_password(\"password_1\", h1) and check_password(\"password_1\", h2)\nassert not check_password(\"password_2\", h1)\nprint(h1.split(\"$\")[0], \"hashes verified\")",
+          "caption": "Salted PBKDF2 hashing and constant-time verification (runnable)"
+        },
+        {
+          "t": "md",
+          "text": "Now the login and a role decorator in Flask. I ran this file with Flask's test client and observed: missing JSON 400, wrong password and unknown user both 401 with the same body, admin token 200, user token 403, no token 401, expired token 401."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import os\nfrom datetime import timedelta\nfrom functools import wraps\n\nfrom flask import Flask, jsonify, request\nfrom flask_jwt_extended import JWTManager, create_access_token, get_jwt, verify_jwt_in_request\nfrom werkzeug.security import check_password_hash, generate_password_hash\n\napp = Flask(__name__)\n# The secret comes from the environment and the app refuses to start without it.\n# Generate one with:  python -c \"import secrets; print(secrets.token_hex(32))\"\napp.config[\"JWT_SECRET_KEY\"] = os.environ[\"JWT_SECRET_KEY\"]\napp.config[\"JWT_ACCESS_TOKEN_EXPIRES\"] = timedelta(minutes=15)\njwt = JWTManager(app)\n\n# Demo store. In a real app these rows live in the database; only hashes are stored.\nUSERS = {\n    \"alice\": {\"hash\": generate_password_hash(\"correct horse battery\"), \"role\": \"admin\"},\n    \"bob\": {\"hash\": generate_password_hash(\"another long passphrase\"), \"role\": \"user\"},\n}\nDUMMY_HASH = generate_password_hash(\"unused-password\")   # keeps timing similar for unknown users\n\n\n@app.post(\"/login\")\ndef login():\n    data = request.get_json(silent=True) or {}\n    username, password = data.get(\"username\"), data.get(\"password\")\n    if not isinstance(username, str) or not isinstance(password, str):\n        return jsonify(error=\"username and password are required\"), 400\n\n    user = USERS.get(username)\n    password_ok = check_password_hash(user[\"hash\"] if user else DUMMY_HASH, password)\n    if user is None or not password_ok:\n        app.logger.warning(\"login failed username=%.32s\", username)   # never log the password\n        return jsonify(error=\"invalid credentials\"), 401              # same message for both cases\n\n    app.logger.info(\"login ok username=%.32s role=%s\", username, user[\"role\"])\n    token = create_access_token(identity=username, additional_claims={\"role\": user[\"role\"]})\n    return jsonify(access_token=token)\n\n\ndef roles_required(*roles):\n    def decorator(fn):\n        @wraps(fn)\n        def wrapper(*args, **kwargs):\n            verify_jwt_in_request()                      # 401 if the token is missing, bad or expired\n            if get_jwt().get(\"role\") not in roles:\n                return jsonify(error=\"forbidden\"), 403   # authenticated, but not allowed\n            return fn(*args, **kwargs)\n        return wrapper\n    return decorator\n\n\n@app.get(\"/admin\")\n@roles_required(\"admin\")\ndef admin_area():\n    return jsonify(message=\"admin area\")",
+          "caption": "A hardened JWT app: secret from the environment, hashed passwords, 15 minute tokens, 401/403, role from a claim",
+          "run": false
+        },
+        {
+          "t": "reveal",
+          "prompt": "In the hardened login, why is `check_password_hash` still called with a dummy hash when the username does not exist?",
+          "hint": "Compare how long a known and an unknown user would take.",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "If unknown users skipped the hash, their requests would return noticeably faster, and an attacker could use that **timing difference** to learn which usernames exist. Hashing against a dummy value keeps the work, and the 401 response, the same in both cases."
+            }
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "tip",
+          "text": "Generate a strong secret with `python -c \"import secrets; print(secrets.token_hex(32))\"`, set it as `JWT_SECRET_KEY` in the environment, and keep it out of git.",
+          "title": "Secrets"
+        }
+      ]
+    },
+    {
+      "id": "mistakes",
+      "kind": "mistakes",
+      "title": "Common mistakes",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The usual traps: storing passwords recoverably, committing secrets, answering 200 to failures, and believing a signed token is a secret one. See the interactive list."
+        }
+      ]
+    },
+    {
+      "id": "best-practices",
+      "kind": "best-practices",
+      "title": "Best practices",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "- Hash passwords with a slow, salted algorithm (Argon2, scrypt, bcrypt or PBKDF2) via a maintained library.\n- Load secrets from the environment; fail fast when absent; rotate on exposure.\n- Short access-token lifetime, plus refresh tokens that can be revoked.\n- 401 for unauthenticated, 403 for forbidden, same message for unknown user and wrong password.\n- Enforce authorization on the server for every request; do not rely on hiding buttons in the UI.\n- Use HTTPS; set `Secure`, `HttpOnly` and `SameSite` on cookies; add CSRF protection when cookies authenticate state-changing requests.\n- Rate-limit and log login attempts (without logging passwords).\n- Do not run `debug=True` in production."
+        }
+      ]
+    },
+    {
+      "id": "advanced",
+      "kind": "advanced",
+      "title": "Going deeper",
+      "level": "advanced",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "expand",
+          "title": "Stale roles in tokens and revocation",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "A role stored in a token stays valid until the token expires, even if you revoke it in the database a minute later. Mitigations: short lifetimes, checking the database for sensitive actions, or a denylist keyed by the token id (`jti`). Flask-JWT-Extended supports token-revocation callbacks."
+            }
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "Algorithm pinning",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "Verify tokens with an explicit list of allowed algorithms. Historic JWT bugs accepted `alg: none` or let a client switch between asymmetric and symmetric algorithms. The mini implementation above never reads `alg` from the header, which is why it is immune to that class of bug."
+            }
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "CSRF with cookie-based auth",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "Browsers attach cookies automatically, so a hostile site can make your user's browser send a state-changing request. Defences: `SameSite` cookies, CSRF tokens, and not using GET for changes. Bearer tokens in a header are not sent automatically, but then keeping them out of XSS reach matters."
+            }
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "Beyond passwords",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "OAuth 2.0 / OpenID Connect delegate login to an identity provider, and multi-factor authentication adds a second proof. See *Cloud Security* for IAM and secrets management at infrastructure level."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "related",
+      "kind": "related",
+      "title": "Related topics",
+      "level": "beginner",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "*CRUD APIs with Flask* builds the endpoints you protect here. *Cloud Security: IAM, Secrets, Encryption and Threat Modeling* extends secrets and access control to infrastructure, and *Backend Interview Concepts* covers authentication questions from the interviewer's side."
+        }
+      ]
+    }
+  ],
+  "mistakes": [
+    {
+      "id": "m1",
+      "title": "Storing or comparing plaintext passwords",
+      "wrong": "A dict of username to password is fine as long as the server is private.",
+      "why": "Any leak (backup, log, SQL injection, insider) exposes every password, and users reuse passwords elsewhere. Plain == comparison also leaks timing.",
+      "fix": "Store a salted slow hash and compare with a constant-time function."
+    },
+    {
+      "id": "m2",
+      "title": "Hard-coding the secret key",
+      "wrong": "app.secret_key = 'my_secret_key' is acceptable for an example that I will change later.",
+      "why": "Anyone with the source or git history can forge session cookies and JWTs. I forged both against the repo apps.",
+      "fix": "Read it from the environment, make startup fail if it is missing, and rotate it if it was ever committed."
+    },
+    {
+      "id": "m3",
+      "title": "Returning 200 for a refusal",
+      "wrong": "A JSON message saying 'login failed' or 'not admin' is enough.",
+      "why": "Clients, gateways and monitors act on the status code; 200 looks like success.",
+      "fix": "401 for failed authentication and 403 for failed authorization."
+    },
+    {
+      "id": "m4",
+      "title": "Believing a signed token is a secret token",
+      "wrong": "A JWT hides its contents because it looks like random text.",
+      "why": "The payload is only base64url encoded. The signature prevents changes, not reading.",
+      "fix": "Keep secrets out of tokens; use encryption (JWE) if the contents must be hidden."
+    },
+    {
+      "id": "m5",
+      "title": "Leaking whether a username exists",
+      "wrong": "Different errors for unknown user and wrong password help users.",
+      "why": "Attackers use the difference to find valid usernames; the repo's version even crashes with a 500 for unknown users.",
+      "fix": "Return the same 401 and message for both, and do the same amount of hashing work."
+    }
+  ],
+  "quiz": [
+    {
+      "id": "q1",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "Authentication decides what an identified user is allowed to do.",
+      "answer": false,
+      "explain": "That is authorization. Authentication only verifies who the user is.",
+      "hint": "Which word is about identity, which about permissions?"
+    },
+    {
+      "id": "q2",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "A logged-in user without the admin role requests an admin-only route. Which status code is the best response?",
+      "options": [
+        "401 Unauthorized",
+        "403 Forbidden",
+        "200 OK with an error message",
+        "500 Internal Server Error"
+      ],
+      "answer": 1,
+      "explain": "The server knows who the user is, but refuses the action: 403 Forbidden. 401 is for missing or invalid credentials.",
+      "wrong": {
+        "0": "The user did authenticate; 401 would mean credentials were missing or invalid.",
+        "2": "The repo returns this, but it hides refusals from clients and monitoring.",
+        "3": "Nothing failed on the server; this is an expected refusal."
+      },
+      "hint": "Does the server know who the caller is?"
+    },
+    {
+      "id": "q3",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "Which statement about an HS256 JWT is correct?",
+      "options": [
+        "The payload is encrypted, so only the server can read it",
+        "The signature hides the payload from anyone without the secret",
+        "Tokens signed with HS256 cannot expire",
+        "Anyone can read the payload, but cannot change it without invalidating the signature unless they know the secret"
+      ],
+      "answer": 3,
+      "explain": "The payload is base64url encoded, not encrypted. The HMAC signature makes changes detectable by anyone who does not hold the secret.",
+      "wrong": {
+        "0": "JWTs are signed, not encrypted, unless you use the separate JWE format.",
+        "1": "Signing proves integrity; it does not hide anything.",
+        "2": "The exp claim sets an expiry, and libraries enforce it."
+      },
+      "hint": "Remember what the mini-JWT demo printed without using the secret."
+    },
+    {
+      "id": "q4",
+      "type": "mcq",
+      "kind": "debug",
+      "difficulty": 2,
+      "prompt": "A client logs in as 'nobody', a name that is not in sample_users. What does this repo code do?",
+      "code": {
+        "lang": "python",
+        "code": "data = request.json\nif sample_users[data.get(\"username\")] == data.get(\"password\"):\n    ...\nelse:\n    return jsonify({\"message\": \"login failed\"})"
+      },
+      "options": [
+        "It raises KeyError, so the server answers 500",
+        "It returns 401 with 'login failed'",
+        "It returns 200 with 'login failed'",
+        "It creates the user"
+      ],
+      "answer": 0,
+      "explain": "Indexing the dict with an unknown key raises KeyError before the comparison. I confirmed a 500 response. Using sample_users.get(...) and the same 401 for both cases fixes it.",
+      "wrong": {
+        "1": "The else branch is never reached, and it would return 200, not 401.",
+        "2": "That is what a known user with a wrong password gets; an unknown user crashes first.",
+        "3": "Nothing in the code creates users."
+      },
+      "hint": "What does dict[key] do when the key is missing?"
+    },
+    {
+      "id": "q5",
+      "type": "multi",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "Which of these are real weaknesses in the repo's authentication examples? Select all that apply.",
+      "options": [
+        "Passwords are stored in plaintext and compared with ==",
+        "The signing secrets are hard-coded in the source",
+        "A failed login returns HTTP 200",
+        "The access token expires after one minute"
+      ],
+      "answer": [
+        0,
+        1,
+        2
+      ],
+      "explain": "All three were verified by running the apps. The short expiry is a good practice for access tokens, though a refresh flow is missing.",
+      "wrong": {
+        "3": "Short-lived access tokens are recommended; the real gap is the lack of a refresh mechanism."
+      },
+      "hint": "Which of the four is a strength?"
+    },
+    {
+      "id": "q6",
+      "type": "short",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "Which standard-library function compares two secret values in constant time?",
+      "accept": [
+        "compare_digest",
+        "hmac.compare_digest"
+      ],
+      "modelAnswer": "hmac.compare_digest",
+      "explain": "A normal == can return early at the first differing byte, leaking timing information. compare_digest takes time independent of where the values differ.",
+      "hint": "It lives in the hmac module."
+    },
+    {
+      "id": "q7",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 2,
+      "prompt": "You discover the JWT secret was committed to a public repository six months ago. What do you do?",
+      "options": [
+        "Nothing: tokens expire after a minute anyway",
+        "Delete the commit; the secret is no longer visible",
+        "Make the secret longer in the next release but keep the old one active",
+        "Generate a new secret, deploy it from the environment, and treat tokens signed with the old one as untrusted"
+      ],
+      "answer": 3,
+      "explain": "Anyone who copied the secret can mint valid tokens. Rotate it, load the new one from a secret store, and review access logs.",
+      "wrong": {
+        "0": "Short expiry does not help: an attacker can mint fresh tokens at will with the secret.",
+        "1": "Git history and forks keep the secret; deleting the commit does not revoke it.",
+        "2": "While the old secret still works, forged tokens are still accepted."
+      },
+      "hint": "Can an attacker who has the secret create new tokens?"
+    },
+    {
+      "id": "q8",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "Implementing logout as a GET route, like the repo does, is a recommended design.",
+      "answer": false,
+      "explain": "GET should not change state, because links, images and prefetching can trigger it from other sites. Use POST (with CSRF protection when cookies authenticate the request).",
+      "hint": "Which HTTP methods are supposed to be safe?"
+    },
+    {
+      "id": "q9",
+      "type": "mcq",
+      "kind": "code",
+      "difficulty": 3,
+      "prompt": "What does this print?",
+      "code": {
+        "lang": "python",
+        "code": "from werkzeug.security import generate_password_hash\n\nh1 = generate_password_hash('secret')\nh2 = generate_password_hash('secret')\nprint(h1 == h2)"
+      },
+      "options": [
+        "True, because the passwords are identical",
+        "TypeError, because hashes cannot be compared",
+        "True, but only within one process",
+        "False, because each hash uses a random salt"
+      ],
+      "answer": 3,
+      "explain": "A fresh random salt is generated for every hash and stored inside the hash string, so the same password produces different strings. check_password_hash reads the salt back out to verify.",
+      "wrong": {
+        "0": "The salt makes outputs differ even for identical passwords.",
+        "1": "Strings compare normally.",
+        "2": "Salts are random per call, regardless of the process."
+      },
+      "hint": "Why do password hashes include a salt?"
+    },
+    {
+      "id": "q10",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 3,
+      "prompt": "Your tokens carry role=admin and last 60 minutes. An admin is demoted, but their token still works for up to an hour. Which change best reduces the risk?",
+      "options": [
+        "Make the secret longer",
+        "Hide the admin links in the UI",
+        "Shorten the token lifetime and re-check the role in the database for sensitive actions",
+        "Switch from GET to POST for the admin routes"
+      ],
+      "answer": 2,
+      "explain": "Stateless tokens cannot be recalled before they expire. Short lifetimes, refresh tokens, a denylist, and server-side role checks for critical actions narrow the window.",
+      "wrong": {
+        "0": "A longer secret does not affect the validity of an already issued, genuine token.",
+        "1": "Hiding links is not enforcement; the API still accepts the token.",
+        "3": "The HTTP method has nothing to do with stale claims."
+      },
+      "hint": "What can the server do after a token has been issued?"
+    }
+  ],
+  "exercises": [
+    {
+      "id": "e1",
+      "title": "401 or 403, authn or authz?",
+      "difficulty": 1,
+      "kind": "concept",
+      "objective": "Classify failures correctly.",
+      "concepts": [
+        "authentication",
+        "authorization",
+        "status codes"
+      ],
+      "statement": "For each case say whether it is an authentication or authorization problem and which status code you would return: (a) request without an Authorization header, (b) valid token but the user is not an admin, (c) expired token, (d) wrong password at /login, (e) valid token but the account was suspended.",
+      "hints": [
+        "Ask whether the server knows who the caller is.",
+        "Expired or missing credentials count as unauthenticated.",
+        "A known but forbidden caller gets 403."
+      ],
+      "expected": "A list of five classifications with codes.",
+      "checklist": [
+        "Each case has authn/authz",
+        "Status codes chosen",
+        "I can justify (e)"
+      ],
+      "solution": [
+        {
+          "t": "md",
+          "text": "- (a) Authentication, **401**.\n- (b) Authorization, **403**.\n- (c) Authentication, **401** (token no longer proves identity).\n- (d) Authentication, **401**, same body as for an unknown user.\n- (e) Authorization, **403** (identity is known, access is refused)."
+        }
+      ],
+      "explanation": "401 means the server cannot establish who you are; 403 means it knows and refuses. (e) is a policy decision after identification.",
+      "extra": "According to the HTTP specification, which response header should accompany a 401? Look it up and check what your framework sends."
+    },
+    {
+      "id": "e2",
+      "title": "Fix the login check",
+      "difficulty": 2,
+      "kind": "debug",
+      "objective": "Remove the crash, plaintext storage and timing leak from a login check.",
+      "concepts": [
+        "password hashing",
+        "constant-time comparison",
+        "user enumeration"
+      ],
+      "statement": "The repo's check is `sample_users[username] == password`. Write a framework-free `verify_login(users, username, password)` for a `users` dict mapping usernames to stored hashes made by `hash_password`. It must not raise for unknown users, must compare in constant time, and must do the hashing work even for unknown users. Return True or False.",
+      "starter": {
+        "lang": "python",
+        "code": "import hashlib, hmac, os\n\ndef hash_password(password, iterations=1000):\n    salt = os.urandom(16)\n    digest = hashlib.pbkdf2_hmac('sha256', password.encode(), salt, iterations)\n    return f'{iterations}${salt.hex()}${digest.hex()}'\n\ndef verify_login(users, username, password):\n    # your code here\n    pass"
+      },
+      "hints": [
+        "Use users.get(username) instead of indexing.",
+        "Verify against a dummy hash when the user is missing.",
+        "Compare digests with hmac.compare_digest."
+      ],
+      "expected": "True only for the right password; False for wrong password and unknown user, with no exception.",
+      "checklist": [
+        "No KeyError",
+        "Constant-time compare",
+        "Dummy hash used for unknown users",
+        "Plaintext never stored"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import hashlib, hmac, os\n\ndef hash_password(password, iterations=1000):\n    # 1000 keeps this demo fast; use a library and at least hundreds of thousands in production\n    salt = os.urandom(16)\n    digest = hashlib.pbkdf2_hmac('sha256', password.encode(), salt, iterations)\n    return f'{iterations}${salt.hex()}${digest.hex()}'\n\ndef _matches(password, stored):\n    iterations, salt_hex, digest_hex = stored.split('$')\n    digest = hashlib.pbkdf2_hmac('sha256', password.encode(), bytes.fromhex(salt_hex), int(iterations))\n    return hmac.compare_digest(digest.hex(), digest_hex)\n\nDUMMY = hash_password('unused-password')\n\ndef verify_login(users, username, password):\n    stored = users.get(username)\n    ok = _matches(password, stored if stored is not None else DUMMY)\n    return stored is not None and ok\n\nusers = {'user_1': hash_password('password_1')}\nassert verify_login(users, 'user_1', 'password_1') is True\nassert verify_login(users, 'user_1', 'wrong') is False\nassert verify_login(users, 'nobody', 'password_1') is False\nprint('ok')"
+        }
+      ],
+      "explanation": "`.get` removes the crash, the dummy hash removes the timing gap between known and unknown users, and compare_digest removes early-exit comparison. Returning the same False for both failures supports a uniform 401.",
+      "extra": "Add a lockout or rate limit after five failures from the same address."
+    },
+    {
+      "id": "e3",
+      "title": "Add role checks, honest status codes and a safe secret",
+      "difficulty": 3,
+      "kind": "design",
+      "objective": "Design authorization for a JWT API.",
+      "concepts": [
+        "RBAC",
+        "decorators",
+        "JWT",
+        "secrets"
+      ],
+      "statement": "Starting from the repo's token example, design an app where `/login` verifies hashed passwords, issues a 15 minute token carrying a `role` claim, and a `roles_required('admin')` decorator protects `/admin`. Requirements: the secret comes from the environment, bad input is 400, bad credentials 401 (same message for unknown user), insufficient role 403.",
+      "hints": [
+        "verify_jwt_in_request() runs the token checks inside your own decorator.",
+        "additional_claims lets you put the role into the token.",
+        "Use get_jwt()['role'] to read it back."
+      ],
+      "expected": "alice (admin) gets 200 on /admin, bob (user) gets 403, no token gets 401.",
+      "checklist": [
+        "Secret read from the environment",
+        "Passwords hashed",
+        "401 vs 403 used correctly",
+        "Role checked by a reusable decorator"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import os\nfrom datetime import timedelta\nfrom functools import wraps\n\nfrom flask import Flask, jsonify, request\nfrom flask_jwt_extended import JWTManager, create_access_token, get_jwt, verify_jwt_in_request\nfrom werkzeug.security import check_password_hash, generate_password_hash\n\napp = Flask(__name__)\n# The secret comes from the environment and the app refuses to start without it.\n# Generate one with:  python -c \"import secrets; print(secrets.token_hex(32))\"\napp.config[\"JWT_SECRET_KEY\"] = os.environ[\"JWT_SECRET_KEY\"]\napp.config[\"JWT_ACCESS_TOKEN_EXPIRES\"] = timedelta(minutes=15)\njwt = JWTManager(app)\n\n# Demo store. In a real app these rows live in the database; only hashes are stored.\nUSERS = {\n    \"alice\": {\"hash\": generate_password_hash(\"correct horse battery\"), \"role\": \"admin\"},\n    \"bob\": {\"hash\": generate_password_hash(\"another long passphrase\"), \"role\": \"user\"},\n}\nDUMMY_HASH = generate_password_hash(\"unused-password\")   # keeps timing similar for unknown users\n\n\n@app.post(\"/login\")\ndef login():\n    data = request.get_json(silent=True) or {}\n    username, password = data.get(\"username\"), data.get(\"password\")\n    if not isinstance(username, str) or not isinstance(password, str):\n        return jsonify(error=\"username and password are required\"), 400\n\n    user = USERS.get(username)\n    password_ok = check_password_hash(user[\"hash\"] if user else DUMMY_HASH, password)\n    if user is None or not password_ok:\n        app.logger.warning(\"login failed username=%.32s\", username)   # never log the password\n        return jsonify(error=\"invalid credentials\"), 401              # same message for both cases\n\n    app.logger.info(\"login ok username=%.32s role=%s\", username, user[\"role\"])\n    token = create_access_token(identity=username, additional_claims={\"role\": user[\"role\"]})\n    return jsonify(access_token=token)\n\n\ndef roles_required(*roles):\n    def decorator(fn):\n        @wraps(fn)\n        def wrapper(*args, **kwargs):\n            verify_jwt_in_request()                      # 401 if the token is missing, bad or expired\n            if get_jwt().get(\"role\") not in roles:\n                return jsonify(error=\"forbidden\"), 403   # authenticated, but not allowed\n            return fn(*args, **kwargs)\n        return wrapper\n    return decorator\n\n\n@app.get(\"/admin\")\n@roles_required(\"admin\")\ndef admin_area():\n    return jsonify(message=\"admin area\")",
+          "caption": "secure_app.py (needs Flask, Flask-JWT-Extended and the JWT_SECRET_KEY environment variable)",
+          "run": false
+        }
+      ],
+      "explanation": "The decorator composes authentication (verify_jwt_in_request, which raises a 401-style error) with authorization (the role test, which returns 403). I ran this file with Flask's test client and saw 400, 401, 401, 200, 403, 401 and 401 (expired) for the matching cases.",
+      "extra": "Add a `/refresh` endpoint and a denylist so a demoted admin loses access immediately."
+    }
+  ],
+  "interview": [
+    {
+      "id": "i1",
+      "level": 1,
+      "type": "conceptual",
+      "question": "What is the difference between authentication and authorization? Give an HTTP example of each failing.",
+      "hint": "Identity versus permission.",
+      "answer": "**Authentication** verifies who the caller is (password, token, certificate). **Authorization** decides what that identity may do. A missing or expired token is an authentication failure and returns **401**. A valid token for a user who lacks the admin role is an authorization failure and returns **403**.",
+      "keyPoints": [
+        "Authn = identity, authz = permission",
+        "Authn happens first",
+        "401 vs 403",
+        "Both enforced server-side on every request"
+      ],
+      "commonWrong": [
+        {
+          "answer": "They are the same thing; login handles both.",
+          "why": "Knowing who someone is does not tell you what they may do."
+        }
+      ],
+      "followups": [
+        {
+          "q": "Which comes first?",
+          "a": "Authentication, since authorization needs an identity to evaluate."
+        },
+        {
+          "q": "What is the difference between RBAC and permission-based checks?",
+          "a": "RBAC grants rights through roles; permission checks test a specific right on a resource, which is finer-grained."
+        }
+      ]
+    },
+    {
+      "id": "i2",
+      "level": 1,
+      "type": "conceptual",
+      "question": "Compare session cookies and JWTs for authenticating requests.",
+      "hint": "Where is state, how is it sent, what attacks matter?",
+      "answer": "A **session cookie** is set by the server and sent automatically by the browser; Flask signs it (and it may hold the data client-side, or be an id for server-side storage). It suits server-rendered sites but is exposed to CSRF, so use `SameSite` and CSRF tokens. A **JWT** is a signed token the client stores and sends in the `Authorization` header; it suits APIs and mobile clients and is not sent automatically, but is hard to revoke before expiry and must be protected from XSS if stored in JavaScript-accessible storage.",
+      "keyPoints": [
+        "Cookie is automatic; JWT is explicit",
+        "CSRF for cookies",
+        "Revocation difficulty for stateless tokens",
+        "Both signed, neither is secret"
+      ],
+      "commonWrong": [
+        {
+          "answer": "JWTs are more secure than sessions.",
+          "why": "They have different trade-offs; neither is inherently safer."
+        }
+      ],
+      "followups": [
+        {
+          "q": "Is the Flask session encrypted?",
+          "a": "No, it is signed. The contents are readable by the client."
+        },
+        {
+          "q": "How would you log a JWT user out?",
+          "a": "Short expiry plus a server-side denylist of token ids, or rotate refresh tokens."
+        }
+      ]
+    },
+    {
+      "id": "i3",
+      "level": 2,
+      "type": "conceptual",
+      "question": "How does a JWT work, and what are the security pitfalls?",
+      "hint": "Three parts, what the signature does, algorithm and expiry issues.",
+      "answer": "A JWT is `header.payload.signature`, each base64url encoded. The signature is an HMAC (HS256) or digital signature over the first two parts, so any change breaks it. Claims such as `sub` and `exp` say who and until when. Pitfalls: the payload is readable (no secrets), weak or leaked signing secrets allow forging, accepting unexpected algorithms (such as `none`), no expiry, storing tokens where XSS can read them, and stale claims because tokens cannot be recalled.",
+      "keyPoints": [
+        "Header.payload.signature",
+        "Signature gives integrity, not secrecy",
+        "Pin algorithms; strong secret",
+        "Short expiry; plan revocation"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Put the user's password in the token so the server can re-check it.",
+          "why": "Tokens are readable; never put secrets in them."
+        }
+      ],
+      "followups": [
+        {
+          "q": "HS256 vs RS256?",
+          "a": "HS256 uses one shared secret for signing and verifying; RS256 uses a private key to sign and a public key to verify, so verifiers need no secret."
+        }
+      ]
+    },
+    {
+      "id": "i4",
+      "level": 2,
+      "type": "conceptual",
+      "question": "How should passwords be stored and checked?",
+      "hint": "Hash, salt, slow, constant time.",
+      "answer": "Never store passwords or reversible encryption. Store a **salted, slow hash** from a purpose-built algorithm (Argon2, scrypt, bcrypt or PBKDF2) through a maintained library, for example Werkzeug's `generate_password_hash` / `check_password_hash`. The salt is random per password, so identical passwords differ and rainbow tables are useless; the work factor makes brute force expensive. Compare with a constant-time function and return the same error for unknown user and wrong password.",
+      "keyPoints": [
+        "Salted, slow, purpose-built hash",
+        "Library, not home-made crypto",
+        "Constant-time comparison",
+        "Uniform error message"
+      ],
+      "commonWrong": [
+        {
+          "answer": "SHA-256 of the password is enough.",
+          "why": "Fast hashes let attackers test billions of guesses per second; use a slow password hash."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What if the hashing algorithm needs to be upgraded?",
+          "a": "Store the algorithm and parameters with the hash, and re-hash at the next successful login."
+        }
+      ]
+    },
+    {
+      "id": "i5",
+      "level": 2,
+      "type": "debugging",
+      "question": "A login endpoint returns 500 for some usernames and 200 with 'login failed' for others. What is going on and what do you change?",
+      "hint": "Look at how the user is looked up.",
+      "answer": "The code indexes a dict or table with the supplied username and raises (`KeyError`) when the user does not exist, while wrong passwords hit a normal branch. Fix: look up with `.get` (or a query returning None), handle the missing user in the same code path as a wrong password, always return **401** with the same body, and do equal hashing work to avoid a timing difference. Add tests asserting the status code and body for unknown user, wrong password and malformed JSON (400).",
+      "keyPoints": [
+        "Missing-user crash is a bug and an enumeration signal",
+        "Same response for both failures",
+        "401 not 200",
+        "Test malformed input"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Wrap everything in try/except and return 'login failed'.",
+          "why": "It hides real errors and still returns the wrong status."
+        }
+      ],
+      "followups": [
+        {
+          "q": "Why does the timing difference matter?",
+          "a": "Skipping the hash for unknown users makes them faster, letting an attacker infer which usernames exist."
+        }
+      ]
+    },
+    {
+      "id": "i6",
+      "level": 3,
+      "type": "scenario",
+      "question": "Design access control for an API with users, editors and admins, where an admin can be demoted and must lose access quickly. What would you build?",
+      "hint": "Where does the role live, and how fast can it be revoked?",
+      "answer": "Authenticate with short-lived access tokens (about 5 to 15 minutes) and a revocable refresh token. Keep the source of truth for roles in the database. Either embed the role as a claim and accept a short staleness window, or look the role up on sensitive routes. Enforce through a reusable decorator or middleware returning 403, and log denials. For immediate revocation, keep a denylist of token ids or bump a per-user token version that tokens must match. Secrets come from a secret manager and are rotated.",
+      "keyPoints": [
+        "Short access tokens plus refresh",
+        "Database as source of truth for roles",
+        "Central enforcement returning 403",
+        "Denylist or token version for instant revoke"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Check roles only in the front end.",
+          "why": "Clients can call the API directly; enforcement must be on the server."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What is the trade-off of checking the database on every request?",
+          "a": "It gives immediate effect but adds a lookup per request, partly defeating the stateless benefit of tokens; cache with a short TTL."
+        }
+      ]
+    }
+  ],
+  "flashcards": [
+    {
+      "id": "f1",
+      "kind": "definition",
+      "front": "Authentication vs authorization",
+      "back": "Authentication: who are you. Authorization: what may you do."
+    },
+    {
+      "id": "f2",
+      "kind": "concept",
+      "front": "401 vs 403",
+      "back": "401: not authenticated (missing or invalid credentials). 403: authenticated but not allowed."
+    },
+    {
+      "id": "f3",
+      "kind": "concept",
+      "front": "Is the Flask session encrypted?",
+      "back": "No. It is signed with the secret key, so it is tamper-evident but readable."
+    },
+    {
+      "id": "f4",
+      "kind": "definition",
+      "front": "JWT structure",
+      "back": "header.payload.signature, base64url encoded; claims such as sub and exp; signature proves integrity."
+    },
+    {
+      "id": "f5",
+      "kind": "concept",
+      "front": "What happens if the secret key is leaked?",
+      "back": "Anyone can forge sessions or tokens. Rotate it, load from the environment."
+    },
+    {
+      "id": "f6",
+      "kind": "concept",
+      "front": "How to store passwords?",
+      "back": "Salted, slow hash (Argon2, scrypt, bcrypt, PBKDF2) via a library; verify with constant-time compare."
+    },
+    {
+      "id": "f7",
+      "kind": "concept",
+      "front": "Why return the same error for unknown user and wrong password?",
+      "back": "To avoid user enumeration."
+    },
+    {
+      "id": "f8",
+      "kind": "concept",
+      "front": "RBAC vs access-based checks",
+      "back": "RBAC: permissions come from roles (admin). Access-based: a specific permission (write) per user or resource."
+    },
+    {
+      "id": "f9",
+      "kind": "concept",
+      "front": "Why short-lived access tokens?",
+      "back": "Stateless tokens cannot be recalled; a short life limits the damage of theft or stale claims. Pair with refresh tokens."
+    },
+    {
+      "id": "f10",
+      "kind": "concept",
+      "front": "Why not logout via GET?",
+      "back": "GET should be safe; other sites can trigger it via links or images. Use POST (plus CSRF protection for cookies)."
+    }
+  ]
+}

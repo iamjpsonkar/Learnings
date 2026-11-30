@@ -1,0 +1,1235 @@
+{
+  "id": "sd-scalability-caching",
+  "summary": "How systems scale out, how load balancers pick servers, and how caching strategies, eviction, consistent hashing and CDNs cut load, with the trade-offs of each.",
+  "minutes": 45,
+  "tags": [
+    "scalability",
+    "load balancing",
+    "caching",
+    "consistent hashing",
+    "CDN",
+    "LRU"
+  ],
+  "sources": [
+    {
+      "path": "SYSTEM_DESIGN/README.md",
+      "note": "Scalability in System Design; System Monitoring and Performance Optimization"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/05-distributed-cache/README.md",
+      "note": "Distributed cache brief"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/05-distributed-cache/SOLUTION.md",
+      "note": "Sizing, consistent hashing, eviction, stampedes, failure handling"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/06-layer-7-load-balancer/README.md",
+      "note": "Layer 7 load balancer brief"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/06-layer-7-load-balancer/SOLUTION.md",
+      "note": "Endpoint selection, retries, health checks, draining"
+    }
+  ],
+  "recap": {
+    "summary": "Scale stateless tiers out behind a load balancer, pick an algorithm that matches request cost, and use caches and consistent hashing to protect and distribute data. Every mechanism has a trade-off: staleness, durability, or complexity.",
+    "keyPoints": [
+      "Vertical scaling is simple but capped; horizontal scaling adds capacity and redundancy.",
+      "Round robin balances counts; least connections balances load; power of two choices scales.",
+      "Cache-aside: database first, then invalidate; TTL as a backstop.",
+      "Write-back is fastest but can lose acknowledged writes.",
+      "LRU evicts the least recently used; frequency-aware admission resists scans.",
+      "Consistent hashing moves about 1/N of keys on membership change; modulo moves about 80% from 4 to 5 nodes.",
+      "Budget retries and coalesce misses so recovery mechanisms do not amplify overload."
+    ],
+    "definitions": [
+      {
+        "term": "Load balancer",
+        "meaning": "A component that spreads incoming requests across multiple healthy servers."
+      },
+      {
+        "term": "Cache-aside",
+        "meaning": "The application reads the cache first, loads from the database on a miss, and invalidates on write."
+      },
+      {
+        "term": "Virtual node",
+        "meaning": "One of many positions a physical node holds on a consistent-hash ring, smoothing the load."
+      },
+      {
+        "term": "Cache stampede",
+        "meaning": "Many concurrent misses for the same key overwhelming the backing store."
+      }
+    ]
+  },
+  "sections": [
+    {
+      "id": "intro",
+      "kind": "intro",
+      "title": "What is scalability?",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "**Scalability** is a system's ability to handle more users, transactions or data without falling over or slowing down unacceptably. The repo's notes name two ways to get there: **vertical** scaling (a bigger machine: more CPU, RAM, storage) and **horizontal** scaling (more machines sharing the load).\n\nOnce you have more than one machine, three building blocks appear again and again: a **load balancer** to spread requests, a **cache** to avoid repeating expensive work, and **sharding** to split data. This lesson covers the first two in depth and consistent hashing, which ties caching and sharding together."
+        },
+        {
+          "t": "diagram",
+          "title": "A scaled read path",
+          "direction": "LR",
+          "nodes": [
+            {
+              "id": "client",
+              "label": "Clients",
+              "detail": "Many users sending requests.",
+              "group": "edge"
+            },
+            {
+              "id": "cdn",
+              "label": "CDN",
+              "detail": "Serves cached static content from locations near the user.",
+              "group": "edge"
+            },
+            {
+              "id": "lb",
+              "label": "Load balancer",
+              "detail": "Spreads requests across healthy servers.",
+              "group": "edge"
+            },
+            {
+              "id": "a1",
+              "label": "App server 1",
+              "detail": "Stateless application instance.",
+              "group": "app"
+            },
+            {
+              "id": "a2",
+              "label": "App server 2",
+              "detail": "Another identical instance; add more to scale out.",
+              "group": "app"
+            },
+            {
+              "id": "cache",
+              "label": "Cache",
+              "detail": "In-memory store for hot data.",
+              "group": "data"
+            },
+            {
+              "id": "db",
+              "label": "Database (shards)",
+              "detail": "Source of truth, split into shards when one server is not enough.",
+              "group": "data"
+            }
+          ],
+          "edges": [
+            [
+              "client",
+              "cdn"
+            ],
+            [
+              "client",
+              "lb"
+            ],
+            [
+              "lb",
+              "a1"
+            ],
+            [
+              "lb",
+              "a2"
+            ],
+            [
+              "a1",
+              "cache"
+            ],
+            [
+              "a2",
+              "cache"
+            ],
+            [
+              "cache",
+              "db",
+              "miss"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "why",
+      "kind": "why",
+      "title": "Why it matters",
+      "level": "beginner",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "- **Traffic is uneven.** Sale days and launches multiply load; a design that cannot add capacity quickly fails exactly when it matters most.\n- **One machine is a single point of failure.** Scaling out also gives redundancy.\n- **Reads usually dominate.** A cache that absorbs 90% of reads can cut database load tenfold, which is often cheaper than scaling the database.\n- **Interviews:** 'How would you scale this?' is the standard follow-up to almost every design question."
+        }
+      ]
+    },
+    {
+      "id": "scaling",
+      "kind": "concepts",
+      "title": "Vertical vs horizontal scaling",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "compare",
+          "title": "Scale up or scale out?",
+          "columns": [
+            "Vertical (scale up)",
+            "Horizontal (scale out)"
+          ],
+          "rows": [
+            {
+              "label": "What changes",
+              "cells": [
+                "A single machine gets more CPU, RAM or storage",
+                "More machines are added"
+              ]
+            },
+            {
+              "label": "Simplicity",
+              "cells": [
+                "Very simple: no distribution",
+                "Needs a load balancer and often state sharing or sharding"
+              ]
+            },
+            {
+              "label": "Limits",
+              "cells": [
+                "Hard ceiling; cost rises steeply near the top",
+                "Grows nearly linearly with more nodes"
+              ]
+            },
+            {
+              "label": "Failure",
+              "cells": [
+                "Single point of failure",
+                "Survives losing nodes if capacity allows"
+              ]
+            },
+            {
+              "label": "Main challenges",
+              "cells": [
+                "Resource saturation, cost-effectiveness",
+                "Data consistency across nodes, network overhead"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "md",
+          "text": "The repo adds that scalability needs differ per component: a web server may scale out easily while a database needs a different strategy, and **dynamic scaling** adds or removes resources based on real-time demand. A key requirement for scaling out is making app servers **stateless** (supplement): keep sessions and shared state in a cache or database so any instance can serve any request."
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "text": "README.md says load balancing is 'essential for achieving both vertical and horizontal scalability'. That is not right for vertical scaling: with one bigger machine there is nothing to balance across. A load balancer matters once you have more than one server, i.e. horizontal scaling.",
+          "title": "Verify the notes"
+        },
+        {
+          "t": "reveal",
+          "prompt": "A single database server is at 80% CPU and growing 10% a month. Which scaling step comes first, and when do you stop?",
+          "hint": "Think cheap and simple first, then limits.",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "Start by **scaling up** (or fixing slow queries and adding a read cache): it is the simplest change and needs no distribution. Stop when the next size is disproportionately expensive, you hit the largest instance, or you need redundancy. Then add read replicas, and shard when writes or data size outgrow one node."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "lb",
+      "kind": "concepts",
+      "title": "Load balancing algorithms",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "A load balancer distributes traffic so no server is overwhelmed. The repo describes **round robin** (equal turns), **least connections** (fewest active connections), and **weighted round robin** (more powerful servers get a bigger share). Its worked layer-7 balancer example adds **power of two choices**: pick two random healthy endpoints and send to the less loaded, which performs nearly as well as global least-loaded without scanning every endpoint."
+        },
+        {
+          "t": "compare",
+          "title": "Choosing an algorithm",
+          "columns": [
+            "Round robin",
+            "Weighted round robin",
+            "Least connections",
+            "Power of two choices"
+          ],
+          "rows": [
+            {
+              "label": "Idea",
+              "cells": [
+                "Each server in turn",
+                "Turns proportional to capacity",
+                "Server with fewest active requests",
+                "Sample two, take the less loaded"
+              ]
+            },
+            {
+              "label": "Best when",
+              "cells": [
+                "Requests are similar and servers equal",
+                "Servers differ in capacity",
+                "Request durations vary a lot",
+                "Large fleets; many balancers with partial views"
+              ]
+            },
+            {
+              "label": "Weakness",
+              "cells": [
+                "Ignores real load",
+                "Weights are static unless updated",
+                "Needs live counts; scanning all is costly at scale",
+                "Randomness; needs a good load score"
+              ]
+            },
+            {
+              "label": "Repo hint",
+              "cells": [
+                "Normal time (exercise solution)",
+                "Described in 'in depth'",
+                "Sale time (exercise solution)",
+                "Layer-7 balancer solution"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "demo",
+          "id": "load-balancer"
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import random\n\ndef round_robin(servers, n):\n    return [servers[i % len(servers)] for i in range(n)]\n\ndef weighted_cycle(weights):\n    return [s for s, w in weights.items() for _ in range(w)]\n\ndef least_connections(active):\n    return min(active, key=active.get)\n\ndef power_of_two(active, rng):\n    a, b = rng.sample(sorted(active), 2)\n    return a if active[a] <= active[b] else b\n\nprint(round_robin([\"a\", \"b\", \"c\"], 5))            # ['a', 'b', 'c', 'a', 'b']\nprint(weighted_cycle({\"big\": 3, \"small\": 1}))     # ['big', 'big', 'big', 'small']\nprint(least_connections({\"a\": 5, \"b\": 2, \"c\": 9}))  # b\n\n# 1,000 requests that never finish, 10 servers: compare random with power of two\ndef max_load(picker, seed):\n    rng = random.Random(seed)\n    active = {f\"s{i}\": 0 for i in range(10)}\n    for _ in range(1000):\n        active[picker(active, rng)] += 1\n    return max(active.values())\n\nrand_pick = lambda active, rng: rng.choice(sorted(active))\nrand_max = max_load(rand_pick, 1)\np2_max = max_load(power_of_two, 1)\nprint(rand_max >= p2_max, p2_max <= 105)   # True True",
+          "caption": "Four policies in a few lines (the last block shows why two random choices beat one)"
+        },
+        {
+          "t": "reveal",
+          "prompt": "Round robin and least connections: which would you choose for a mix of 5 ms API calls and 30-second report downloads, and why?",
+          "hint": "What does 'equal turns' ignore?",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "**Least connections.** Round robin gives each server the same number of requests, but a server that happens to receive several 30-second downloads is far busier than one that received only 5 ms calls. Counting active connections reflects that real load."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "cache",
+      "kind": "how",
+      "title": "Caching strategies",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The repo defines caching as storing copies of frequently accessed data to avoid fetching them from the source, and lists CDN and in-memory caching. It does not name the read/write strategies, so this section is a supplement. The three standard patterns differ in **who talks to the database** and **when writes reach it**."
+        },
+        {
+          "t": "tabs",
+          "tabs": [
+            {
+              "label": "Cache-aside",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "The application checks the cache; on a miss it reads the database and fills the cache. On writes it updates the database **first**, then invalidates the cached key."
+                },
+                {
+                  "t": "code",
+                  "lang": "python",
+                  "code": "import time\n\ndb = {\"u1\": \"Ada\"}\ncache = {}               # key -> (value, expires_at)\ndb_reads = 0\n\ndef get_user(key, ttl=60, now=time.monotonic):\n    global db_reads\n    hit = cache.get(key)\n    if hit and hit[1] > now():\n        return hit[0]\n    db_reads += 1\n    value = db.get(key)\n    if value is not None:\n        cache[key] = (value, now() + ttl)\n    return value\n\ndef update_user(key, value):\n    db[key] = value          # 1. source of truth first\n    cache.pop(key, None)     # 2. then invalidate\n\nget_user(\"u1\"); get_user(\"u1\")\nprint(db_reads)              # 1: the second call was a cache hit\nupdate_user(\"u1\", \"Grace\")\nprint(get_user(\"u1\"), db_reads)   # Grace 2"
+                }
+              ]
+            },
+            {
+              "label": "Write-through",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "Every write goes to the cache **and** the database before it is acknowledged. Reads are always fresh and the data is durable, at the cost of write latency (two writes) and caching data that may never be read."
+                },
+                {
+                  "t": "code",
+                  "lang": "python",
+                  "code": "class WriteThrough:\n    def __init__(self, db):\n        self.db, self.cache = db, {}\n\n    def put(self, key, value):\n        self.db[key] = value        # durable first\n        self.cache[key] = value     # cache stays consistent\n\n    def get(self, key):\n        return self.cache.get(key, self.db.get(key))\n\ndb = {}\nstore = WriteThrough(db)\nstore.put(\"a\", 1)\nprint(db, store.cache)   # {'a': 1} {'a': 1}"
+                }
+              ]
+            },
+            {
+              "label": "Write-back",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "Writes go to the cache and are flushed to the database later in batches. It gives the lowest write latency and absorbs bursts, but **an acknowledged write can be lost if the cache node dies before the flush**, so use it only when that loss is acceptable or the cache is itself replicated and durable."
+                },
+                {
+                  "t": "code",
+                  "lang": "python",
+                  "code": "class WriteBack:\n    def __init__(self, db):\n        self.db, self.cache, self.dirty = db, {}, set()\n\n    def put(self, key, value):\n        self.cache[key] = value\n        self.dirty.add(key)          # not in the database yet\n\n    def flush(self):\n        for key in list(self.dirty):\n            self.db[key] = self.cache[key]\n        self.dirty.clear()\n\ndb = {}\nwb = WriteBack(db)\nwb.put(\"a\", 1)\nprint(db)        # {}  <- a crash here loses the write\nwb.flush()\nprint(db)        # {'a': 1}"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "t": "compare",
+          "title": "Strategy summary",
+          "columns": [
+            "Cache-aside",
+            "Write-through",
+            "Write-back"
+          ],
+          "rows": [
+            {
+              "label": "Read freshness",
+              "cells": [
+                "Can be stale until invalidated or expired",
+                "Fresh",
+                "Fresh from cache; DB lags"
+              ]
+            },
+            {
+              "label": "Write latency",
+              "cells": [
+                "DB write only",
+                "Cache + DB",
+                "Cache only (lowest)"
+              ]
+            },
+            {
+              "label": "Durability risk",
+              "cells": [
+                "None extra",
+                "None extra",
+                "Unflushed writes can be lost"
+              ]
+            },
+            {
+              "label": "Typical use",
+              "cells": [
+                "Read-heavy general purpose",
+                "Read-after-write correctness",
+                "Write bursts, metrics, counters"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "eviction",
+      "kind": "concepts",
+      "title": "Eviction and invalidation",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "A cache is smaller than the data, so it must **evict**. **LRU** (least recently used) removes the item untouched for the longest time; **LFU** removes the least frequently used. The repo's distributed-cache solution points out that pure LRU lets a one-time scan flush a useful working set, and recommends TinyLFU-style frequency admission with a segmented LRU, evicting by **bytes** not just item count.\n\n**Invalidation** is deciding when cached data is no longer valid. The tools: **TTL** (expire after a time), explicit **delete/update on write**, and versioning. The repo's solution also uses a **tombstone** on delete (a versioned deletion marker) so an old replica cannot resurrect a removed value, and notes that lazy expiration on reads is the correctness path."
+        },
+        {
+          "t": "demo",
+          "id": "lru-cache"
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "from collections import OrderedDict\n\nclass LRUCache:\n    def __init__(self, capacity):\n        self.capacity = capacity\n        self.items = OrderedDict()\n\n    def get(self, key):\n        if key not in self.items:\n            return None\n        self.items.move_to_end(key)          # mark most recently used\n        return self.items[key]\n\n    def put(self, key, value):\n        if key in self.items:\n            self.items.move_to_end(key)\n        self.items[key] = value\n        if len(self.items) > self.capacity:\n            self.items.popitem(last=False)   # evict the least recently used\n\nc = LRUCache(2)\nc.put(\"a\", 1); c.put(\"b\", 2)\nc.get(\"a\")                 # a is now the most recent\nc.put(\"c\", 3)              # evicts b, not a\nprint(list(c.items), c.get(\"b\"))   # ['a', 'c'] None",
+          "caption": "LRU in O(1) per operation"
+        },
+        {
+          "t": "reveal",
+          "prompt": "Why is 'delete the cache key, then update the database' a risky write order?",
+          "hint": "Picture a reader arriving between the two steps.",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "After the delete but before the database update, a reader misses, loads the **old** value from the database and puts it back in the cache. The database then changes, and the cache holds stale data until the TTL expires. Updating the database first and then deleting the key shrinks the window; a TTL is the safety net. Exercise 3 asks you to fix this."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "hashing",
+      "kind": "how",
+      "title": "Consistent hashing and sharding",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "To spread keys over N cache or database nodes, the naive rule is `node = hash(key) mod N`. Changing N then remaps almost every key, causing a **miss storm**. **Consistent hashing** places nodes (many **virtual nodes** each) on a hash ring; a key belongs to the next node clockwise. Adding a node takes over only the ranges next to its tokens, so roughly 1/N of keys move. The repo's cache solution uses consistent hashing with many virtual nodes, and its README lists range-based and hash-based database sharding and warns that the **shard key** choice must consider cardinality, access patterns and hotspots."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import bisect\nimport hashlib\n\ndef h(text):\n    return int(hashlib.md5(text.encode()).hexdigest(), 16)\n\nclass Ring:\n    def __init__(self, nodes, vnodes=100):\n        self.ring = sorted((h(f\"{n}#{i}\"), n) for n in nodes for i in range(vnodes))\n        self.points = [p for p, _ in self.ring]\n\n    def get(self, key):\n        i = bisect.bisect(self.points, h(key)) % len(self.ring)\n        return self.ring[i][1]\n\nkeys = [f\"user:{i}\" for i in range(20_000)]\nnodes4 = [\"n1\", \"n2\", \"n3\", \"n4\"]\nnodes5 = nodes4 + [\"n5\"]\n\nmod_moved = sum(h(k) % 4 != h(k) % 5 for k in keys) / len(keys)\nr4, r5 = Ring(nodes4), Ring(nodes5)\nring_moved = sum(r4.get(k) != r5.get(k) for k in keys) / len(keys)\n\nprint(mod_moved > 0.7, ring_moved < 0.3)   # True True (about 80% vs about 22%)\nprint(all(r5.get(k) == \"n5\" for k in keys if r4.get(k) != r5.get(k)))   # True: keys only move to the new node",
+          "caption": "Adding a fifth node: modulo vs ring"
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "text": "The theoretical share for 5 nodes is 1/5 = 20% of keys moving; with 100 virtual nodes per node I measured about 22%. More virtual nodes smooth the load; the cache solution also notes zone-aware placement and a rate-limited, gradual rebalance.",
+          "title": "Measured, not just claimed"
+        }
+      ]
+    },
+    {
+      "id": "example",
+      "kind": "example",
+      "title": "Worked examples from the repo",
+      "level": "advanced",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The distributed-cache solution sizes a fleet: 20 TB of usable values, replication factor 2, 128 GB nodes run below 70% memory, 5 million operations/s with 80% reads and 1 KB values."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "usable_per_node_gb = 128 * 0.70\ncopies_tb = 20 * 2\nmin_nodes_decimal = copies_tb * 1000 / usable_per_node_gb\nread_gb_s = 5_000_000 * 0.8 * 1_000 / 1e9\nwrite_gb_s = 5_000_000 * 0.2 * 1_000 * 2 / 1e9\n\nprint(round(usable_per_node_gb, 1))      # 89.6\nprint(round(min_nodes_decimal))          # 446\nprint(read_gb_s, write_gb_s)             # 4.0 2.0",
+          "caption": "Reproducing the repo's cache sizing"
+        },
+        {
+          "t": "md",
+          "text": "The repo says 'minimum data nodes ~456' (it appears to use 1 TB = 1,024 GB and rounds node memory to 90 GB); with decimal units it is about 446. Either way it provisions **600+** to cover skew, failure and growth. The bandwidth figures, 4 GB/s reads and 2 GB/s writes, match.\n\nThe layer-7 balancer solution estimates 2 million requests/s over 20 regions, which is 100,000 per region on average."
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "text": "In `06-layer-7-load-balancer/SOLUTION.md` the assumption says '10x busiest-to-average regional skew' but the planned busy-region peak is 300,000 requests/s, which is 3x the 100,000 average, not 10x. A true 10x skew would be 1,000,000 requests/s and about 20 GB/s at 20 KB each (the repo's 6 GB/s matches the 300K figure). Treat the 300K number as the plan and the '10x' as a wording slip.",
+          "title": "Verify the notes: skew arithmetic"
+        },
+        {
+          "t": "reveal",
+          "prompt": "The repo's balancer example says retries hide transient faults but amplify overload unless budgeted. Why?",
+          "hint": "What happens to load when each of N requests becomes up to 3 requests?",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "If a backend is slow, clients time out and retry, so the failing service receives up to (1 + retries) times its normal load exactly when it is weakest, which makes it slower still: a retry storm. The repo's mitigations are a **retry budget** per cluster, retries only for idempotent requests within the original deadline, circuit breakers, and early load shedding with 503."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mistakes",
+      "kind": "mistakes",
+      "title": "Common mistakes",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Common errors: scaling the wrong tier, trusting round robin with uneven requests, remapping all keys with modulo hashing, and getting cache write ordering wrong. The interactive list below covers each."
+        }
+      ]
+    },
+    {
+      "id": "best",
+      "kind": "best-practices",
+      "title": "Best practices",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "- Measure first: the repo's monitoring notes list response time, throughput, error rate and resource utilisation (CPU, memory, disk I/O) as the metrics that reveal bottlenecks.\n- Track **cache hit ratio, eviction rate, hot keys and tail latency** (from the cache solution's operations section).\n- Load-test and plan capacity before the peak; use stress tests to find limits.\n- Make servers stateless and scale the stateless tier first.\n- Only retry idempotent requests, with deadlines and budgets.\n- Put a TTL on cached data even when you also invalidate explicitly."
+        }
+      ]
+    },
+    {
+      "id": "advanced",
+      "kind": "advanced",
+      "title": "Going deeper",
+      "level": "advanced",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "expand",
+          "title": "Hot keys and cache stampedes",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "When a popular key expires, thousands of callers can miss together and hit the database. The repo's cache solution suggests **request coalescing** (single-flight: one caller loads, the rest wait), a tiny in-process cache for the hottest values, replicating very hot immutable keys, and **soft TTL with stale-while-revalidate** only when callers can tolerate stale data. Spreading TTLs with random jitter avoids synchronised expiry waves."
+            }
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "CDN and global load balancing",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "A **CDN** caches content on servers near users, cutting latency and origin load, best for static or cacheable responses. The repo also mentions global load balancing across regions using DNS-based and latency-based routing, and elastic cloud load balancers with built-in health checks."
+            }
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "Consistency in a replicated cache",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "The repo's cache solution fences stale primaries with an **ownership epoch**: every request carries the ring epoch and nodes reject writes from older epochs. Replicas apply a mutation only if its version is newer, so out-of-order delivery cannot roll data back. For a disposable cache it prefers returning a miss over a conflicted value."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "related",
+      "kind": "related",
+      "title": "Related topics",
+      "level": "beginner",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Builds on *System Design: Workflow and Requirements* (estimation) and *Networking Fundamentals* (L4 versus L7, DNS). See *NGINX and Reverse Proxy* for a real load balancer and *Optimization Strategies* for tuning."
+        }
+      ]
+    }
+  ],
+  "mistakes": [
+    {
+      "id": "m1",
+      "title": "Scaling the wrong tier",
+      "wrong": "Add more app servers whenever the site is slow.",
+      "why": "If the bottleneck is the database or a lock, more stateless servers add load to the same bottleneck.",
+      "fix": "Measure utilisation and latency per tier first, then scale the saturated one."
+    },
+    {
+      "id": "m2",
+      "title": "Trusting round robin with uneven requests",
+      "wrong": "Round robin always balances load.",
+      "why": "It balances request counts, not work; long requests pile up on unlucky servers.",
+      "fix": "Use least connections or power of two choices when durations vary."
+    },
+    {
+      "id": "m3",
+      "title": "Hash modulo N across a changing fleet",
+      "wrong": "node = hash(key) mod N is fine when we add nodes.",
+      "why": "Going from 4 to 5 nodes remaps about 80% of keys and floods the backend with misses.",
+      "fix": "Use consistent hashing with virtual nodes, and rebalance gradually."
+    },
+    {
+      "id": "m4",
+      "title": "Invalidating before updating the database",
+      "wrong": "Delete the cache key, then write the database.",
+      "why": "A concurrent reader can repopulate the old value between the two steps.",
+      "fix": "Write the database first, then invalidate, and keep a TTL as a backstop."
+    },
+    {
+      "id": "m5",
+      "title": "Write-back for data you cannot lose",
+      "wrong": "Write-back gives speed with no downside.",
+      "why": "Acknowledged writes live only in cache until flushed; a crash loses them.",
+      "fix": "Use write-through or replicate durably when loss is unacceptable."
+    }
+  ],
+  "quiz": [
+    {
+      "id": "q1",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "Vertical scaling means adding more machines to share the load.",
+      "answer": false,
+      "explain": "That is horizontal scaling. Vertical scaling makes one machine bigger (more CPU, RAM or storage).",
+      "hint": "Up versus out."
+    },
+    {
+      "id": "q2",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "Which algorithm best fits a service where request durations vary from 5 ms to 30 s?",
+      "options": [
+        "Round robin",
+        "Least connections",
+        "Random with no health checks",
+        "Always pick the first server"
+      ],
+      "answer": 1,
+      "explain": "Least connections reflects how busy each server really is, so long requests do not pile up behind an equal-turn rule.",
+      "wrong": {
+        "0": "Equal turns ignore request cost, so slow requests can concentrate on one server.",
+        "2": "Random picks ignore load, and skipping health checks sends traffic to dead servers.",
+        "3": "That overloads one server and leaves the others idle."
+      },
+      "hint": "Which algorithm looks at current load?"
+    },
+    {
+      "id": "q3",
+      "type": "mcq",
+      "kind": "code",
+      "difficulty": 2,
+      "prompt": "Capacity is 2. What does this print?",
+      "code": {
+        "lang": "python",
+        "code": "from collections import OrderedDict\nd = OrderedDict()\ncap = 2\ndef put(k, v):\n    if k in d:\n        d.move_to_end(k)\n    d[k] = v\n    if len(d) > cap:\n        d.popitem(last=False)\ndef get(k):\n    if k not in d:\n        return None\n    d.move_to_end(k)\n    return d[k]\nput('a', 1); put('b', 2); get('a'); put('c', 3)\nprint(list(d), get('b'))"
+      },
+      "options": [
+        "['b', 'c'] 2",
+        "['a', 'c'] None",
+        "['a', 'b'] None",
+        "['c', 'a'] 1"
+      ],
+      "answer": 1,
+      "explain": "Reading a makes it most recent, so b is least recent and is evicted when c arrives. The list is ['a', 'c'] and get('b') is None.",
+      "wrong": {
+        "0": "That would evict a, but a was just used.",
+        "2": "c is missing, but it was just added and cannot be evicted first.",
+        "3": "The order is wrong, and b is gone, not a."
+      },
+      "hint": "Who was touched most recently before c arrived?"
+    },
+    {
+      "id": "q4",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 2,
+      "prompt": "Reads are 95% of traffic and the database CPU is saturated. Cache hit time is 1 ms, database time is 20 ms. With a 90% hit ratio, what is the average read latency?",
+      "options": [
+        "19.0 ms",
+        "10.5 ms",
+        "1.0 ms",
+        "2.9 ms"
+      ],
+      "answer": 3,
+      "explain": "0.9 x 1 ms + 0.1 x 20 ms = 0.9 + 2.0 = 2.9 ms.",
+      "wrong": {
+        "0": "That is nearly the database latency alone, as if almost every read missed.",
+        "1": "That is the average of 1 and 20, ignoring the hit ratio.",
+        "2": "That ignores misses entirely."
+      },
+      "hint": "Weight each latency by how often it happens."
+    },
+    {
+      "id": "q5",
+      "type": "multi",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "Going from 4 to 5 cache nodes, which statements are true for consistent hashing with virtual nodes, compared with hash(key) mod N? Select all that apply.",
+      "options": [
+        "Only about 1/5 of keys move, not about 4/5",
+        "Moved keys go to the new node",
+        "No keys ever move",
+        "Virtual nodes help spread load more evenly"
+      ],
+      "answer": [
+        0,
+        1,
+        3
+      ],
+      "explain": "The new node takes over small ranges from neighbours, so about 20% of keys move, all of them to the new node. Many virtual nodes smooth the distribution.",
+      "wrong": {
+        "2": "Some keys must move or the new node would hold nothing."
+      },
+      "hint": "Which keys does the new node's tokens capture?"
+    },
+    {
+      "id": "q6",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "In a write-back cache, a write that was acknowledged can still be lost if the cache node crashes before it flushes to the database.",
+      "answer": true,
+      "explain": "Write-back keeps data only in the cache until the flush, which is why it trades durability for write speed.",
+      "hint": "Where does the data live right after the write?"
+    },
+    {
+      "id": "q7",
+      "type": "short",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "What technique makes concurrent cache misses for the same key trigger only one backend load, while the other callers wait? (Two common names; give either.)",
+      "accept": [
+        "single-flight",
+        "single flight",
+        "singleflight",
+        "coalescing",
+        "request coalescing"
+      ],
+      "modelAnswer": "Request coalescing, also called single-flight.",
+      "explain": "One caller loads from the source and the rest wait for that result, preventing a stampede.",
+      "hint": "Many requests collapse into one."
+    },
+    {
+      "id": "q8",
+      "type": "mcq",
+      "kind": "debug",
+      "difficulty": 3,
+      "prompt": "Users occasionally see old profile data for up to an hour after an update (TTL is 1 hour). What is the most likely bug?",
+      "code": {
+        "lang": "python",
+        "code": "def update_user(key, value):\n    cache.pop(key, None)   # invalidate first\n    db[key] = value        # then write the database"
+      },
+      "options": [
+        "The TTL should be larger",
+        "A reader between the two lines can reload the old value into the cache; write the database first, then invalidate",
+        "pop should be replaced with a write-back flush",
+        "The database write must be asynchronous"
+      ],
+      "answer": 1,
+      "explain": "Between the delete and the write, a cache-aside reader misses, reads the old row and caches it. It then stays until the TTL expires. Reversing the order shrinks the window.",
+      "wrong": {
+        "0": "A larger TTL makes staleness last longer.",
+        "2": "Write-back would delay database writes and add loss risk.",
+        "3": "Asynchronous writes widen the staleness window."
+      },
+      "hint": "Consider a reader arriving between the two statements."
+    },
+    {
+      "id": "q9",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "Round robin guarantees every server does equal work, regardless of how expensive each request is.",
+      "answer": false,
+      "explain": "It gives each server an equal number of requests, but requests differ in cost.",
+      "hint": "Count requests versus count work."
+    },
+    {
+      "id": "q10",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 3,
+      "prompt": "A nightly job scans a table once, touching 10 million rows that will never be read again. Your cache is pure LRU and live traffic hit ratio collapses. What does the repo's cache solution recommend?",
+      "options": [
+        "Increase the item count limit",
+        "Use frequency-aware admission (TinyLFU-style) with a segmented LRU",
+        "Disable eviction",
+        "Switch to write-back"
+      ],
+      "answer": 1,
+      "explain": "Admission by estimated frequency stops one-time items from displacing the hot working set, and a segmented LRU protects reused entries.",
+      "wrong": {
+        "0": "More slots just let the scan push out more of the working set; eviction is by bytes anyway.",
+        "2": "Without eviction the cache runs out of memory.",
+        "3": "Write policy has no bearing on read eviction."
+      },
+      "hint": "Which items deserve a slot: one-time or frequently reused?"
+    },
+    {
+      "id": "q11",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 3,
+      "prompt": "You move from 4 to 5 nodes using hash(key) mod N. Roughly what fraction of keys now map to a different node?",
+      "options": [
+        "About 20%",
+        "About 40%",
+        "About 60%",
+        "About 80%"
+      ],
+      "answer": 3,
+      "explain": "A key stays only if h mod 4 equals h mod 5, which happens for 4 of every 20 hash residues, so 80% move.",
+      "wrong": {
+        "0": "That is the share that moves with consistent hashing, and also the share that stays with modulo.",
+        "1": "No simple argument gives 40%.",
+        "2": "The share staying is 20%, so the share moving is 80%, not 60%."
+      },
+      "hint": "Count residues modulo 20 where r mod 4 = r mod 5."
+    }
+  ],
+  "exercises": [
+    {
+      "id": "e1",
+      "title": "Scale up or scale out?",
+      "difficulty": 1,
+      "kind": "concept",
+      "objective": "Choose a scaling approach and justify it.",
+      "concepts": [
+        "vertical scaling",
+        "horizontal scaling"
+      ],
+      "statement": "For each situation pick **vertical**, **horizontal** or **both**, with one sentence of reasoning:\n\n1. A stateless API at 90% CPU every evening.\n2. A single PostgreSQL primary at 60% CPU, 40% disk used, growing slowly.\n3. A web tier that must survive losing a server during a sale.\n4. A cache whose working set is 3 TB and will not fit on any one machine.",
+      "hints": [
+        "Stateless tiers are easy to replicate.",
+        "Redundancy requires more than one machine.",
+        "Ask whether the data physically fits on one node."
+      ],
+      "expected": "1 horizontal, 2 vertical for now, 3 horizontal, 4 horizontal (sharded).",
+      "checklist": [
+        "I considered state",
+        "I considered redundancy",
+        "I considered hard size limits"
+      ],
+      "solution": [
+        {
+          "t": "md",
+          "text": "1. **Horizontal**: add instances behind a load balancer; stateless means no data movement.\n2. **Vertical** (and query tuning, a read cache): simplest, with headroom; plan replicas later.\n3. **Horizontal**: you need at least N+1 servers to tolerate a loss.\n4. **Horizontal**: shard the cache with consistent hashing because the data exceeds one node."
+        }
+      ],
+      "explanation": "Vertical is simple but capped and a single point of failure; horizontal adds capacity and redundancy at the cost of distribution problems.",
+      "extra": "At what point would you shard the database in case 2?"
+    },
+    {
+      "id": "e2",
+      "title": "Implement an LRU cache with hit ratio",
+      "difficulty": 2,
+      "kind": "implementation",
+      "objective": "Build O(1) LRU and measure effectiveness.",
+      "concepts": [
+        "LRU",
+        "hit ratio"
+      ],
+      "statement": "Extend an LRU cache so it counts hits and misses and exposes `hit_ratio()`. Then run the access sequence `a b a c a b d a` with capacity 2 where each access does `get` and on a miss does `put`. Report the hit ratio.",
+      "starter": {
+        "lang": "python",
+        "code": "from collections import OrderedDict\n\nclass LRU:\n    def __init__(self, capacity):\n        self.capacity = capacity\n        self.items = OrderedDict()\n        self.hits = 0\n        self.misses = 0\n\n    def access(self, key):\n        # your code: record hit or miss, load on miss, evict LRU\n        pass\n\n    def hit_ratio(self):\n        pass\n\nc = LRU(2)\nfor k in 'abacabda':\n    c.access(k)\nprint(c.hit_ratio())\n"
+      },
+      "hints": [
+        "On a hit use move_to_end.",
+        "On a miss insert, then popitem(last=False) if over capacity.",
+        "Trace by hand first to know what to expect."
+      ],
+      "expected": "Hit ratio 0.25 (2 hits out of 8).",
+      "checklist": [
+        "Hits and misses are counted",
+        "LRU entry is evicted on overflow",
+        "I traced the sequence by hand and it matches"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "from collections import OrderedDict\n\nclass LRU:\n    def __init__(self, capacity):\n        self.capacity = capacity\n        self.items = OrderedDict()\n        self.hits = 0\n        self.misses = 0\n\n    def access(self, key):\n        if key in self.items:\n            self.items.move_to_end(key)\n            self.hits += 1\n            return\n        self.misses += 1\n        self.items[key] = True\n        if len(self.items) > self.capacity:\n            self.items.popitem(last=False)\n\n    def hit_ratio(self):\n        total = self.hits + self.misses\n        return self.hits / total if total else 0.0\n\nc = LRU(2)\nfor k in \"abacabda\":\n    c.access(k)\nprint(c.hit_ratio())   # 0.25\n# a miss, b miss, a hit, c miss (evict b), a hit, b miss (evict c), d miss (evict a), a miss (evict b)"
+        }
+      ],
+      "explanation": "Trace: a(miss) b(miss) a(hit) c(miss, evicts b) a(hit) b(miss, evicts c) d(miss, evicts a) a(miss). Two hits in eight accesses.",
+      "extra": "With capacity 3, what is the hit ratio, and what does that tell you about working-set size?"
+    },
+    {
+      "id": "e3",
+      "title": "Fix the stale cache bug",
+      "difficulty": 2,
+      "kind": "debug",
+      "objective": "Spot a race in cache invalidation ordering.",
+      "concepts": [
+        "cache-aside",
+        "invalidation",
+        "races"
+      ],
+      "statement": "Users see stale data after an update. Explain the race in this code with a timeline of two actors, then fix it and say what residual staleness remains and how to bound it.",
+      "starter": {
+        "lang": "python",
+        "code": "def update_user(key, value):\n    cache.pop(key, None)   # invalidate\n    db[key] = value        # write\n\ndef get_user(key):\n    v = cache.get(key)\n    if v is None:\n        v = db.get(key)\n        cache[key] = v\n    return v\n",
+        "run": false
+      },
+      "hints": [
+        "Interleave a reader between the two lines of update_user.",
+        "What does the reader put into the cache?",
+        "Which order narrows the window? What bounds what remains?"
+      ],
+      "expected": "A timeline showing a stale value cached, the reordered fix, and a TTL as the bound.",
+      "checklist": [
+        "I wrote the interleaving",
+        "My fix writes the database first",
+        "I mentioned a TTL (or versioning) for the remaining window"
+      ],
+      "solution": [
+        {
+          "t": "md",
+          "text": "**Race:** writer deletes key; reader misses and reads the old value from the database; writer updates the database; reader stores the old value in the cache. The cache is stale until it expires.\n\n**Fix:**"
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "def update_user(key, value):\n    db[key] = value          # 1. durable source of truth\n    cache.pop(key, None)     # 2. invalidate afterwards",
+          "run": false
+        },
+        {
+          "t": "md",
+          "text": "**Residual window:** a reader that loaded the old row just before step 1 can still write it into the cache after step 2, but that needs an unusual interleaving. Bound it with a **TTL**; for strict correctness use a version number so the cache only accepts newer versions, as the repo's cache solution does for replicas."
+        }
+      ],
+      "explanation": "No ordering of two separate systems is perfectly atomic; the practical answer is to shrink the window, add a TTL and, where needed, versions.",
+      "extra": "How does write-through change this race?"
+    },
+    {
+      "id": "e4",
+      "title": "Prove consistent hashing moves fewer keys",
+      "difficulty": 3,
+      "kind": "implementation",
+      "objective": "Measure key movement for modulo vs a ring.",
+      "concepts": [
+        "consistent hashing",
+        "virtual nodes"
+      ],
+      "statement": "Implement a ring with virtual nodes. Using 20,000 keys, measure the fraction that change owner when going from 4 to 5 nodes, for `hash mod N` and for your ring. Then print how many keys each node owns and decide whether 100 virtual nodes is enough for your tolerance.",
+      "starter": {
+        "lang": "python",
+        "code": "import bisect, hashlib\n\ndef h(text):\n    return int(hashlib.md5(text.encode()).hexdigest(), 16)\n\nclass Ring:\n    def __init__(self, nodes, vnodes=100):\n        pass\n    def get(self, key):\n        pass\n"
+      },
+      "hints": [
+        "Create vnodes tokens per node by hashing 'node#i'.",
+        "Sort the tokens and use bisect to find the next one clockwise.",
+        "Wrap around with a modulo on the index."
+      ],
+      "expected": "Modulo moves about 80%; the ring moves about 20 to 25%; moved keys all land on the new node.",
+      "checklist": [
+        "Tokens are sorted and searched with bisect",
+        "Lookup wraps around the ring",
+        "I compared the movement of both schemes"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import bisect\nimport hashlib\nfrom collections import Counter\n\ndef h(text):\n    return int(hashlib.md5(text.encode()).hexdigest(), 16)\n\nclass Ring:\n    def __init__(self, nodes, vnodes=100):\n        self.ring = sorted((h(f\"{n}#{i}\"), n) for n in nodes for i in range(vnodes))\n        self.points = [p for p, _ in self.ring]\n\n    def get(self, key):\n        i = bisect.bisect(self.points, h(key)) % len(self.ring)\n        return self.ring[i][1]\n\nkeys = [f\"user:{i}\" for i in range(20_000)]\nn4 = [\"n1\", \"n2\", \"n3\", \"n4\"]\nn5 = n4 + [\"n5\"]\nr4, r5 = Ring(n4), Ring(n5)\n\nprint(sum(h(k) % 4 != h(k) % 5 for k in keys) / len(keys))   # about 0.79\nprint(sum(r4.get(k) != r5.get(k) for k in keys) / len(keys))  # about 0.22\nloads = Counter(r5.get(k) for k in keys)\nprint(max(loads.values()) / min(loads.values()) < 1.6)   # True: busiest is under 1.6x the lightest"
+        }
+      ],
+      "explanation": "With 100 virtual nodes the spread is decent but not perfect (my run showed about 1.4x between busiest and lightest). More virtual nodes tighten it at the cost of a larger ring and more metadata.",
+      "extra": "Add weights so a node with double the memory owns twice as many tokens."
+    }
+  ],
+  "interview": [
+    {
+      "id": "i1",
+      "level": 1,
+      "type": "conceptual",
+      "question": "Vertical vs horizontal scaling: when do you use each?",
+      "hint": "Simplicity, limits, redundancy.",
+      "answer": "Vertical scaling (bigger machine) is the simplest and has no distribution overhead, so it is a good first step for databases, but it has a hard ceiling and is a single point of failure. Horizontal scaling adds machines behind a load balancer; it needs stateless services or sharded state, and brings consistency and network overhead. Scale the stateless tier out; scale stateful tiers up first, then replicate and shard.",
+      "keyPoints": [
+        "Vertical is simple but capped and a single point of failure",
+        "Horizontal adds capacity and redundancy",
+        "Stateless tiers scale out easily",
+        "State and data need replication or sharding"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Always scale horizontally.",
+          "why": "It adds complexity; a larger node is often cheaper and sufficient early on."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What makes a service easy to scale out?",
+          "a": "Being stateless: sessions and shared state live in a cache or database, so any instance can serve any request."
+        }
+      ]
+    },
+    {
+      "id": "i2",
+      "level": 1,
+      "type": "conceptual",
+      "question": "Compare round robin, least connections and weighted round robin.",
+      "hint": "What does each one measure?",
+      "answer": "Round robin gives each server equal turns and suits similar requests on equal servers. Weighted round robin gives larger servers a bigger share. Least connections sends to the server with the fewest active connections, which handles variable request durations better. In large fleets, power of two choices approximates least-loaded cheaply.",
+      "keyPoints": [
+        "Round robin ignores load",
+        "Weighted handles unequal capacity",
+        "Least connections handles variable duration",
+        "Power of two choices scales"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Round robin is always the fairest.",
+          "why": "It is fair in request count only; work per request varies."
+        }
+      ],
+      "followups": [
+        {
+          "q": "Where does the repo use each?",
+          "a": "Its e-commerce exercise suggests least connections at sale time and round robin at normal times; the layer-7 balancer solution uses power of two choices."
+        },
+        {
+          "q": "What about sticky sessions?",
+          "a": "Consistent hashing by a stable key gives stickiness but reduces balance and must not replace shared session state."
+        }
+      ]
+    },
+    {
+      "id": "i3",
+      "level": 2,
+      "type": "conceptual",
+      "question": "Explain cache-aside, write-through and write-back. Which would you use for a product catalogue and which for page-view counters?",
+      "hint": "Freshness versus durability versus write latency.",
+      "answer": "Cache-aside: the app loads on miss and invalidates on write; good general purpose for a read-heavy catalogue, with a TTL. Write-through writes cache and database together: fresh and durable but slower writes. Write-back writes to cache first and flushes later: fastest writes but unflushed data can be lost, which is fine for approximate page-view counters but not for orders.",
+      "keyPoints": [
+        "Cache-aside: app-managed, can be stale",
+        "Write-through: fresh, durable, slower writes",
+        "Write-back: fastest, risk of loss",
+        "Match to tolerance for staleness and loss"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Write-back is just a faster write-through.",
+          "why": "It changes durability: acknowledged data may not be in the database yet."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How do you keep the catalogue cache fresh?",
+          "a": "Update the database, then delete the key, with a TTL as a backstop; use versions for strict ordering."
+        }
+      ]
+    },
+    {
+      "id": "i4",
+      "level": 2,
+      "type": "coding",
+      "question": "Implement an LRU cache with O(1) get and put.",
+      "hint": "Hash map plus ordering.",
+      "answer": "```python\nfrom collections import OrderedDict\n\nclass LRUCache:\n    def __init__(self, capacity):\n        self.capacity = capacity\n        self.items = OrderedDict()\n\n    def get(self, key):\n        if key not in self.items:\n            return None\n        self.items.move_to_end(key)\n        return self.items[key]\n\n    def put(self, key, value):\n        if key in self.items:\n            self.items.move_to_end(key)\n        self.items[key] = value\n        if len(self.items) > self.capacity:\n            self.items.popitem(last=False)\n```\nWithout OrderedDict: a hash map from key to node of a doubly linked list; move a node to the head on access and drop the tail on overflow.",
+      "keyPoints": [
+        "Hash map for O(1) lookup",
+        "Ordered structure for recency",
+        "Move to most recent on get and put",
+        "Evict from the least recent end"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Use a list and search for the key each time.",
+          "why": "That is O(n) per operation."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How would you make it thread-safe?",
+          "a": "Guard with a lock, or shard the cache into segments each with its own lock to reduce contention."
+        },
+        {
+          "q": "What breaks LRU in production?",
+          "a": "One-time scans evict the working set; frequency-aware admission such as TinyLFU addresses it."
+        }
+      ]
+    },
+    {
+      "id": "i5",
+      "level": 3,
+      "type": "scenario",
+      "question": "A hot key expires and your database falls over. What happened and how do you prevent it?",
+      "hint": "Thundering herd.",
+      "answer": "A cache stampede: many requests miss simultaneously and all query the database. Prevent it with single-flight request coalescing so one caller reloads, jittered TTLs so keys do not expire together, soft TTL with stale-while-revalidate where staleness is acceptable, a tiny in-process cache for the hottest keys, and protecting the database with rate limits and load shedding.",
+      "keyPoints": [
+        "Identify the stampede",
+        "Coalesce concurrent misses",
+        "Jitter TTLs",
+        "Serve stale while refreshing if allowed",
+        "Protect the database"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Increase the database size.",
+          "why": "It treats the symptom and the same synchronised spike will return."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What about a key that is hot but changes often?",
+          "a": "Short TTL with coalesced refresh; or replicate reads and accept brief staleness, since caching hot mutable data is a consistency trade-off."
+        }
+      ]
+    },
+    {
+      "id": "i6",
+      "level": 3,
+      "type": "scenario",
+      "question": "Design the retry policy for a load balancer in front of a degraded backend so it helps rather than makes things worse.",
+      "hint": "The repo's balancer solution lists the guards.",
+      "answer": "Retry only failures that are safe: connection errors before headers or explicitly safe codes, and only idempotent requests with replayable bodies (POST only with idempotency keys). Stay within the original deadline, cap attempts, and apply a per-cluster retry budget (for example retries limited to a small fraction of traffic). Add circuit breakers, passive outlier ejection with a bounded ejection percentage, and early load shedding with 503. Log each attempt separately.",
+      "keyPoints": [
+        "Idempotent and replayable only",
+        "Respect the deadline",
+        "Retry budget per cluster",
+        "Circuit breakers and bounded ejection",
+        "Shed load early"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Retry every failure three times.",
+          "why": "That can triple load on an overloaded service and cause a retry storm."
+        }
+      ],
+      "followups": [
+        {
+          "q": "Why bound outlier ejection?",
+          "a": "If a shared dependency fails, every endpoint looks bad; ejecting them all removes the whole cluster."
+        }
+      ]
+    }
+  ],
+  "flashcards": [
+    {
+      "id": "f1",
+      "kind": "definition",
+      "front": "Vertical scaling",
+      "back": "Making one machine bigger (CPU, RAM, storage). Simple but capped and a single point of failure."
+    },
+    {
+      "id": "f2",
+      "kind": "definition",
+      "front": "Horizontal scaling",
+      "back": "Adding more machines. Gives capacity and redundancy but adds consistency and network concerns."
+    },
+    {
+      "id": "f3",
+      "kind": "concept",
+      "front": "Least connections",
+      "back": "Send to the server with the fewest active connections; good when request durations vary."
+    },
+    {
+      "id": "f4",
+      "kind": "concept",
+      "front": "Power of two choices",
+      "back": "Pick two random healthy endpoints and use the less loaded; near least-loaded quality without a full scan."
+    },
+    {
+      "id": "f5",
+      "kind": "concept",
+      "front": "Cache-aside write order",
+      "back": "Write the database first, then invalidate the cache key; keep a TTL as a backstop."
+    },
+    {
+      "id": "f6",
+      "kind": "concept",
+      "front": "Write-back risk",
+      "back": "Acknowledged writes live only in cache until flushed; a crash can lose them."
+    },
+    {
+      "id": "f7",
+      "kind": "concept",
+      "front": "Why consistent hashing?",
+      "back": "Adding or removing a node moves only about 1/N of keys instead of nearly all of them with hash mod N."
+    },
+    {
+      "id": "f8",
+      "kind": "concept",
+      "front": "Cache stampede fixes",
+      "back": "Request coalescing (single-flight), TTL jitter, stale-while-revalidate, protect the database."
+    },
+    {
+      "id": "f9",
+      "kind": "concept",
+      "front": "Average latency with a cache",
+      "back": "hit_ratio x cache_latency + (1 - hit_ratio) x backend_latency."
+    },
+    {
+      "id": "f10",
+      "kind": "definition",
+      "front": "Tombstone",
+      "back": "A versioned deletion marker kept briefly so an old replica cannot resurrect a deleted value."
+    }
+  ]
+}

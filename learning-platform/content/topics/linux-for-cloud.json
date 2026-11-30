@@ -1,0 +1,1598 @@
+{
+  "id": "linux-for-cloud",
+  "summary": "The Linux skills cloud engineers use daily: filesystem, users and permissions, processes and systemd, packages, shell scripts, cron, SSH and a structured way to troubleshoot.",
+  "minutes": 55,
+  "tags": [
+    "linux",
+    "bash",
+    "permissions",
+    "systemd",
+    "ssh",
+    "cron",
+    "troubleshooting",
+    "rsync"
+  ],
+  "sources": [
+    {
+      "path": "Cloud-Learnings/02-linux/README.md",
+      "note": "Distros and minimum competency list"
+    },
+    {
+      "path": "Cloud-Learnings/02-linux/filesystem.md",
+      "note": "FHS, key directories, navigation, disk usage, mounts"
+    },
+    {
+      "path": "Cloud-Learnings/02-linux/users-groups-permissions.md",
+      "note": "Users, groups, chmod, chown, umask, sudo, special bits"
+    },
+    {
+      "path": "Cloud-Learnings/02-linux/processes-services.md",
+      "note": "Processes, signals, job control, systemd units, journalctl"
+    },
+    {
+      "path": "Cloud-Learnings/02-linux/package-managers.md",
+      "note": "apt, dnf/yum, apk"
+    },
+    {
+      "path": "Cloud-Learnings/02-linux/shell-scripting.md",
+      "note": "Bash structure, variables, loops, functions, error handling"
+    },
+    {
+      "path": "Cloud-Learnings/02-linux/ssh-scp-rsync.md",
+      "note": "Keys, config, jump hosts, tunnels, scp, rsync"
+    },
+    {
+      "path": "Cloud-Learnings/02-linux/cron-scheduling.md",
+      "note": "Cron syntax, crontab, /etc/cron.d, run-parts, anacron"
+    },
+    {
+      "path": "Cloud-Learnings/02-linux/troubleshooting.md",
+      "note": "Methodology, disk, CPU, memory, network, services"
+    }
+  ],
+  "recap": {
+    "summary": "Linux runs almost every cloud workload, so you need to navigate its filesystem, control access with users and permission bits, manage processes and systemd services, script safely in Bash, connect over SSH and troubleshoot methodically from symptoms to root cause instead of restarting blindly.",
+    "keyPoints": [
+      "Configuration lives in /etc, logs in /var/log (and the journal), live kernel and process data in /proc.",
+      "Permissions are three triplets (owner, group, others): r=4, w=2, x=1. 600 for secrets, 644 for config, 755 for programs.",
+      "New-file permissions are the default (666 files, 777 dirs) with the umask bits cleared, a bitwise operation, not plain subtraction.",
+      "kill sends SIGTERM (graceful); SIGKILL cannot be caught and skips cleanup, so use it last.",
+      "systemd units: edit in /etc/systemd/system, run daemon-reload, then enable --now; read logs with journalctl -u.",
+      "Start scripts with set -euo pipefail, quote variables, and use trap for cleanup.",
+      "SSH: use keys, ProxyJump for bastions, chmod 400/600 on keys, and test sshd_config with sshd -t before reloading.",
+      "Troubleshoot: gather symptoms, check recent changes and logs, observe resources, test one hypothesis, verify the fix."
+    ],
+    "definitions": [
+      {
+        "term": "UID",
+        "meaning": "Numeric user ID that owns files and processes; root is 0."
+      },
+      {
+        "term": "umask",
+        "meaning": "A mask of permission bits removed from the default mode of newly created files and directories."
+      },
+      {
+        "term": "Signal",
+        "meaning": "A software interrupt delivered to a process, such as SIGTERM (ask to stop) or SIGKILL (force)."
+      },
+      {
+        "term": "systemd unit",
+        "meaning": "A configuration file describing a service, timer, mount or other resource managed by systemd."
+      },
+      {
+        "term": "Bastion host",
+        "meaning": "A hardened server that is the single entry point for SSH into a private network."
+      },
+      {
+        "term": "Inode",
+        "meaning": "A filesystem record describing a file; a filesystem can run out of inodes even when free blocks remain."
+      }
+    ]
+  },
+  "sections": [
+    {
+      "id": "intro",
+      "kind": "intro",
+      "title": "Why Linux for cloud engineers",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Linux is the dominant OS in the cloud: EC2 and GCE instances, Kubernetes nodes and most containers are Linux. The repo lists the distributions you will meet and the tools that go with them:"
+        },
+        {
+          "t": "compare",
+          "title": "Distributions you will meet",
+          "columns": [
+            "Ubuntu / Debian",
+            "Amazon Linux 2023 / RHEL",
+            "Alpine"
+          ],
+          "rows": [
+            {
+              "label": "Package manager",
+              "cells": [
+                "apt (dpkg)",
+                "dnf (rpm); Amazon Linux 2 uses yum",
+                "apk"
+              ]
+            },
+            {
+              "label": "Init system",
+              "cells": [
+                "systemd",
+                "systemd",
+                "OpenRC"
+              ]
+            },
+            {
+              "label": "Typical use",
+              "cells": [
+                "Default for most cloud workloads and containers",
+                "AWS-optimised or enterprise/regulated",
+                "Minimal container base image"
+              ]
+            },
+            {
+              "label": "Default SSH user on AWS",
+              "cells": [
+                "ubuntu (Debian: admin)",
+                "ec2-user",
+                "n/a (usually containers)"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "title": "How to read this lesson",
+          "text": "Sections marked *repo* follow the repository notes. Sections marked *supplement* add background the repo does not cover. Commands that delete data or change access are marked with warnings: try them in a disposable VM or container."
+        }
+      ]
+    },
+    {
+      "id": "why",
+      "kind": "why",
+      "title": "Why it matters",
+      "level": "beginner",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "- **Everything lands on a Linux box eventually:** user-data scripts, Kubernetes nodes, CI runners.\n- **Most outages are diagnosed here:** full disks, out-of-memory kills, failed services, permission errors.\n- **Automation is shell:** deployment scripts and cron jobs are Bash. A subtle scripting bug can delete the wrong directory or silently skip work."
+        }
+      ]
+    },
+    {
+      "id": "filesystem",
+      "kind": "concepts",
+      "title": "The filesystem",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Linux has a single directory tree rooted at `/`. Disks, network shares and virtual filesystems are all *mounted* somewhere in it. Click a directory to see what lives there."
+        },
+        {
+          "t": "diagram",
+          "title": "Filesystem Hierarchy Standard (selected directories)",
+          "direction": "TB",
+          "nodes": [
+            {
+              "id": "root",
+              "label": "/",
+              "detail": "The root of the single tree.",
+              "group": "root"
+            },
+            {
+              "id": "etc",
+              "label": "/etc",
+              "detail": "System-wide configuration: passwd, shadow, sudoers, ssh/sshd_config, fstab, hosts, resolv.conf.",
+              "group": "config"
+            },
+            {
+              "id": "var",
+              "label": "/var",
+              "detail": "Variable data: logs in /var/log, application state in /var/lib, caches and spools.",
+              "group": "data"
+            },
+            {
+              "id": "home",
+              "label": "/home",
+              "detail": "User home directories such as /home/ubuntu or /home/ec2-user.",
+              "group": "data"
+            },
+            {
+              "id": "usr",
+              "label": "/usr",
+              "detail": "Most installed software: /usr/bin, /usr/sbin, /usr/lib.",
+              "group": "software"
+            },
+            {
+              "id": "proc",
+              "label": "/proc",
+              "detail": "Virtual filesystem generated by the kernel: /proc/meminfo, /proc/loadavg, /proc/<PID>/.",
+              "group": "virtual"
+            },
+            {
+              "id": "tmp",
+              "label": "/tmp",
+              "detail": "Temporary files, typically cleared on reboot on most distributions.",
+              "group": "data"
+            },
+            {
+              "id": "dev",
+              "label": "/dev",
+              "detail": "Device files for block and character devices.",
+              "group": "virtual"
+            }
+          ],
+          "edges": [
+            [
+              "root",
+              "etc"
+            ],
+            [
+              "root",
+              "var"
+            ],
+            [
+              "root",
+              "home"
+            ],
+            [
+              "root",
+              "usr"
+            ],
+            [
+              "root",
+              "proc"
+            ],
+            [
+              "root",
+              "tmp"
+            ],
+            [
+              "root",
+              "dev"
+            ]
+          ]
+        },
+        {
+          "t": "code",
+          "lang": "bash",
+          "caption": "Navigate, search and read (safe, read-only commands)",
+          "code": "ls -lah /var/log                       # long format, hidden files, human sizes\nfind /var/log -name \"*.log\" -mtime -1   # logs modified in the last day\ngrep -rn \"error\" /var/log/syslog        # search with line numbers (Ubuntu/Debian)\ntail -f /var/log/nginx/access.log       # follow a log live; Ctrl+C to stop\ndf -h                                   # free space per filesystem\ndu -sh /var/log/* | sort -rh | head     # biggest items in /var/log"
+        },
+        {
+          "t": "reveal",
+          "prompt": "`df -h` shows 40% used, but an application reports `No space left on device`. What can explain this, and what do you run?",
+          "hint": "Space has two limits.",
+          "blocks": [
+            {
+              "t": "code",
+              "lang": "bash",
+              "code": "df -i        # inode usage per filesystem"
+            },
+            {
+              "t": "md",
+              "text": "A filesystem can run out of **inodes** (file records) even when blocks are free, usually because of millions of tiny files. Another cause is space held by deleted files that a process still has open. Both are covered in the troubleshooting section."
+            }
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "text": "`rm -rf` is irreversible. Check the path with `ls` first, and never build the path from a variable that might be empty (see the scripting section)."
+        }
+      ]
+    },
+    {
+      "id": "permissions",
+      "kind": "concepts",
+      "title": "Users, groups and permissions",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Every file and process has an owner (a **UID**) and a group. Each file has three permission sets: **owner**, **group** and **others**, each made of read (4), write (2) and execute (1). `/etc/passwd` lists accounts, `/etc/shadow` holds password hashes (root only) and `/etc/group` lists groups. UID 0 is root, 1-999 are system users and 1000+ are regular users."
+        },
+        {
+          "t": "stepper",
+          "title": "Decoding -rw-r--r-- (octal 644)",
+          "diagram": {
+            "direction": "LR",
+            "nodes": [
+              {
+                "id": "type",
+                "label": "-",
+                "detail": "File type: - file, d directory, l symlink.",
+                "group": "type"
+              },
+              {
+                "id": "owner",
+                "label": "rw-",
+                "detail": "Owner: read 4 + write 2 = 6.",
+                "group": "perm"
+              },
+              {
+                "id": "group",
+                "label": "r--",
+                "detail": "Group: read = 4.",
+                "group": "perm"
+              },
+              {
+                "id": "others",
+                "label": "r--",
+                "detail": "Others: read = 4.",
+                "group": "perm"
+              }
+            ],
+            "edges": [
+              [
+                "type",
+                "owner"
+              ],
+              [
+                "owner",
+                "group"
+              ],
+              [
+                "group",
+                "others"
+              ]
+            ]
+          },
+          "steps": [
+            {
+              "title": "Type",
+              "text": "The first character is the type: `-` is a regular file.",
+              "highlight": [
+                "type"
+              ]
+            },
+            {
+              "title": "Owner",
+              "text": "`rw-` means read and write: 4 + 2 + 0 = 6.",
+              "highlight": [
+                "owner"
+              ]
+            },
+            {
+              "title": "Group",
+              "text": "`r--` means read only: 4.",
+              "highlight": [
+                "group"
+              ]
+            },
+            {
+              "title": "Others",
+              "text": "`r--` again: 4. The octal mode is 644.",
+              "highlight": [
+                "others"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "compare",
+          "title": "Common modes",
+          "columns": [
+            "600",
+            "644",
+            "755",
+            "1777"
+          ],
+          "rows": [
+            {
+              "label": "Symbolic",
+              "cells": [
+                "rw-------",
+                "rw-r--r--",
+                "rwxr-xr-x",
+                "rwxrwxrwt"
+              ]
+            },
+            {
+              "label": "Use for",
+              "cells": [
+                "SSH private keys, secrets",
+                "Config files, web content",
+                "Programs, public directories",
+                "/tmp (sticky bit)"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "code",
+          "lang": "bash",
+          "caption": "Change permissions and ownership",
+          "code": "chmod 600 ~/.ssh/id_ed25519          # private key: owner read/write only\nchmod u+x script.sh                   # add execute for the owner\nchmod u=rw,g=r,o= secret.conf         # set exact permissions\nsudo chown ubuntu:developers file.txt # change owner and group\nsudo usermod -aG developers ubuntu    # add to a group (-a = append; without it you REPLACE groups)\nid ubuntu                             # show UID, GID and groups"
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "text": "`chmod 777` makes a file writable by everyone. Avoid it in production. Group membership changes apply at next login (or in a new shell via `newgrp`). Membership of the `docker` group is effectively root access on that host."
+        },
+        {
+          "t": "md",
+          "text": "**umask** decides the default mode of new files. The repo explains it as subtraction (`666 - 022 = 644`). The kernel actually *clears the umask bits* from the base mode, a bitwise AND with the complement. The two agree for common masks such as 022, 027 and 077 but not for others."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "caption": "Bitwise versus subtraction (0o666 is the base for files, 0o777 for directories)",
+          "code": "def apply_umask(base, umask):\n    return base & ~umask\n\nfor um in (0o022, 0o027, 0o033, 0o077):\n    f = format(apply_umask(0o666, um), '03o')\n    d = format(apply_umask(0o777, um), '03o')\n    print(format(um, '03o'), f, d)\n\nprint(format(0o666 - 0o033, '03o'))  # 633: subtraction gives the wrong file mode for umask 033"
+        },
+        {
+          "t": "reveal",
+          "prompt": "With `umask 027`, what permissions does a new file get, and a new directory?",
+          "hint": "Clear the umask bits from 666 and 777.",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "Files: `666` with `027` cleared is **640** (`rw-r-----`). Directories: `777` with `027` cleared is **750** (`rwxr-x---`). Good for shared team environments where others should have no access."
+            }
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "Special bits: SUID, SGID and sticky",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "- **SUID (4xxx):** an executable runs as its *owner* (for example `/usr/bin/passwd` runs as root).\n- **SGID (2xxx):** an executable runs with the file's group; on a directory, new files inherit the directory's group.\n- **Sticky (1xxx):** on a directory, users may only delete their own files. `/tmp` is mode 1777.\n\nAudit SUID files with `find / -perm /4000 -type f 2>/dev/null`."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "processes",
+      "kind": "how",
+      "title": "Processes, signals and systemd",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Every running program is a **process** with a PID, all descended from PID 1 (systemd on modern distributions). `ps aux` snapshots processes; `top` or `htop` watch them live. **Signals** ask a process to act."
+        },
+        {
+          "t": "compare",
+          "title": "Signals you will use",
+          "columns": [
+            "SIGTERM (15)",
+            "SIGKILL (9)",
+            "SIGHUP (1)",
+            "SIGINT (2)"
+          ],
+          "rows": [
+            {
+              "label": "Sent by",
+              "cells": [
+                "`kill PID` (the default)",
+                "`kill -9 PID`",
+                "`kill -HUP PID`",
+                "Ctrl+C"
+              ]
+            },
+            {
+              "label": "Catchable?",
+              "cells": [
+                "Yes: allows cleanup",
+                "No: immediate, no cleanup",
+                "Yes",
+                "Yes"
+              ]
+            },
+            {
+              "label": "Typical use",
+              "cells": [
+                "Graceful shutdown",
+                "Last resort for a hung process",
+                "Reload config in many daemons",
+                "Interrupt a foreground job"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "tip",
+          "text": "Always try SIGTERM before SIGKILL. A killed process cannot flush buffers, close files or release locks."
+        },
+        {
+          "t": "md",
+          "text": "**systemd** manages services. Day-to-day you use `systemctl` to control them and `journalctl` to read their logs:"
+        },
+        {
+          "t": "code",
+          "lang": "bash",
+          "code": "sudo systemctl enable --now nginx      # start now and at boot\nsudo systemctl restart nginx\nsudo systemctl reload nginx            # reload config without a full restart (if supported)\nsystemctl status nginx                 # state plus recent log lines\nsystemctl is-active nginx              # prints active/inactive\njournalctl -u nginx --since \"1 hour ago\"\njournalctl -u nginx -f                 # follow live\njournalctl -p err -b                   # errors and above, current boot\nsudo journalctl --vacuum-time=7d       # trim old journal entries"
+        },
+        {
+          "t": "code",
+          "lang": "text",
+          "caption": "/etc/systemd/system/myapp.service (custom units go in /etc/systemd/system)",
+          "code": "[Unit]\nDescription=My Application\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nType=simple\nUser=myapp\nGroup=myapp\nWorkingDirectory=/opt/myapp\nExecStart=/opt/myapp/bin/myapp --config /etc/myapp/config.yaml\nRestart=on-failure\nRestartSec=5s\n# A leading '-' means: ignore the file if it is missing\nEnvironmentFile=-/etc/myapp/env\nNoNewPrivileges=true\n\n[Install]\nWantedBy=multi-user.target"
+        },
+        {
+          "t": "code",
+          "lang": "bash",
+          "code": "sudo systemctl daemon-reload           # after creating or editing a unit file\nsudo systemctl enable --now myapp\nsystemd-analyze verify /etc/systemd/system/myapp.service   # catch syntax mistakes"
+        },
+        {
+          "t": "reveal",
+          "prompt": "A service shows `failed` after `systemctl start`. Give your first three commands.",
+          "hint": "Status, logs, then the unit file.",
+          "blocks": [
+            {
+              "t": "code",
+              "lang": "bash",
+              "code": "systemctl status myapp\njournalctl -u myapp -n 100 --no-pager\nsystemd-analyze verify /etc/systemd/system/myapp.service"
+            },
+            {
+              "t": "md",
+              "text": "`status` shows the exit code and the last lines, `journalctl` shows the application's own error output, and `verify` flags unit-file problems. Only after reading evidence do you change anything."
+            }
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "title": "Check the repo note",
+          "text": "In the repo's unit file, `EnvironmentFile=-/etc/myapp/env   # - prefix = ignore if missing` has a comment on the same line as the setting. The systemd.syntax manual says only lines *starting* with `#` or `;` are comments, so the trailing text becomes part of the value. The example above puts the comment on its own line."
+        }
+      ]
+    },
+    {
+      "id": "packages",
+      "kind": "concepts",
+      "title": "Package managers",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "compare",
+          "title": "apt versus dnf versus apk",
+          "columns": [
+            "apt (Debian/Ubuntu)",
+            "dnf (AL2023/RHEL 8+)",
+            "apk (Alpine)"
+          ],
+          "rows": [
+            {
+              "label": "Refresh index",
+              "cells": [
+                "`sudo apt update`",
+                "`sudo dnf check-update`",
+                "`apk update`"
+              ]
+            },
+            {
+              "label": "Install",
+              "cells": [
+                "`sudo apt install -y nginx`",
+                "`sudo dnf install -y nginx`",
+                "`apk add nginx`"
+              ]
+            },
+            {
+              "label": "Remove incl. config",
+              "cells": [
+                "`sudo apt purge nginx` (remove keeps config)",
+                "`sudo dnf remove nginx`",
+                "`apk del nginx`"
+              ]
+            },
+            {
+              "label": "Which package owns a file",
+              "cells": [
+                "`dpkg -S /usr/sbin/nginx`",
+                "`rpm -qf /usr/sbin/nginx`",
+                "`apk info --who-owns /usr/sbin/nginx`"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "md",
+          "text": "Notes from the repo: `apt` is the interactive front end while `apt-get` is the more scriptable one used in automation; `dnf` replaced `yum` on RHEL 8 and Amazon Linux 2023; Ubuntu enables **unattended-upgrades** for security updates by default (verify on your release). In containers, `--no-install-recommends` (apt) keeps images small."
+        },
+        {
+          "t": "callout",
+          "tone": "tip",
+          "text": "Always refresh the package index before installing, and keep security patching automatic or scheduled. On IaaS you own OS patching."
+        }
+      ]
+    },
+    {
+      "id": "automation",
+      "kind": "code",
+      "title": "Shell scripting and cron",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Cloud automation (user-data, deploy scripts, maintenance) is Bash. A safe script starts with `set -euo pipefail` (exit on error, error on unset variables, fail a pipeline if any stage fails), quotes variables, and cleans up with `trap`."
+        },
+        {
+          "t": "code",
+          "lang": "bash",
+          "caption": "A robust retry helper with real exponential backoff (I ran this in a Debian container)",
+          "code": "#!/usr/bin/env bash\nset -euo pipefail\n\nlog_info()  { echo \"[INFO]  $(date '+%Y-%m-%d %H:%M:%S') $*\"; }\nlog_error() { echo \"[ERROR] $(date '+%Y-%m-%d %H:%M:%S') $*\" >&2; }\n\nWORKDIR=$(mktemp -d)\ntrap 'rm -rf \"$WORKDIR\"' EXIT                       # always clean up\ntrap 'log_error \"failed at line $LINENO\"' ERR\n\nretry() {\n    local max=$1; shift\n    local attempt=1\n    until \"$@\"; do\n        if (( attempt >= max )); then\n            log_error \"giving up after $attempt attempts: $*\"\n            return 1\n        fi\n        local delay=$(( 2 ** (attempt - 1) ))      # 1 2 4 ...\n        log_info \"attempt $attempt failed; retrying in ${delay}s\"\n        sleep \"$delay\"\n        attempt=$(( attempt + 1 ))\n    done\n}\n\nretry 3 curl -sf --max-time 5 http://localhost:8080/health"
+        },
+        {
+          "t": "reveal",
+          "prompt": "Under `set -e`, why can `((count++))` kill your script when `count` is 0?",
+          "hint": "What exit status does an arithmetic command return when the expression evaluates to 0?",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "`((expr))` returns exit status 1 when the expression's value is 0. `count++` evaluates to the *old* value, 0, so the command \"fails\" and `set -e` aborts. I confirmed this with bash 5. Use `count=$((count + 1))`, or `((count++)) || true`."
+            }
+          ]
+        },
+        {
+          "t": "md",
+          "text": "**cron** runs commands on a schedule. A crontab line has five time fields (minute, hour, day of month, month, day of week) then the command. Cron has a minimal PATH, so use full paths and redirect output."
+        },
+        {
+          "t": "code",
+          "lang": "bash",
+          "code": "# m  h  dom mon dow  command\n30 2 * * *   /usr/local/bin/backup.sh >> /var/log/backup.log 2>&1   # daily 02:30\n*/15 * * * * /usr/local/bin/poll-queue.sh                           # every 15 min\n0 8 * * 1-5  /usr/local/bin/morning-report.sh                       # weekdays 08:00\n\n# crontab -e   edit yours    | crontab -l   list    | crontab -r   delete ALL (no confirmation)"
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "title": "Check the repo notes",
+          "text": "Two statements in the scripting note are wrong, and I verified both. (1) `seq 1 10 2` is annotated as `1 3 5 7 9`, but `seq` takes FIRST INCREMENT LAST, so it prints only `1`; use `seq 1 2 10`. (2) `sleep $((RETRIES * 2))` is labelled exponential backoff but yields 2 4 6 8 10, which is linear. Also, the note claims an unquoted empty `$TMPDIR` makes `rm -rf $TMPDIR` into `rm -rf !`: in a Debian container `rm -rf $X` with empty `X` did nothing. The real danger is a concatenation such as `rm -rf \"$X/\"`, which expands to `rm -rf /`."
+        },
+        {
+          "t": "expand",
+          "title": "Cron drop-in directories and run-parts",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "Scripts in `/etc/cron.daily` and friends are run by `run-parts`. Test with `sudo run-parts --test /etc/cron.daily`. On Debian, I found `run-parts` silently skips file names containing a dot: given `cleanup-logs` and `cleanup.sh`, `--test` listed only `cleanup-logs`. Name cron scripts without extensions. Files in `/etc/cron.d/` must be owned by root and not world-writable (repo: mode 644), and include a user field."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ssh",
+      "kind": "code",
+      "title": "SSH, scp and rsync",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "SSH gives encrypted remote access using key pairs. Generate an Ed25519 key, put the public key on the server, and keep the private key at mode 600 (or 400 for a downloaded `.pem`); SSH refuses keys with loose permissions."
+        },
+        {
+          "t": "code",
+          "lang": "bash",
+          "code": "ssh-keygen -t ed25519 -C \"deploy@company.com\"\nssh-copy-id -i ~/.ssh/id_ed25519.pub ubuntu@10.0.1.50\nchmod 400 ~/Downloads/my-key.pem\nssh -i ~/Downloads/my-key.pem ec2-user@54.12.34.56       # Amazon Linux\nssh -J ubuntu@54.12.34.56 ubuntu@10.0.1.10                # via a bastion (jump host)"
+        },
+        {
+          "t": "code",
+          "lang": "text",
+          "caption": "~/.ssh/config: aliases and automatic bastion hop (from the repo)",
+          "code": "Host bastion-prod\n    HostName 54.12.34.56\n    User ubuntu\n    IdentityFile ~/.ssh/id_ed25519_prod\n\nHost app-prod-*\n    User ubuntu\n    IdentityFile ~/.ssh/id_ed25519_prod\n    ProxyJump bastion-prod\n\nHost app-prod-1\n    HostName 10.0.1.10"
+        },
+        {
+          "t": "tabs",
+          "tabs": [
+            {
+              "label": "Port forwarding",
+              "blocks": [
+                {
+                  "t": "code",
+                  "lang": "bash",
+                  "code": "# Reach a private database through the bastion: local 15432 -> db:5432\nssh -L 15432:rds.endpoint.us-east-1.rds.amazonaws.com:5432 ubuntu@bastion-prod\n# then: psql -h 127.0.0.1 -p 15432 -U dbuser mydb\n\n# Background tunnel (-f) with no remote command (-N)\nssh -fN -L 15432:rds.endpoint:5432 ubuntu@bastion-prod"
+                }
+              ]
+            },
+            {
+              "label": "rsync",
+              "blocks": [
+                {
+                  "t": "code",
+                  "lang": "bash",
+                  "code": "rsync -avzn --delete ./dist/ ubuntu@server:/var/www/html/   # -n = DRY RUN first\nrsync -avz --delete ./dist/ ubuntu@server:/var/www/html/    # then for real\nrsync -avz -e \"ssh -J bastion-prod\" ./app/ ubuntu@10.0.1.10:/opt/app/"
+                },
+                {
+                  "t": "callout",
+                  "tone": "warn",
+                  "text": "`--delete` removes destination files that are not in the source. Always dry-run with `-n` first."
+                }
+              ]
+            },
+            {
+              "label": "scp",
+              "blocks": [
+                {
+                  "t": "code",
+                  "lang": "bash",
+                  "code": "scp file.txt ubuntu@server:/home/ubuntu/\nscp -r ./deploy/ ubuntu@server:/opt/myapp/\nscp -J bastion-prod file.tar.gz ubuntu@10.0.1.10:/tmp/"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "t": "reveal",
+          "prompt": "What is the difference between `rsync -av dir/ host:/dest/` and `rsync -av dir host:/dest/`?",
+          "hint": "Look at the trailing slash on the source.",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "A trailing slash on the **source** means copy the *contents* of `dir` into `/dest/` (`/dest/file1`). Without it, rsync copies the directory itself (`/dest/dir/file1`). Getting this wrong is a classic cause of a website serving from a nested folder."
+            }
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "title": "Check the repo note",
+          "text": "The repo says SCP is deprecated in OpenSSH 9.0+ in favour of SFTP. The OpenSSH 9.0 release notes say something narrower: `scp` now uses the SFTP protocol by default instead of the legacy scp/rcp protocol, and `-O` selects the legacy one. The `scp` command itself remains."
+        },
+        {
+          "t": "md",
+          "text": "**Hardening sshd** (from the repo): `PermitRootLogin no`, `PasswordAuthentication no`, `MaxAuthTries 3`, `AllowUsers ...`. Test with `sudo sshd -t` before reloading and keep a second session open so a typo cannot lock you out. The service unit is `ssh` on Debian/Ubuntu and `sshd` on RHEL/Amazon Linux."
+        }
+      ]
+    },
+    {
+      "id": "troubleshooting",
+      "kind": "how",
+      "title": "Troubleshooting method",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The repo's rule: work from symptoms to root cause, and do not restart services before gathering evidence."
+        },
+        {
+          "t": "stepper",
+          "title": "Eight steps from symptom to fix",
+          "diagram": {
+            "direction": "LR",
+            "nodes": [
+              {
+                "id": "sym",
+                "label": "Symptoms",
+                "detail": "What exactly is failing, and since when?",
+                "group": "observe"
+              },
+              {
+                "id": "chg",
+                "label": "Recent changes",
+                "detail": "Deploys, config edits, cron jobs, updates.",
+                "group": "observe"
+              },
+              {
+                "id": "log",
+                "label": "Logs",
+                "detail": "journalctl, /var/log, application logs.",
+                "group": "observe"
+              },
+              {
+                "id": "res",
+                "label": "Resources",
+                "detail": "CPU, memory, disk, network, file descriptors.",
+                "group": "observe"
+              },
+              {
+                "id": "hyp",
+                "label": "Hypothesis",
+                "detail": "One most likely cause, tested with a targeted check.",
+                "group": "act"
+              },
+              {
+                "id": "fix",
+                "label": "Fix and verify",
+                "detail": "Confirm it is resolved, not just masked.",
+                "group": "act"
+              }
+            ],
+            "edges": [
+              [
+                "sym",
+                "chg"
+              ],
+              [
+                "chg",
+                "log"
+              ],
+              [
+                "log",
+                "res"
+              ],
+              [
+                "res",
+                "hyp"
+              ],
+              [
+                "hyp",
+                "fix"
+              ]
+            ]
+          },
+          "steps": [
+            {
+              "title": "1. Symptoms",
+              "text": "Write down what fails and when it started.",
+              "highlight": [
+                "sym"
+              ]
+            },
+            {
+              "title": "2. Recent changes",
+              "text": "Deploys, config changes, cron jobs and kernel updates are the usual triggers.",
+              "highlight": [
+                "chg"
+              ]
+            },
+            {
+              "title": "3. Logs",
+              "text": "journalctl -u <service>, /var/log, application logs.",
+              "highlight": [
+                "log"
+              ]
+            },
+            {
+              "title": "4. Resources",
+              "text": "uptime, free -h, df -h, df -i, ss -tulnp.",
+              "highlight": [
+                "res"
+              ]
+            },
+            {
+              "title": "5. Hypothesis and test",
+              "text": "Pick the single most likely cause and run a targeted check, not a blind restart.",
+              "highlight": [
+                "hyp"
+              ]
+            },
+            {
+              "title": "6. Fix and verify",
+              "text": "Apply the fix and confirm the symptom is gone. Document what happened.",
+              "highlight": [
+                "fix"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "tabs",
+          "tabs": [
+            {
+              "label": "Disk full",
+              "blocks": [
+                {
+                  "t": "code",
+                  "lang": "bash",
+                  "code": "df -h                                  # which filesystem?\ndu -h --max-depth=1 /var 2>/dev/null | sort -rh | head\ndf -i                                  # inode exhaustion?\nsudo lsof +L1                          # deleted files still held open by a process\nsudo journalctl --vacuum-time=7d       # trim the journal\nsudo apt clean                         # or: sudo dnf clean all"
+                },
+                {
+                  "t": "callout",
+                  "tone": "warn",
+                  "text": "Check before deleting. To empty a log that a process has open, truncate it (`: > /var/log/app/error.log`) rather than `rm`, because deleting does not free space until the process closes the file."
+                }
+              ]
+            },
+            {
+              "label": "High CPU / memory",
+              "blocks": [
+                {
+                  "t": "code",
+                  "lang": "bash",
+                  "code": "uptime                                  # load vs CPU count (nproc)\nps aux --sort=-%cpu | head -15\nfree -h                                 # look at 'available', not 'free'\nps aux --sort=-%mem | head -15\nsudo dmesg | grep -i 'killed process'   # did the OOM killer fire?"
+                }
+              ]
+            },
+            {
+              "label": "Network",
+              "blocks": [
+                {
+                  "t": "code",
+                  "lang": "bash",
+                  "code": "ip route show\ncat /etc/resolv.conf\ndig example.com                         # DNS\nnc -zv hostname 443                     # can we reach the port?\ncurl -v --max-time 5 https://api.example.com/health\nss -tulnp                               # what is listening (root for process names)"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "t": "reveal",
+          "prompt": "A process shows 100% CPU. Name the next two things you check before killing it.",
+          "hint": "Is it overloaded work, or stuck?",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "Check the **load average against the CPU count** (`uptime`, `nproc`) and **which process and whether it is user or system time** (`top`, `ps aux --sort=-%cpu`). Then read the service's logs for a tight error loop. Kill gracefully (SIGTERM) only after you know what it is doing."
+            }
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "text": "`kill -HUP` and `echo 3 > /proc/sys/vm/drop_caches` are quick fixes, not diagnoses. Treat anything that frees memory or space as temporary and find the root cause."
+        }
+      ]
+    },
+    {
+      "id": "mistakes",
+      "kind": "mistakes",
+      "title": "Common mistakes",
+      "level": "beginner",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Typical errors: reaching for `chmod 777` and `kill -9` first, trusting shortcuts such as subtraction for umask, and scripts that look fine but fail under `set -e`. The interactive list below covers each."
+        }
+      ]
+    },
+    {
+      "id": "best-practices",
+      "kind": "best-practices",
+      "title": "Best practices",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "- Use SSH keys, not passwords; disable root login and password authentication once keys work.\n- Give files the least permission that works (600, 644, 750, 755); avoid 777.\n- Start scripts with `set -euo pipefail`, quote variables, validate arguments before any `rm`, and clean up with `trap`.\n- Use full paths and redirect output in cron jobs; test drop-in scripts with `run-parts --test`.\n- Keep systemd units in `/etc/systemd/system`, run `daemon-reload` after edits and read logs with `journalctl -u`.\n- Patch regularly (unattended security updates where appropriate) and know that on IaaS the OS is your responsibility.\n- Dry-run (`rsync -n`) and check paths before destructive commands.\n- Gather evidence before you restart anything."
+        }
+      ]
+    },
+    {
+      "id": "advanced",
+      "kind": "advanced",
+      "title": "Going deeper",
+      "level": "advanced",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "expand",
+          "title": "pgrep with several matches",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "The filesystem note shows `cat /proc/$(pgrep nginx)/cmdline`. nginx runs a master and workers, so `pgrep nginx` returns several PIDs and the path breaks. In a container, with two `sleep` processes, I got `cat: can't open '8/cmdline'`. Use `pgrep -o nginx` (oldest, the master) or loop over the PIDs."
+            }
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "Least privilege for automation users",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "The permissions note creates a `deploy` user in the `sudo` group. That grants unrestricted root. A narrower option, which the same note shows, is a drop-in file in `/etc/sudoers.d/` allowing only specific commands, validated with `visudo -c`. Keep SSH keys for automation limited to that user, with mode 600 on `authorized_keys`."
+            }
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "systemd timers",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "The repo's cron note also lists systemd timers as an alternative to cron. A timer unit triggers a matching service unit, logs to the journal like any service and can catch up missed runs with `Persistent=true`. Use `systemctl list-timers` to inspect them (check your distribution's documentation for details)."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "related",
+      "kind": "related",
+      "title": "Related topics",
+      "level": "beginner",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Linux is the base for *Docker Fundamentals* (containers are isolated Linux processes) and for *Networking: TCP/IP, DNS, TLS, CIDR and Load Balancing*, which explains the tools used in the network troubleshooting tab."
+        }
+      ]
+    }
+  ],
+  "mistakes": [
+    {
+      "id": "m1",
+      "title": "Reaching for chmod 777",
+      "wrong": "A permission error means I should chmod 777.",
+      "why": "It lets every user modify the file, which is rarely needed and a security risk.",
+      "fix": "Find the right owner and group, then give the minimum mode (for example 644, 750 or 600)."
+    },
+    {
+      "id": "m2",
+      "title": "Using kill -9 first",
+      "wrong": "kill -9 is the reliable way to stop a process.",
+      "why": "SIGKILL cannot be caught, so the process cannot flush data or release locks.",
+      "fix": "Send SIGTERM (kill PID), wait, and use SIGKILL only if it ignores the request."
+    },
+    {
+      "id": "m3",
+      "title": "Treating umask as subtraction",
+      "wrong": "666 minus the umask gives the file mode.",
+      "why": "The kernel clears the umask bits. The results differ for masks such as 033 (644, not 633).",
+      "fix": "Compute mode & ~umask, or just test with touch and ls -l."
+    },
+    {
+      "id": "m4",
+      "title": "Assuming set -e catches everything",
+      "wrong": "With set -euo pipefail my script is safe.",
+      "why": "Arithmetic such as ((count++)) from 0 returns status 1 and aborts the script, while an empty variable inside a path can still delete too much.",
+      "fix": "Use count=$((count + 1)), quote variables, and guard destructive commands with a non-empty check."
+    },
+    {
+      "id": "m5",
+      "title": "Restarting before investigating",
+      "wrong": "Restart the service and see if it helps.",
+      "why": "A restart can hide the cause and lose evidence such as the state of a deleted open file.",
+      "fix": "Read the status, journal and resource usage first, then change one thing at a time."
+    }
+  ],
+  "quiz": [
+    {
+      "id": "q1",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "Running `kill 1234` with no signal option sends SIGKILL to process 1234.",
+      "answer": false,
+      "explain": "The default signal is SIGTERM (15), a polite request that the process can handle. SIGKILL requires kill -9.",
+      "hint": "Which one allows a graceful shutdown?"
+    },
+    {
+      "id": "q2",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "Where do system-wide configuration files such as sshd_config and fstab live?",
+      "options": [
+        "/var",
+        "/etc",
+        "/proc",
+        "/usr/bin"
+      ],
+      "answer": 1,
+      "explain": "/etc holds system-wide configuration.",
+      "wrong": {
+        "0": "/var holds variable data like logs and caches.",
+        "2": "/proc is a virtual view of kernel and process state.",
+        "3": "/usr/bin holds user programs."
+      },
+      "hint": "Think of etcetera, the config directory."
+    },
+    {
+      "id": "q3",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "Which mode is appropriate for an SSH private key?",
+      "options": [
+        "644",
+        "777",
+        "600",
+        "755"
+      ],
+      "answer": 2,
+      "explain": "600 (rw-------) allows only the owner to read and write. SSH refuses keys that are readable by others.",
+      "wrong": {
+        "0": "644 lets everyone read the key.",
+        "1": "777 lets everyone read, write and execute.",
+        "3": "755 lets everyone read and execute."
+      },
+      "hint": "Only the owner should have any access."
+    },
+    {
+      "id": "q4",
+      "type": "mcq",
+      "kind": "code",
+      "difficulty": 2,
+      "prompt": "What permissions does the new file get?",
+      "code": {
+        "lang": "bash",
+        "code": "umask 027\ntouch report.txt\nls -l report.txt"
+      },
+      "options": [
+        "-rw-r--r--",
+        "-rw-rw-rw-",
+        "-rw-------",
+        "-rw-r-----"
+      ],
+      "answer": 3,
+      "explain": "Files start at 666; clearing the 027 bits gives 640, which is rw-r-----.",
+      "wrong": {
+        "0": "That is 644, the result of umask 022.",
+        "1": "That is 666, which would mean no umask at all.",
+        "2": "That is 600, the result of umask 077."
+      },
+      "hint": "Clear group write and all others' bits from rw-rw-rw-."
+    },
+    {
+      "id": "q5",
+      "type": "multi",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "Which statements about SIGKILL are true? Select all that apply.",
+      "options": [
+        "It cannot be caught or ignored by the process",
+        "The process gets no chance to clean up",
+        "It should be your first choice for stopping a service",
+        "It is sent by `kill -9`"
+      ],
+      "answer": [
+        0,
+        1,
+        3
+      ],
+      "explain": "SIGKILL is enforced by the kernel and is a last resort because there is no cleanup.",
+      "wrong": {
+        "2": "SIGTERM should be tried first so the process can shut down gracefully."
+      },
+      "hint": "What does the process miss out on?"
+    },
+    {
+      "id": "q6",
+      "type": "mcq",
+      "kind": "debug",
+      "difficulty": 2,
+      "prompt": "The author expects this loop to print 1 3 5 7 9 but it prints only 1. What is wrong?",
+      "code": {
+        "lang": "bash",
+        "code": "for i in $(seq 1 10 2); do\n  echo \"$i\"\ndone"
+      },
+      "options": [
+        "seq needs a -s flag",
+        "seq takes FIRST INCREMENT LAST, so it should be seq 1 2 10",
+        "The loop must use while instead of for",
+        "seq cannot generate numbers below 10"
+      ],
+      "answer": 1,
+      "explain": "In `seq 1 10 2` the increment is 10 and the last value is 2, so only 1 is printed. The intended command is `seq 1 2 10`.",
+      "wrong": {
+        "0": "No flag is needed.",
+        "2": "A for loop over seq output is fine.",
+        "3": "seq has no such limit."
+      },
+      "hint": "Which argument is the step?"
+    },
+    {
+      "id": "q7",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "In a systemd unit file, you can safely add a trailing comment after a setting on the same line, for example `EnvironmentFile=-/etc/myapp/env # optional`.",
+      "answer": false,
+      "explain": "systemd treats only lines that start with # or ; as comments, so trailing text becomes part of the value.",
+      "hint": "What does the systemd.syntax manual say about comment lines?"
+    },
+    {
+      "id": "q8",
+      "type": "short",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "Which command shows the logs for the systemd service named nginx?",
+      "accept": [
+        "journalctl -u nginx",
+        "journalctl -u nginx.service",
+        "journalctl --unit nginx"
+      ],
+      "modelAnswer": "journalctl -u nginx",
+      "explain": "journalctl reads the systemd journal and -u filters by unit.",
+      "hint": "It starts with journal."
+    },
+    {
+      "id": "q9",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 3,
+      "prompt": "An app fails with 'No space left on device', but `df -h` shows the filesystem only 40% used. What do you check next?",
+      "options": [
+        "Increase the swap file",
+        "Inode usage with df -i, and deleted-but-open files with lsof +L1",
+        "Restart the kernel",
+        "Run chmod -R 777 on the data directory"
+      ],
+      "answer": 1,
+      "explain": "Free blocks do not help if inodes are exhausted, and space held by deleted files that are still open is not freed until the process closes them.",
+      "wrong": {
+        "0": "Swap relates to memory, not filesystem space.",
+        "2": "You cannot simply restart a kernel and the cause is not memory.",
+        "3": "Permissions are not the problem and 777 is unsafe."
+      },
+      "hint": "A filesystem has two limits."
+    },
+    {
+      "id": "q10",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 3,
+      "prompt": "You ran `rsync -avz --delete ./dist ubuntu@server:/var/www/html/` (no trailing slash on dist). What is the likely result?",
+      "options": [
+        "The site root is replaced by the contents of dist, exactly as intended",
+        "Everything in /var/www/html is deleted first",
+        "The files end up in /var/www/html/dist/, so the site root is not updated",
+        "rsync refuses because --delete needs a trailing slash"
+      ],
+      "answer": 2,
+      "explain": "Without a trailing slash on the source, rsync copies the directory itself into the destination, creating /var/www/html/dist/. With a trailing slash it would copy the contents.",
+      "wrong": {
+        "0": "That requires the trailing slash on the source.",
+        "1": "--delete only removes extra files inside the synced tree, and here the tree is the dist directory.",
+        "3": "rsync does not require this."
+      },
+      "hint": "Compare dist and dist/."
+    }
+  ],
+  "exercises": [
+    {
+      "id": "e1",
+      "title": "Read and set permissions",
+      "difficulty": 1,
+      "kind": "concept",
+      "objective": "Convert between symbolic and octal permissions.",
+      "concepts": [
+        "chmod",
+        "octal",
+        "special bits"
+      ],
+      "statement": "(a) Give the octal mode for `-rwxr-x---`. (b) What do `drwxrwxrwt` on `/tmp` and mode 1777 mean? (c) Write the chmod commands to make `deploy.sh` executable by its owner only, and to make `secrets.env` readable and writable only by its owner.",
+      "hints": [
+        "rwx = 7, r-x = 5, --- = 0.",
+        "The final t is the sticky bit.",
+        "Owner-only read/write is 600."
+      ],
+      "expected": "(a) 750. (b) A directory writable by all with the sticky bit so users can delete only their own files. (c) chmod 700 deploy.sh; chmod 600 secrets.env.",
+      "checklist": [
+        "I converted each triplet separately",
+        "I explained the sticky bit",
+        "My commands give no access to group or others"
+      ],
+      "solution": [
+        {
+          "t": "md",
+          "text": "(a) owner rwx = 7, group r-x = 5, others --- = 0, so **750**.\n\n(b) `d` is a directory, `rwxrwxrwx` is 777, and `t` is the sticky bit, which stops users deleting files they do not own. Octal: **1777**."
+        },
+        {
+          "t": "code",
+          "lang": "bash",
+          "code": "chmod 700 deploy.sh      # owner rwx only\nchmod 600 secrets.env    # owner rw only"
+        }
+      ],
+      "explanation": "Add 4 for read, 2 for write and 1 for execute within each of the owner, group and others triplets.",
+      "extra": "What mode would you use for a directory that a team shares and where new files should inherit the group?"
+    },
+    {
+      "id": "e2",
+      "title": "Permission string to octal",
+      "difficulty": 2,
+      "kind": "implementation",
+      "objective": "Implement the permission arithmetic in code.",
+      "concepts": [
+        "octal",
+        "permission bits"
+      ],
+      "statement": "Write `symbolic_to_octal(perm)` that converts a nine-character string such as `rwxr-xr-x` into the three-digit octal string `755`. Ignore the special bits (s and t); treat any character other than r, w, x in a position as absent.",
+      "starter": {
+        "lang": "python",
+        "code": "def symbolic_to_octal(perm):\n    # your code here\n    pass\n\nassert symbolic_to_octal('rwxr-xr-x') == '755'\nassert symbolic_to_octal('rw-r--r--') == '644'\nassert symbolic_to_octal('rw-------') == '600'\nassert symbolic_to_octal('---------') == '000'\nprint('ok')"
+      },
+      "hints": [
+        "Process the string three characters at a time.",
+        "r adds 4, w adds 2, x adds 1.",
+        "Join the three digits into a string."
+      ],
+      "expected": "All asserts pass and `ok` is printed.",
+      "checklist": [
+        "Handles all three triplets",
+        "Returns a string, not an integer",
+        "Passes the sample asserts"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "def symbolic_to_octal(perm):\n    if len(perm) != 9:\n        raise ValueError('expected 9 characters like rwxr-xr-x')\n    digits = []\n    for i in range(0, 9, 3):\n        r, w, x = perm[i], perm[i + 1], perm[i + 2]\n        value = (4 if r == 'r' else 0) + (2 if w == 'w' else 0) + (1 if x == 'x' else 0)\n        digits.append(str(value))\n    return ''.join(digits)\n\nassert symbolic_to_octal('rwxr-xr-x') == '755'\nassert symbolic_to_octal('rw-r--r--') == '644'\nassert symbolic_to_octal('rw-------') == '600'\nassert symbolic_to_octal('---------') == '000'\nprint('ok')"
+        }
+      ],
+      "explanation": "Each triplet is a three-bit number, so the sum of 4, 2 and 1 for the set bits is the octal digit.",
+      "extra": "Extend it to handle `s`, `S`, `t` and `T` and return a four-digit mode."
+    },
+    {
+      "id": "e3",
+      "title": "Fix the health-check deploy script",
+      "difficulty": 3,
+      "kind": "debug",
+      "objective": "Find silent failure and dangerous deletion in a Bash script.",
+      "concepts": [
+        "set -e",
+        "quoting",
+        "validation",
+        "timeouts"
+      ],
+      "statement": "This script should retry a health check up to 5 times and then delete an old release directory given as the first argument. In testing it exits immediately on the first failed check without printing anything, and a teammate worries about the last line. Find three defects and fix them.",
+      "starter": {
+        "lang": "bash",
+        "code": "#!/usr/bin/env bash\nset -euo pipefail\nRELEASES=/opt/releases\nTARGET=$1\nattempts=0\nwhile ! curl -sf http://localhost:8080/health > /dev/null; do\n    ((attempts++))\n    [[ $attempts -ge 5 ]] && { echo \"unhealthy\"; exit 1; }\n    sleep $((attempts * 2))\ndone\nrm -rf $RELEASES/$TARGET/"
+      },
+      "hints": [
+        "What exit status does ((attempts++)) return when attempts is 0, under set -e?",
+        "What would the last line delete if TARGET is an empty string?",
+        "What happens if curl connects but the server never answers?"
+      ],
+      "expected": "A script that retries and reports 'unhealthy' after 5 failures, refuses an empty target, and cannot hang forever on curl.",
+      "checklist": [
+        "Arithmetic no longer aborts the script",
+        "TARGET is validated and quoted",
+        "curl has a timeout"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "bash",
+          "code": "#!/usr/bin/env bash\nset -euo pipefail\nRELEASES=/opt/releases\nTARGET=${1:-}\nif [[ -z \"$TARGET\" || \"$TARGET\" == */* || \"$TARGET\" == .* ]]; then\n    echo \"usage: $0 <release-name>\" >&2\n    exit 2\nfi\nattempts=0\nwhile ! curl -sf --max-time 3 http://localhost:8080/health > /dev/null; do\n    attempts=$((attempts + 1))                # ((attempts++)) from 0 returns status 1 and set -e aborts\n    if (( attempts >= 5 )); then\n        echo \"unhealthy\" >&2\n        exit 1\n    fi\n    sleep $(( 2 ** (attempts - 1) ))           # exponential backoff 1 2 4 8\ndone\nrm -rf -- \"$RELEASES/$TARGET\""
+        }
+      ],
+      "explanation": "(1) `((attempts++))` evaluates to 0 the first time, returns status 1 and set -e exits (I confirmed this on bash 5). (2) With an empty TARGET the original deletes /opt/releases//, the whole releases directory; validation, quoting and `--` prevent that. (3) curl without --max-time can hang indefinitely.",
+      "extra": "Add a trap that logs the failing line number with $LINENO."
+    }
+  ],
+  "interview": [
+    {
+      "id": "i1",
+      "level": 1,
+      "type": "conceptual",
+      "question": "Explain Linux file permissions. What do 644, 755 and 600 mean?",
+      "hint": "Owner, group, others and r/w/x.",
+      "answer": "Each file has three permission sets (owner, group, others) of read (4), write (2) and execute (1). **644** is `rw-r--r--` (owner read/write, others read), typical for config. **755** is `rwxr-xr-x`, typical for programs and public directories. **600** is `rw-------`, for private keys and secrets. On directories, `x` means you can enter it and `w` lets you create or delete entries.",
+      "keyPoints": [
+        "Three triplets with 4/2/1",
+        "Common modes and their uses",
+        "Directory semantics differ",
+        "Least privilege"
+      ],
+      "commonWrong": [
+        {
+          "answer": "777 fixes most permission problems.",
+          "why": "It grants everyone write access; fix ownership or the specific mode instead."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What is the sticky bit?",
+          "a": "On a directory it lets users delete only their own files, as on /tmp (1777)."
+        },
+        {
+          "q": "What does umask do?",
+          "a": "It clears bits from the default mode of new files (666) and directories (777), a bitwise operation: with 022 files get 644."
+        }
+      ]
+    },
+    {
+      "id": "i2",
+      "level": 2,
+      "type": "scenario",
+      "question": "A production server reports 'No space left on device'. Walk me through diagnosing and fixing it.",
+      "hint": "Blocks, inodes and deleted-but-open files.",
+      "answer": "1. `df -h` to find the full filesystem.\n2. `du -h --max-depth=1` down from that mount to find the large directory (often /var/log).\n3. If `df -h` looks fine, `df -i` for inode exhaustion.\n4. `sudo lsof +L1` for deleted files still held open by a process.\n5. Fix: vacuum the journal, clean package caches, rotate or truncate logs (truncate rather than delete if a process has the file open), remove old artefacts after checking.\n6. Prevent a repeat with log rotation, monitoring and alerts.",
+      "keyPoints": [
+        "df then du",
+        "Check inodes",
+        "Deleted-but-open files",
+        "Truncate open logs",
+        "Add monitoring and rotation"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Delete /var/log/*.",
+          "why": "It can break running services and may not free space if files are still open."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How do you free space held by a deleted file?",
+          "a": "Make the process close it (restart or signal it appropriately), or truncate via /proc/<pid>/fd/<n> as a last resort."
+        },
+        {
+          "q": "How would you stop it recurring?",
+          "a": "logrotate or journald size limits, plus disk alerts."
+        }
+      ]
+    },
+    {
+      "id": "i3",
+      "level": 2,
+      "type": "debugging",
+      "question": "A systemd service fails to start after you edited its unit file. What do you do?",
+      "hint": "Status, journal, verify, daemon-reload.",
+      "answer": "Run `systemctl status <svc>` for the exit code, `journalctl -u <svc> -n 100` for the application's errors, and `systemd-analyze verify <unit>` for unit-file mistakes. Remember `sudo systemctl daemon-reload` after editing. Common causes: wrong ExecStart path or permissions, missing user, a trailing inline comment in a setting, missing environment file, or a dependency that has not started.",
+      "keyPoints": [
+        "Read evidence first",
+        "daemon-reload after edits",
+        "systemd-analyze verify",
+        "Check paths, user and permissions"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Keep restarting until it works.",
+          "why": "systemd rate-limits restarts and you learn nothing about the cause."
+        }
+      ],
+      "followups": [
+        {
+          "q": "Where do custom units live?",
+          "a": "/etc/systemd/system; package units are in /lib/systemd/system and should not be edited."
+        }
+      ]
+    },
+    {
+      "id": "i4",
+      "level": 1,
+      "type": "coding",
+      "question": "What does `set -euo pipefail` do, and what are its gotchas?",
+      "hint": "Three separate options.",
+      "answer": "`-e` exits on a command failure, `-u` treats unset variables as errors, and `-o pipefail` makes a pipeline fail if any stage fails. Gotchas: `-e` does not apply in some contexts (conditions, `||` chains), and an arithmetic command like `((count++))` returns status 1 when the value is 0, aborting the script. Use `count=$((count + 1))`. Still quote variables and validate input before destructive commands.",
+      "keyPoints": [
+        "Meaning of each flag",
+        "Arithmetic gotcha",
+        "Contexts where -e is ignored",
+        "Quote and validate"
+      ],
+      "commonWrong": [
+        {
+          "answer": "It makes scripts completely safe.",
+          "why": "It does not prevent logic errors such as deleting a path built from an empty variable."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How do you do cleanup on exit?",
+          "a": "trap 'cleanup' EXIT; use the ERR trap to log the failing line with $LINENO."
+        }
+      ]
+    },
+    {
+      "id": "i5",
+      "level": 3,
+      "type": "scenario",
+      "question": "You need SSH access to instances in a private subnet and to secure the setup. How do you design it?",
+      "hint": "Bastion, ProxyJump, keys and hardening.",
+      "answer": "Place a hardened bastion host in a public subnet as the only SSH entry, restrict its inbound rules to known IPs, and reach private hosts with `ssh -J bastion target` or `ProxyJump` in `~/.ssh/config`. Use Ed25519 keys with passphrases, no root login, no password authentication, `AllowUsers`, and test `sshd_config` with `sshd -t` while keeping a second session open. Prefer short-lived access (SSO-based or session-manager tools) over long-lived keys where available.",
+      "keyPoints": [
+        "Single bastion entry",
+        "ProxyJump",
+        "Key-only auth, no root login",
+        "Test config before reload",
+        "Restrict source IPs"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Put public IPs on all instances for convenience.",
+          "why": "It widens the attack surface; private instances should not be directly reachable."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How do you reach a private database from your laptop?",
+          "a": "An SSH local port forward through the bastion: ssh -L 15432:db-host:5432 bastion."
+        },
+        {
+          "q": "What does changing the SSH port achieve?",
+          "a": "Only minor obscurity; real protection is key-only auth and restricting access."
+        }
+      ]
+    },
+    {
+      "id": "i6",
+      "level": 3,
+      "type": "conceptual",
+      "question": "Explain SIGTERM versus SIGKILL, and what a zombie process is.",
+      "hint": "Who handles each signal, and who reaps children?",
+      "answer": "SIGTERM (default for `kill`) asks the process to terminate and can be caught for cleanup. SIGKILL cannot be caught or ignored and gives no cleanup, so it is a last resort. A zombie (state Z) is a process that has exited but whose parent has not yet collected its exit status; it uses no CPU or memory beyond a process-table entry and cannot be killed directly. You fix it by making the parent reap it, or by stopping the parent so init adopts and reaps the child.",
+      "keyPoints": [
+        "SIGTERM is catchable",
+        "SIGKILL is not",
+        "Zombie is exited-but-not-reaped",
+        "Fix the parent, not the zombie"
+      ],
+      "commonWrong": [
+        {
+          "answer": "kill -9 a zombie to remove it.",
+          "why": "The process is already dead; the parent must reap it."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What is uninterruptible sleep (D)?",
+          "a": "A process blocked in I/O that cannot be interrupted by signals until the I/O completes."
+        }
+      ]
+    }
+  ],
+  "flashcards": [
+    {
+      "id": "f1",
+      "kind": "concept",
+      "front": "Where are config, logs and process info?",
+      "back": "/etc for configuration, /var/log (and the journal) for logs, /proc for live kernel and process data."
+    },
+    {
+      "id": "f2",
+      "kind": "concept",
+      "front": "Permission digits",
+      "back": "r=4, w=2, x=1, per owner, group and others. 600 secrets, 644 config, 755 programs, 1777 /tmp."
+    },
+    {
+      "id": "f3",
+      "kind": "definition",
+      "front": "umask",
+      "back": "Bits cleared from the default mode (666 files, 777 dirs): mode & ~umask, not simple subtraction."
+    },
+    {
+      "id": "f4",
+      "kind": "concept",
+      "front": "SIGTERM versus SIGKILL",
+      "back": "SIGTERM (15, default of kill) is catchable for cleanup; SIGKILL (9) cannot be caught. Try TERM first."
+    },
+    {
+      "id": "f5",
+      "kind": "concept",
+      "front": "systemd workflow for a new unit",
+      "back": "Create it in /etc/systemd/system, systemctl daemon-reload, systemctl enable --now, read logs with journalctl -u."
+    },
+    {
+      "id": "f6",
+      "kind": "concept",
+      "front": "Safe script header",
+      "back": "#!/usr/bin/env bash with set -euo pipefail; quote variables; trap cleanup on EXIT."
+    },
+    {
+      "id": "f7",
+      "kind": "concept",
+      "front": "seq argument order",
+      "back": "seq FIRST INCREMENT LAST, so seq 1 2 10 gives 1 3 5 7 9."
+    },
+    {
+      "id": "f8",
+      "kind": "concept",
+      "front": "rsync trailing slash",
+      "back": "src/ copies the contents into dest; src copies the directory itself into dest. Dry-run with -n before --delete."
+    },
+    {
+      "id": "f9",
+      "kind": "concept",
+      "front": "Disk shows free space but writes fail",
+      "back": "Check inodes (df -i) and deleted-but-open files (lsof +L1)."
+    },
+    {
+      "id": "f10",
+      "kind": "concept",
+      "front": "Troubleshooting order",
+      "back": "Symptoms, recent changes, logs, resources, one hypothesis, fix and verify, document."
+    },
+    {
+      "id": "f11",
+      "kind": "concept",
+      "front": "ProxyJump purpose",
+      "back": "SSH through a bastion automatically: ssh -J bastion target or ProxyJump in ~/.ssh/config."
+    }
+  ]
+}

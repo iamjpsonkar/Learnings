@@ -1,0 +1,1050 @@
+{
+ "id": "sd-news-feed",
+ "summary": "How to design a social news feed: fan-out on write versus read versus hybrid, candidate merge and ranking, inbox caching and storage, and stable cursor pagination.",
+ "minutes": 40,
+ "tags": [
+  "news feed",
+  "fan-out",
+  "ranking",
+  "pagination",
+  "caching"
+ ],
+ "sources": [
+  {
+   "path": "SYSTEM_DESIGN/system-design-examples/21-social-news-feed/README.md",
+   "note": "Scope, data and architecture summary, key trade-off"
+  },
+  {
+   "path": "SYSTEM_DESIGN/system-design-examples/21-social-news-feed/SOLUTION.md",
+   "note": "Capacity math, hybrid fan-out, candidate merge, cursors, ranking, caching, failure table"
+  },
+  {
+   "path": "SYSTEM_DESIGN/system-design-examples/26-comment-system/SOLUTION.md",
+   "note": "Skimmed: signed cursors and eventually consistent counters"
+  }
+ ],
+ "recap": {
+  "summary": "A feed shows ranked posts from accounts you follow. Posts and the follow graph are the source of truth; inbox entries are a rebuildable projection. Ordinary authors are fanned out on write, celebrities are merged on read, and every page uses a stable signed cursor and current visibility checks.",
+  "keyPoints": [
+   "Fan-out on write makes reads cheap but amplifies writes (a 300-follower post is 300 writes).",
+   "Fan-out on read is cheap to write but expensive and slow to read.",
+   "Hybrid: push for ordinary authors, merge celebrity streams at read time; threshold is dynamic.",
+   "Feed entries are compact (user, rank key, post id) and disposable; hydrate post bodies in batches.",
+   "Visibility (blocks, private accounts, deletes) is rechecked at read time, never trusted from the inbox.",
+   "Cursors are opaque, signed and based on an ordering tuple, not an offset.",
+   "Advance the scan position even for filtered items or the client can loop on deleted entries.",
+   "If the ranker fails, fall back to a bounded reverse-chronological feed."
+  ],
+  "definitions": [
+   {
+    "term": "Fan-out on write",
+    "meaning": "Copy a new post's id into every follower's inbox when it is published."
+   },
+   {
+    "term": "Fan-out on read",
+    "meaning": "Build the feed at request time by pulling recent posts from each followed author."
+   },
+   {
+    "term": "Inbox (feed store)",
+    "meaning": "A per-user list of compact feed entries, a derived and rebuildable projection."
+   },
+   {
+    "term": "Hydration",
+    "meaning": "Fetching full post, author and media data for the selected post ids."
+   },
+   {
+    "term": "Cursor pagination",
+    "meaning": "Paging by the last seen ordering key so pages stay stable as new items arrive."
+   },
+   {
+    "term": "Candidate generation",
+    "meaning": "Collecting a larger set of possible posts (recall) before a ranker picks the final page."
+   }
+  ]
+ },
+ "sections": [
+  {
+   "id": "intro",
+   "kind": "intro",
+   "title": "What is a news feed?",
+   "level": "beginner",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "A **news feed** is the home screen of a social app: a personalised, scrolling list of posts from people you follow. The repo's example supports creating posts, following users, fetching a ranked cursor-paginated feed, and enforcing visibility.\n\nIt looks simple, but one question dominates the design: **when do you do the work of building each person's feed**, when someone posts, or when someone reads?"
+    },
+    {
+     "t": "callout",
+     "tone": "note",
+     "text": "Sections marked *repo* follow `SYSTEM_DESIGN/system-design-examples/21-social-news-feed`. Sections marked *supplement* add background or runnable models the repo does not contain.",
+     "title": "How to read this lesson"
+    }
+   ]
+  },
+  {
+   "id": "why",
+   "kind": "why",
+   "title": "Why the numbers force a design",
+   "level": "beginner",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "The repo assumes 100M daily active users, 5 posts and 200 feed reads per user per day, and 300 followed accounts per user.\n\n- Post writes: about 5,800/s average, 18,000/s at peak.\n- Feed reads: about 231,000/s average, 700,000/s at peak. **Reads outnumber writes by about 40 to 1.**\n- If every post fans out to 300 followers: 150 billion entry writes per day.\n\nReads dominate, so precomputing feeds pays off. But 150 billion writes/day is huge, which is why entries must be compact and why celebrities need special handling."
+    },
+    {
+     "t": "reveal",
+     "prompt": "Check the repo's arithmetic: how do you get 231,000 feed reads per second?",
+     "hint": "Total reads per day, then divide by seconds per day.",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "100M users x 200 reads = 20 billion reads/day. 20,000,000,000 / 86,400 is about 231,481 per second. Post writes: 100M x 5 = 500M/day, 500,000,000 / 86,400 is about 5,787 per second."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "fanout",
+   "kind": "concepts",
+   "title": "Fan-out on write, on read, and hybrid",
+   "level": "beginner",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "compare",
+     "title": "Three fan-out strategies",
+     "columns": [
+      "Fan-out on write (push)",
+      "Fan-out on read (pull)",
+      "Hybrid"
+     ],
+     "rows": [
+      {
+       "label": "When work happens",
+       "cells": [
+        "At publish: copy post id to every follower inbox",
+        "At read: fetch recent posts from every followed author and merge",
+        "Push for ordinary authors; pull celebrities at read time"
+       ]
+      },
+      {
+       "label": "Read cost",
+       "cells": [
+        "Cheap: read one inbox",
+        "Expensive: touches many authors",
+        "Inbox read plus a small merge of followed celebrities"
+       ]
+      },
+      {
+       "label": "Write cost",
+       "cells": [
+        "High, grows with follower count",
+        "Tiny: store the post once",
+        "Bounded: celebrities are not copied"
+       ]
+      },
+      {
+       "label": "Weak spot",
+       "cells": [
+        "Celebrity with millions of followers",
+        "Slow reads and hot authors",
+        "More read-path complexity"
+       ]
+      },
+      {
+       "label": "In the repo",
+       "cells": [
+        "Used for ordinary authors",
+        "The MVP: chronological fan-out on read",
+        "The chosen design"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "callout",
+     "tone": "tip",
+     "text": "The repo's threshold between ordinary and celebrity is dynamic: follower count, post rate, fan-out backlog and infrastructure cost all feed in. If fan-out lag rises, large authors can be temporarily reclassified as read-time.",
+     "title": "Where is the line?"
+    }
+   ]
+  },
+  {
+   "id": "architecture",
+   "kind": "how",
+   "title": "The architecture end to end",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Posts and follow edges are **authoritative**. `FeedEntry(user, bucket, source_time, post_id, author_id, reason, event_version)` is a **disposable projection**, unique by `(user_id, post_id, reason)`. A post is committed together with an outbox record, and the client gets its response after that commit, not after fan-out."
+    },
+    {
+     "t": "stepper",
+     "title": "Publishing a post, then reading the feed",
+     "diagram": {
+      "direction": "LR",
+      "nodes": [
+       {
+        "id": "post",
+        "label": "Post service",
+        "detail": "Validates, claims the idempotency key, inserts post and outbox record in one transaction.",
+        "group": "write"
+       },
+       {
+        "id": "log",
+        "label": "Event log",
+        "detail": "PostCreated events, replayable.",
+        "group": "write"
+       },
+       {
+        "id": "plan",
+        "label": "Fan-out planner",
+        "detail": "Classifies the author as ordinary or celebrity; pages followers in batches keyed by shard.",
+        "group": "write"
+       },
+       {
+        "id": "inbox",
+        "label": "Inbox store",
+        "detail": "Compact feed entries per user, partitioned by user and time bucket.",
+        "group": "data"
+       },
+       {
+        "id": "celeb",
+        "label": "Celebrity streams",
+        "detail": "Recent posts of large authors, not copied to followers.",
+        "group": "data"
+       },
+       {
+        "id": "api",
+        "label": "Feed API",
+        "detail": "Collects candidates from inbox, celebrity streams and recommendations.",
+        "group": "read"
+       },
+       {
+        "id": "rank",
+        "label": "Ranker + filters",
+        "detail": "Scores candidates and applies hard visibility and policy checks.",
+        "group": "read"
+       },
+       {
+        "id": "hyd",
+        "label": "Hydrator",
+        "detail": "Batch-fetches post, author and media data for the final page.",
+        "group": "read"
+       }
+      ],
+      "edges": [
+       [
+        "post",
+        "log",
+        "outbox"
+       ],
+       [
+        "log",
+        "plan"
+       ],
+       [
+        "plan",
+        "inbox",
+        "ordinary"
+       ],
+       [
+        "plan",
+        "celeb",
+        "celebrity"
+       ],
+       [
+        "inbox",
+        "api"
+       ],
+       [
+        "celeb",
+        "api"
+       ],
+       [
+        "api",
+        "rank"
+       ],
+       [
+        "rank",
+        "hyd"
+       ]
+      ]
+     },
+     "steps": [
+      {
+       "title": "Commit the post",
+       "text": "Insert the post and its PostCreated outbox record transactionally and return. Fan-out is asynchronous.",
+       "highlight": [
+        "post",
+        "log"
+       ]
+      },
+      {
+       "title": "Plan the fan-out",
+       "text": "For an ordinary author, read followers in bounded pages and emit batches per follower shard. For a celebrity only the author's recent-post stream is updated.",
+       "highlight": [
+        "plan",
+        "celeb"
+       ]
+      },
+      {
+       "title": "Write inbox entries",
+       "text": "Inbox writers insert compact entries conditionally by unique key, so retries are harmless.",
+       "highlight": [
+        "inbox"
+       ]
+      },
+      {
+       "title": "Read: gather candidates",
+       "text": "The feed API loads more candidates than the page needs from the inbox, celebrity streams and recommendations, up to one shared watermark.",
+       "highlight": [
+        "api",
+        "inbox",
+        "celeb"
+       ]
+      },
+      {
+       "title": "Read: rank, filter, hydrate",
+       "text": "Dedupe, rank, apply visibility checks, then hydrate the selected posts and return a signed cursor.",
+       "highlight": [
+        "rank",
+        "hyd"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "model",
+   "kind": "code",
+   "title": "A runnable hybrid-feed model",
+   "level": "intermediate",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "This small model (not repo code) shows the key mechanics: push for ordinary authors, a k-way merge for celebrities, deduplication, and cursor pagination by the ordering tuple `(created_at, post_id)`, the same tuple the repo uses to break ties."
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "import heapq\n\nTHRESHOLD = 3                      # followers above this count => treat as \"celebrity\"\n\nfollowers = {\"ann\": {\"u1\"}, \"bob\": {\"u1\", \"u2\"}, \"star\": {\"u1\", \"u2\", \"u3\", \"u4\"}}\ninbox = {}                         # user -> list of (created_at, post_id), pushed on write\nauthor_posts = {}                  # author -> list of (created_at, post_id), source of truth\n\n\ndef publish(author, created_at, post_id):\n    author_posts.setdefault(author, []).append((created_at, post_id))\n    if len(followers[author]) <= THRESHOLD:          # fan out on write\n        for user in followers[author]:\n            inbox.setdefault(user, []).append((created_at, post_id))\n    # else: celebrity, nothing pushed; merged at read time\n\n\ndef get_feed(user, following, cursor=None, limit=3):\n    \"\"\"Newest first. cursor = last (created_at, post_id) already returned.\"\"\"\n    pushed = sorted(inbox.get(user, []), reverse=True)\n    celeb_streams = [sorted(author_posts.get(a, []), reverse=True)\n                     for a in following if len(followers[a]) > THRESHOLD]\n    merged = heapq.merge(pushed, *celeb_streams, reverse=True)   # k-way merge\n    out, last = [], None\n    for item in merged:\n        if item == last:                              # dedupe\n            continue\n        last = item\n        if cursor is not None and item >= cursor:     # already served\n            continue\n        out.append(item)\n        if len(out) == limit:\n            break\n    return out\n\n\npublish(\"ann\", 1, \"p1\")\npublish(\"star\", 2, \"p2\")\npublish(\"bob\", 3, \"p3\")\npublish(\"star\", 4, \"p4\")\npublish(\"ann\", 5, \"p5\")\n\npage1 = get_feed(\"u1\", [\"ann\", \"bob\", \"star\"], limit=3)\nprint(page1)                                          # [(5, 'p5'), (4, 'p4'), (3, 'p3')]\npage2 = get_feed(\"u1\", [\"ann\", \"bob\", \"star\"], cursor=page1[-1], limit=3)\nprint(page2)                                          # [(2, 'p2'), (1, 'p1')]\npublish(\"bob\", 6, \"p6\")                               # new post arrives between page loads\nprint(get_feed(\"u1\", [\"ann\", \"bob\", \"star\"], cursor=page1[-1], limit=3))  # same page 2: no shifting\nprint(len(inbox[\"u1\"]), \"entries pushed to u1; star posts were not copied\")",
+     "caption": "Hybrid fan-out and cursor pagination in miniature"
+    },
+    {
+     "t": "reveal",
+     "prompt": "A new post (p6) arrived after page 1 was loaded. Why does page 2 stay the same?",
+     "hint": "What does the cursor describe, a position number or a value?",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "The cursor is the last item the client saw, `(3, 'p3')`. Page 2 asks for items strictly older than that value, so a newer post cannot shift anything. With an offset such as `OFFSET 3`, the new post would push p3 onto page 2 and the client would see it twice."
+      }
+     ]
+    },
+    {
+     "t": "callout",
+     "tone": "note",
+     "text": "The model keeps everything in memory and has no visibility checks, ranking or hydration. It illustrates the data flow only."
+    }
+   ]
+  },
+  {
+   "id": "pagination",
+   "kind": "concepts",
+   "title": "Pagination and cursors",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "The repo's cursor is **opaque and signed**. It carries the feed session id, model and policy versions, a candidate snapshot watermark, and the last ordering tuple. It is not a page number.\n\nTwo details matter:\n\n- **Advance the scan position even when items are filtered out.** Otherwise a client can loop forever on deleted or hidden entries at the head of the scan.\n- **Over-fetch and refill** within a bounded CPU and read budget. Some candidates will be dropped by visibility or policy, so load more than `limit` (the repo loads `limit * 5` from the inbox)."
+    },
+    {
+     "t": "code",
+     "lang": "text",
+     "code": "GET /v1/feed?limit=50&cursor=...",
+     "caption": "Feed read API (21-social-news-feed/SOLUTION.md section 3)",
+     "file": "SYSTEM_DESIGN/system-design-examples/21-social-news-feed/SOLUTION.md"
+    }
+   ]
+  },
+  {
+   "id": "ranking",
+   "kind": "concepts",
+   "title": "Ranking",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Retrieval and ranking are separate steps. **Candidate generation** favours recall (collect plenty of possible posts); the **ranker** chooses a small final page. The repo's illustrative score combines predicted meaningful action, affinity, freshness, quality, minus seen and negative-feedback penalties. Then business rules apply: author/topic diversity, ad spacing, age safety and dedupe."
+    },
+    {
+     "t": "code",
+     "lang": "text",
+     "code": "score = w1*P(meaningful_action) + w2*affinity + w3*freshness\n        + w4*quality - w5*seen_penalty - w6*negative_feedback",
+     "caption": "Scoring shape from SOLUTION.md section 9 (weights are tuned by the product team)"
+    },
+    {
+     "t": "callout",
+     "tone": "tip",
+     "text": "Pin the model and feature-policy version for the life of a short feed session so pages do not reorder under the user. If ranking or feature services fail, serve a bounded reverse-chronological feed instead of an error.",
+     "title": "Stability and fallback"
+    }
+   ]
+  },
+  {
+   "id": "cache",
+   "kind": "concepts",
+   "title": "Caching, storage and privacy",
+   "level": "advanced",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "- **Cache only the hot head of each inbox.** The durable feed store lets you rebuild the cache; never make Redis the only copy of fan-out work.\n- **Store ids, not bodies.** Edited post data must not be duplicated across millions of inboxes; batch-hydrate instead.\n- **Partition inboxes by user and time bucket**, cap each inbox by count and age (the repo sizes 1,000 entries at 24 bytes for 100M users at about 2.4 TB).\n- **Recheck visibility at read time.** Blocks, private accounts, deletes and moderation are authoritative at the source; a stale inbox entry must never leak content."
+    },
+    {
+     "t": "expand",
+     "title": "Deletes, unfollows and rebuilds",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "Delete commits a tombstone and event, makes authoritative reads return unavailable immediately, then asynchronously cleans inboxes, search and recommendations. Unfollow stops future entries and filters old ones immediately. Every projection records the source event version and ignores older events, so an inbox can be rebuilt into a new generation from the post and graph logs, compared by counts and checksums, then switched with an atomic pointer."
+      }
+     ]
+    },
+    {
+     "t": "expand",
+     "title": "Overload behaviour",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "Prioritise post durability and active feed reads over derived fan-out. If lag rises, raise batch sizes and workers, temporarily classify large authors as read-time, shed low-value recommendation sources, and fall back to chronological ranking. Per-author quotas stop a spammer from consuming fan-out capacity, and a hot author partition must not block unrelated authors."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "failure",
+   "kind": "advanced",
+   "title": "Failure handling",
+   "level": "advanced",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "| Failure | Response |\n|---|---|\n| Outbox or log duplicates | Unique feed-entry key makes the write harmless |\n| Fan-out worker dies | Resume from the follower-page checkpoint or replay the event |\n| Fan-out delayed | Read-time author merge fills recent gaps |\n| Feed cache fails | Read the durable inbox and refill the cache |\n| Ranker or features fail | Serve chronological candidates with hard filtering |\n| Graph store uncertain | Fail closed for private content |"
+    }
+   ]
+  },
+  {
+   "id": "mistakes",
+   "kind": "mistakes",
+   "title": "Common mistakes",
+   "level": "intermediate",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Most feed bugs come from using one strategy for everyone, treating inbox rows as truth, or paginating by offset. See the interactive list below."
+    }
+   ]
+  },
+  {
+   "id": "best-practices",
+   "kind": "best-practices",
+   "title": "Best practices",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "- Keep posts and graph as the source of truth; treat inboxes as rebuildable projections.\n- Make every fan-out step idempotent (stable batch ids, unique keys, event versions).\n- Respond to the poster after the authoritative commit, not after fan-out.\n- Use a dynamic celebrity threshold and be ready to flip authors to read-time under lag.\n- Test celebrity bursts, deep pagination, kill-the-fanout-worker chaos, and races between block/delete and reads.\n- Monitor fan-out lag and amplification, oldest batch, filter/drop/refill rates, stale or deleted item exposure and hot authors."
+    }
+   ]
+  },
+  {
+   "id": "related",
+   "kind": "related",
+   "title": "Related topics",
+   "level": "beginner",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "The same push-versus-pull trade-off appears in group chat fan-out (*Chat and Presence Systems*). Inbox partitioning and projections relate to *Database Design*, and cache sizing to *Scalability and Caching*. The repo's *Comment System* example reuses signed cursors and eventually consistent counters."
+    }
+   ]
+  }
+ ],
+ "mistakes": [
+  {
+   "id": "m1",
+   "title": "Fan-out on write for everyone",
+   "wrong": "Always push each post to all followers.",
+   "why": "A celebrity with millions of followers turns one post into millions of writes, causing lag and starving other authors.",
+   "fix": "Use the hybrid: push for ordinary authors, merge celebrity streams at read time."
+  },
+  {
+   "id": "m2",
+   "title": "Treating inbox entries as the source of truth",
+   "wrong": "If a post id is in my inbox, I may see it.",
+   "why": "The author may have deleted it, or the viewer may have been blocked since fan-out.",
+   "fix": "Recheck visibility at read time and clean entries asynchronously."
+  },
+  {
+   "id": "m3",
+   "title": "Offset pagination",
+   "wrong": "Use OFFSET and LIMIT for pages.",
+   "why": "New posts shift items between pages, causing duplicates and gaps, and deep offsets are slow.",
+   "fix": "Use an opaque signed cursor containing the last ordering tuple."
+  },
+  {
+   "id": "m4",
+   "title": "Not advancing the cursor over filtered items",
+   "wrong": "Only move the cursor by the number of returned items.",
+   "why": "If the first candidates are all hidden or deleted, each request rescans them and the client may loop forever.",
+   "fix": "Advance by the candidates consumed, returned or not."
+  },
+  {
+   "id": "m5",
+   "title": "Storing post bodies in every inbox",
+   "wrong": "Copy the whole post into each follower's feed.",
+   "why": "It multiplies storage and makes edits and deletions hard to propagate.",
+   "fix": "Store compact ids (about 24 bytes) and batch-hydrate on read."
+  }
+ ],
+ "quiz": [
+  {
+   "id": "q1",
+   "type": "tf",
+   "kind": "concept",
+   "difficulty": 1,
+   "prompt": "In fan-out on write, a feed read is cheap because the feed was precomputed at publish time.",
+   "answer": true,
+   "explain": "The post id is copied to each follower's inbox when published, so a read is mostly one inbox lookup.",
+   "hint": "When is the work done?"
+  },
+  {
+   "id": "q2",
+   "type": "mcq",
+   "kind": "concept",
+   "difficulty": 1,
+   "prompt": "What is the main weakness of fan-out on write?",
+   "options": [
+    "Reads become very slow",
+    "Posts cannot be deleted",
+    "Celebrity posts cause enormous write amplification",
+    "It cannot support pagination"
+   ],
+   "answer": 2,
+   "explain": "One post by an author with millions of followers becomes millions of inbox writes.",
+   "wrong": {
+    "0": "Reads are the cheap side of fan-out on write.",
+    "1": "Deletes are handled with tombstones and async cleanup.",
+    "3": "Pagination works with cursors on any strategy."
+   },
+   "hint": "Think of an account with 50 million followers."
+  },
+  {
+   "id": "q3",
+   "type": "mcq",
+   "kind": "concept",
+   "difficulty": 1,
+   "prompt": "Which is the source of truth in the repo's feed design?",
+   "options": [
+    "Posts and follow edges",
+    "The feed inbox entries",
+    "The Redis feed cache",
+    "The ranker's score table"
+   ],
+   "answer": 0,
+   "explain": "Posts and graph edges are authoritative; FeedEntry is a disposable, rebuildable projection.",
+   "wrong": {
+    "1": "Inboxes can be rebuilt from posts and the graph.",
+    "2": "The cache holds only a hot head and can be refilled from the durable store.",
+    "3": "Scores are derived at read time."
+   },
+   "hint": "What can be rebuilt from what?"
+  },
+  {
+   "id": "q4",
+   "type": "mcq",
+   "kind": "code",
+   "difficulty": 2,
+   "prompt": "Using get_feed from this lesson, what does page 2 contain when the cursor is the last item of page 1 (limit=3)?",
+   "code": {
+    "lang": "python",
+    "code": "items = [(5,'p5'), (4,'p4'), (3,'p3'), (2,'p2'), (1,'p1')]\npage1 = items[:3]\ncursor = page1[-1]\npage2 = [it for it in items if it < cursor][:3]\nprint(page2)"
+   },
+   "options": [
+    "[(3, 'p3'), (2, 'p2'), (1, 'p1')]",
+    "[(2, 'p2'), (1, 'p1')]",
+    "[(1, 'p1')]",
+    "[(5, 'p5'), (4, 'p4')]"
+   ],
+   "answer": 1,
+   "explain": "Items strictly smaller than (3, 'p3') are (2, 'p2') and (1, 'p1').",
+   "wrong": {
+    "0": "That would include the cursor item itself, duplicating p3.",
+    "2": "(2, 'p2') is also older than the cursor.",
+    "3": "Those are newer than the cursor and were on page 1."
+   },
+   "hint": "The comparison is strict."
+  },
+  {
+   "id": "q5",
+   "type": "mcq",
+   "kind": "debug",
+   "difficulty": 2,
+   "prompt": "Users report seeing the same post twice when scrolling while friends post. What is the bug?",
+   "code": {
+    "lang": "python",
+    "code": "def page(user, page_number, size=20):\n    rows = feed_rows(user)           # newest first\n    start = page_number * size\n    return rows[start:start + size]"
+   },
+   "options": [
+    "The page size is too small",
+    "rows should be sorted oldest first",
+    "The function should return all rows",
+    "Offset pagination shifts when new rows are inserted at the head"
+   ],
+   "answer": 3,
+   "explain": "A new row at the head moves every later row down by one, so the last item of page N reappears at the start of page N+1. Use a cursor on the ordering tuple.",
+   "wrong": {
+    "0": "Any page size has the same problem.",
+    "1": "Sort direction does not change the shifting.",
+    "2": "Returning everything defeats pagination and does not scale."
+   },
+   "hint": "What happens to row indexes when a row is inserted at the front?"
+  },
+  {
+   "id": "q6",
+   "type": "multi",
+   "kind": "concept",
+   "difficulty": 2,
+   "prompt": "Which are reasons to store only ids in inbox entries and hydrate post bodies on read? Select all that apply.",
+   "options": [
+    "Edits do not need to be copied into millions of inboxes",
+    "Entries are small (about 24 bytes), so inboxes are cheap",
+    "It lets deleted posts be hidden immediately at read time",
+    "It removes the need for a post database"
+   ],
+   "answer": [
+    0,
+    1,
+    2
+   ],
+   "explain": "Ids keep entries compact, avoid duplicated edits, and hydration is the point where current visibility is enforced.",
+   "wrong": {
+    "3": "Hydration reads from the post store, which remains the source of truth."
+   },
+   "hint": "What would an edit require if bodies were copied?"
+  },
+  {
+   "id": "q7",
+   "type": "mcq",
+   "kind": "scenario",
+   "difficulty": 2,
+   "prompt": "A user follows 300 accounts, one of which has 40 million followers. Under the hybrid model, where does that celebrity's post appear in the user's feed?",
+   "options": [
+    "Merged at read time from the celebrity's recent-post stream",
+    "Written into the user's inbox on publish",
+    "It does not appear at all",
+    "Only after the user refreshes three times"
+   ],
+   "answer": 0,
+   "explain": "Celebrities are not fanned out; the read path k-way merges their recent author streams with the inbox.",
+   "wrong": {
+    "1": "That is fan-out on write, which the hybrid avoids for large authors.",
+    "2": "The user follows them, so their posts are candidates.",
+    "3": "Refresh count is irrelevant to candidate merging."
+   },
+   "hint": "Which side takes the cost for celebrities?"
+  },
+  {
+   "id": "q8",
+   "type": "short",
+   "kind": "concept",
+   "difficulty": 2,
+   "prompt": "In the repo's candidate merge, which pair of fields is used as the ordering tuple to break ties deterministically?",
+   "accept": [
+    "created_at",
+    "(created_at, post_id)"
+   ],
+   "modelAnswer": "(created_at, post_id)",
+   "explain": "The k-way merge of author streams uses (created_at, post_id) so equal timestamps still have one stable order.",
+   "hint": "A time and a unique id."
+  },
+  {
+   "id": "q9",
+   "type": "tf",
+   "kind": "concept",
+   "difficulty": 3,
+   "prompt": "If the ranking service is down, the feed API should return an error rather than risk showing unranked content.",
+   "answer": false,
+   "explain": "The repo serves a bounded reverse-chronological feed with hard filtering instead of failing.",
+   "hint": "Which is worse for users, an unranked page or an empty one?"
+  },
+  {
+   "id": "q10",
+   "type": "mcq",
+   "kind": "scenario",
+   "difficulty": 3,
+   "prompt": "The first 50 inbox candidates for a user are all deleted posts. The server returns an empty page and the same cursor each time. What is the fix?",
+   "options": [
+    "Increase the page limit to 500",
+    "Delete the cursor and restart from the top",
+    "Disable visibility checks",
+    "Advance the candidate scan position past consumed candidates even when they are filtered, and refill within a budget"
+   ],
+   "answer": 3,
+   "explain": "The cursor must move over everything scanned, returned or not; otherwise the client loops on the same dead entries.",
+   "wrong": {
+    "0": "A bigger limit only delays the same loop if dead entries are many.",
+    "1": "Restarting from the top reproduces the same dead entries.",
+    "2": "Visibility checks are required for privacy and correctness."
+   },
+   "hint": "What does the cursor currently track?"
+  }
+ ],
+ "exercises": [
+  {
+   "id": "e1",
+   "title": "Count the fan-out writes",
+   "difficulty": 1,
+   "kind": "concept",
+   "objective": "Quantify write amplification.",
+   "concepts": [
+    "fan-out",
+    "capacity"
+   ],
+   "statement": "An ordinary author with 300 followers posts 5 times a day. A celebrity with 20 million followers posts 5 times a day. How many inbox writes per day does each cause under fan-out on write, and under the hybrid (assume the celebrity is read-time)?",
+   "hints": [
+    "Writes = posts x followers.",
+    "Under hybrid the celebrity is not copied."
+   ],
+   "expected": "1,500 for the ordinary author; 100,000,000 for the celebrity under pure push; 0 inbox writes under hybrid.",
+   "checklist": [
+    "Multiplied posts by followers",
+    "Stated the hybrid effect",
+    "Noted the read-time cost moves to followers' reads"
+   ],
+   "solution": [
+    {
+     "t": "md",
+     "text": "Ordinary: 5 x 300 = 1,500. Celebrity under pure push: 5 x 20,000,000 = 100,000,000 inbox writes per day from one account. Under hybrid the celebrity causes 0 inbox writes (only the author stream is updated), and followers pay a small k-way merge at read time."
+    }
+   ],
+   "explanation": "This is the repo's key trade-off: write fan-out explodes for celebrities; the hybrid moves that cost to a bounded read-time merge.",
+   "extra": "How would you pick the threshold dynamically?"
+  },
+  {
+   "id": "e2",
+   "title": "Add a mute filter to the model",
+   "difficulty": 2,
+   "kind": "implementation",
+   "objective": "Apply visibility at read time.",
+   "concepts": [
+    "visibility",
+    "read-time filter",
+    "cursor"
+   ],
+   "statement": "Extend `get_feed` from the lesson with a `muted` set of authors. Muted authors' posts must not appear, but the cursor must still advance past them. Posts need an author, so change the stored tuples to `(created_at, post_id, author)` and show it with a small test.",
+   "starter": {
+    "lang": "python",
+    "code": "def get_feed(items, muted, cursor=None, limit=3):\n    # items: list of (created_at, post_id, author), newest first\n    # return (page, next_cursor)\n    pass"
+   },
+   "hints": [
+    "Skip muted items but remember the last item you scanned.",
+    "Return the last scanned item as the next cursor, not just the last returned one."
+   ],
+   "expected": "A page without muted authors and a cursor that moves past them.",
+   "checklist": [
+    "Muted posts are filtered",
+    "The cursor advances over filtered items",
+    "Second page continues correctly"
+   ],
+   "solution": [
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "def get_feed(items, muted, cursor=None, limit=3):\n    page, last_scanned = [], cursor\n    for item in items:\n        if cursor is not None and item[:2] >= cursor:\n            continue\n        last_scanned = item[:2]\n        if item[2] in muted:\n            continue\n        page.append(item)\n        if len(page) == limit:\n            break\n    return page, last_scanned\n\nitems = [(5, 'p5', 'm'), (4, 'p4', 'm'), (3, 'p3', 'a'), (2, 'p2', 'b'), (1, 'p1', 'a')]\npage, cur = get_feed(items, muted={'m'}, limit=2)\nassert [p[1] for p in page] == ['p3', 'p2']\npage2, _ = get_feed(items, muted={'m'}, cursor=cur, limit=2)\nassert [p[1] for p in page2] == ['p1']\nprint('ok')"
+    }
+   ],
+   "explanation": "The cursor tracks scan progress, matching the repo's rule to advance even over filtered entries. Returning only the last returned item would rescan the muted items.",
+   "extra": "What happens if every remaining item is filtered? Add a scan budget."
+  },
+  {
+   "id": "e3",
+   "title": "Fan-out is lagging",
+   "difficulty": 3,
+   "kind": "scenario",
+   "objective": "Reason about overload using the repo's playbook.",
+   "concepts": [
+    "backpressure",
+    "hybrid",
+    "observability"
+   ],
+   "statement": "A celebrity-adjacent author with 800,000 followers posts and your fan-out queue lag climbs to 10 minutes. Followers complain they do not see ordinary friends' posts either. What do you check and what actions do you take, in order?",
+   "hints": [
+    "Which metrics show fan-out lag and amplification?",
+    "What can be moved from write time to read time?",
+    "Remember fairness between authors."
+   ],
+   "expected": "Reclassify the author to read-time, scale workers, protect other authors, and verify read-time merge fills gaps.",
+   "checklist": [
+    "Named lag metrics",
+    "Moved the author to read-time",
+    "Protected other authors from head-of-line blocking"
+   ],
+   "solution": [
+    {
+     "t": "md",
+     "text": "1. Check fan-out lag, oldest batch and amplification by author; confirm the 800k author dominates.\n2. Temporarily classify that author as read-time (the repo allows this under lag), so followers get the posts via the read-time merge.\n3. Raise batch sizes and workers; use fair queues so one hot author partition cannot block unrelated authors.\n4. Shed low-value recommendation sources and fall back to chronological ranking if reads are slow.\n5. After lag drains, verify via reconciliation that expected entries exist or are supplied on read."
+    }
+   ],
+   "explanation": "The repo's overload order: protect post durability and feed reads, then derived fan-out.",
+   "extra": "How would you backfill the author's posts into inboxes later, if at all?"
+  },
+  {
+   "id": "e4",
+   "title": "Debug a leaking feed",
+   "difficulty": 2,
+   "kind": "debug",
+   "objective": "Find a visibility bug.",
+   "concepts": [
+    "read-time authorization",
+    "deletion"
+   ],
+   "statement": "After an author deletes a post, some followers still see it for several minutes. The feed API reads the inbox, hydrates from a cache of post bodies and returns it. Find the two defects and fix the flow.",
+   "hints": [
+    "Which store is authoritative for deleted state?",
+    "What does the repo call the check that happens at read time?"
+   ],
+   "expected": "Authoritative visibility check at read time and cache invalidation on delete.",
+   "checklist": [
+    "Read-time `visibleNow` style check added",
+    "Delete invalidates caches",
+    "Inbox cleanup is async only"
+   ],
+   "solution": [
+    {
+     "t": "md",
+     "text": "Defect 1: no read-time visibility check; inbox entries and cached bodies are trusted. Fix: before returning, check post state, audience, follow, blocks, mute and moderation (the repo's `visibleNow`). Defect 2: the delete does not invalidate the body cache. Fix: the delete commits a tombstone and event, invalidates caches, and the asynchronous cleanup removes inbox entries later. Authoritative reads return unavailable immediately and the feed omits the post and refills."
+    }
+   ],
+   "explanation": "Inbox entries are derived data; correctness comes from the authoritative recheck.",
+   "extra": "What is the leakage window for a cache with a 60 s TTL if you do not invalidate?"
+  }
+ ],
+ "interview": [
+  {
+   "id": "i1",
+   "level": 1,
+   "type": "conceptual",
+   "question": "Explain fan-out on write versus fan-out on read for a news feed.",
+   "hint": "When does the work happen?",
+   "answer": "Fan-out on write copies a post id into every follower's inbox at publish time, giving cheap reads but high write cost that grows with follower count. Fan-out on read stores the post once and builds the feed at request time by pulling from followed authors, giving cheap writes but slow reads. Most systems combine them.",
+   "keyPoints": [
+    "Push versus pull",
+    "Read cost versus write cost",
+    "Celebrity problem",
+    "Hybrid"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Fan-out on write is always better because reads are more common.",
+     "why": "Reads dominate, but celebrities make pure push explode."
+    }
+   ],
+   "followups": [
+    {
+     "q": "What does the repo do for MVP?",
+     "a": "Chronological fan-out on read, then add ordinary-author fan-out later."
+    },
+    {
+     "q": "Which numbers show reads dominate?",
+     "a": "About 231K reads/s versus 5.8K writes/s in the repo's estimate."
+    }
+   ]
+  },
+  {
+   "id": "i2",
+   "level": 2,
+   "type": "scenario",
+   "question": "Design a news feed for 100M daily users.",
+   "hint": "Capacity, source of truth, fan-out, read path.",
+   "answer": "Posts and graph are the source of truth; inbox entries are rebuildable. Publish transactionally with an outbox; an async planner fans out ordinary authors to follower shards in batches, while celebrity posts go to an author stream. Reads gather candidates from inbox, celebrity streams and recommendations, dedupe, rank, apply read-time visibility, hydrate, and return a signed cursor. Cache the hot head of inboxes only. Add idempotency, backpressure and a chronological fallback.",
+   "keyPoints": [
+    "Capacity numbers",
+    "Hybrid fan-out",
+    "Source of truth versus projection",
+    "Signed cursors",
+    "Read-time visibility",
+    "Fallbacks"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Store the feed in Redis only.",
+     "why": "Redis would be the only copy of fan-out work; it must be rebuildable from durable stores."
+    }
+   ],
+   "followups": [
+    {
+     "q": "How do you rebuild an inbox?",
+     "a": "Replay post and graph logs into a new generation, compare counts or checksums, then switch the pointer atomically."
+    },
+    {
+     "q": "How do you keep fan-out idempotent?",
+     "a": "Stable batch ids and a unique (user, post, reason) key with version checks."
+    }
+   ]
+  },
+  {
+   "id": "i3",
+   "level": 2,
+   "type": "conceptual",
+   "question": "Why not use OFFSET pagination for a feed?",
+   "hint": "What changes between page loads?",
+   "answer": "New items shift offsets, so users see duplicates or miss items, and deep offsets scan and discard many rows. Use a cursor containing the last ordering tuple. In the repo it is opaque and signed and also carries session, model and watermark information. Also advance it past filtered candidates.",
+   "keyPoints": [
+    "Offsets shift",
+    "Deep offsets are slow",
+    "Cursor on ordering tuple",
+    "Signed and opaque",
+    "Advance over filtered items"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Cursor by timestamp alone.",
+     "why": "Equal timestamps can skip or repeat items; add a unique id as tie-breaker."
+    }
+   ],
+   "followups": [
+    {
+     "q": "Why sign the cursor?",
+     "a": "So clients cannot tamper with it to read others' sessions or abuse internal state."
+    }
+   ]
+  },
+  {
+   "id": "i4",
+   "level": 3,
+   "type": "scenario",
+   "question": "A celebrity posts and the feed pipeline falls behind. How does your design degrade?",
+   "hint": "Move cost from write to read, and protect others.",
+   "answer": "The planner does not fan out celebrities, so they should not cause lag; if a large-but-not-celebrity author does, reclassify them to read-time, scale workers, use fair queues so hot partitions do not block others, shed recommendation sources, and fall back to chronological. Read-time merge fills recent gaps.",
+   "keyPoints": [
+    "Dynamic threshold",
+    "Fair queues",
+    "Read-time fill",
+    "Shed low-value work",
+    "Metrics"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Drop fan-out for everyone.",
+     "why": "That punishes ordinary authors; only large or lagging ones need to move to read time."
+    }
+   ],
+   "followups": [
+    {
+     "q": "What metrics would you watch?",
+     "a": "Fan-out lag and amplification, oldest batch, hot authors, filter and refill rates."
+    }
+   ]
+  },
+  {
+   "id": "i5",
+   "level": 3,
+   "type": "debugging",
+   "question": "Users occasionally see content from someone who just blocked them. Where do you look?",
+   "hint": "Where is the privacy check?",
+   "answer": "Check whether visibility is enforced at read time with both-direction blocks, mute, audience and moderation, rather than trusted from the inbox. Check graph staleness, cache TTLs for decisions (should be brief and versioned), and whether the graph store being uncertain fails closed for private content. Add a privacy test that races block with reads.",
+   "keyPoints": [
+    "Read-time authoritative check",
+    "Short, versioned caching",
+    "Fail closed on uncertainty",
+    "Races in tests"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Remove the entry from the inbox on block.",
+     "why": "Async cleanup will always lag; the read-time check is the guarantee."
+    }
+   ],
+   "followups": [
+    {
+     "q": "How do you test it?",
+     "a": "Race block or delete operations with reads and assert no content appears after authoritative revocation."
+    }
+   ]
+  }
+ ],
+ "flashcards": [
+  {
+   "id": "f1",
+   "kind": "definition",
+   "front": "Fan-out on write",
+   "back": "Copy each new post's id into every follower's inbox at publish time."
+  },
+  {
+   "id": "f2",
+   "kind": "concept",
+   "front": "Hybrid fan-out rule",
+   "back": "Push for ordinary authors; merge celebrity author streams at read time. The threshold is dynamic."
+  },
+  {
+   "id": "f3",
+   "kind": "concept",
+   "front": "Source of truth in the feed design?",
+   "back": "Posts and follow edges. FeedEntry inboxes are disposable, rebuildable projections."
+  },
+  {
+   "id": "f4",
+   "kind": "concept",
+   "front": "Why store ids in inboxes?",
+   "back": "Entries stay compact (about 24 bytes) and edits or deletes need not be copied; hydrate in batches."
+  },
+  {
+   "id": "f5",
+   "kind": "concept",
+   "front": "Why cursors instead of offsets?",
+   "back": "New items shift offsets; a cursor on the last ordering tuple stays stable."
+  },
+  {
+   "id": "f6",
+   "kind": "concept",
+   "front": "Cursor pitfall with filtered items?",
+   "back": "Advance the scan position even for filtered candidates or the client can loop."
+  },
+  {
+   "id": "f7",
+   "kind": "concept",
+   "front": "If the ranker fails?",
+   "back": "Serve a bounded reverse-chronological feed with hard filtering."
+  },
+  {
+   "id": "f8",
+   "kind": "concept",
+   "front": "Read/write ratio in the repo's estimate?",
+   "back": "About 231K reads/s versus 5.8K writes/s, roughly 40 to 1."
+  },
+  {
+   "id": "f9",
+   "kind": "definition",
+   "front": "Candidate generation vs ranking",
+   "back": "Generation collects many possible posts (recall); ranking picks the small final page."
+  }
+ ]
+}

@@ -1,0 +1,1544 @@
+{
+  "id": "interview-backend-concepts",
+  "summary": "The backend concepts interviewers probe: REST and status codes, authn vs authz, indexing, caching, load balancing, ACID and isolation levels, and web security, with runnable examples.",
+  "minutes": 55,
+  "tags": [
+    "REST",
+    "authentication",
+    "indexing",
+    "caching",
+    "load balancing",
+    "transactions",
+    "ACID",
+    "security",
+    "interview"
+  ],
+  "sources": [
+    {
+      "path": "Interview_PREP/README.md",
+      "note": "Backend Development: API development, optimization techniques, transaction management, security best practices; Common Questions; Interview practice loop"
+    },
+    {
+      "path": "Interview_PREP/InterviewLog.md",
+      "note": "A real interview log (VoerEir, Python/Linux/MySQL) including the second-highest-marks SQL question"
+    }
+  ],
+  "recap": {
+    "summary": "Backend interviews test whether you can explain how an API behaves under retries, load and attack. Know the HTTP method semantics, authentication versus authorization, when an index or a cache helps and costs, what ACID and isolation levels guarantee, and how to block injection, XSS and CSRF.",
+    "keyPoints": [
+      "GET is safe; PUT and DELETE are idempotent; POST is neither, so make it retry-safe with an idempotency key.",
+      "401 means not authenticated; 403 means authenticated but not allowed.",
+      "An index speeds reads on the indexed columns but costs storage and slows writes; confirm use with EXPLAIN.",
+      "A composite index (a, b) serves queries on a or on a and b, not on b alone; functions on the column and a leading wildcard defeat the index.",
+      "Cache-aside: read the cache, on a miss read the database and fill the cache; invalidate on writes; add TTL and stampede protection.",
+      "ACID: atomicity, consistency, isolation, durability. Stronger isolation prevents more anomalies but reduces concurrency.",
+      "Prevent SQL injection with parameterised queries, XSS with output encoding and CSP, CSRF with SameSite cookies and anti-CSRF tokens.",
+      "Atomic conditional updates (`SET qty = qty - 1 WHERE qty > 0`) avoid check-then-act races."
+    ],
+    "definitions": [
+      {
+        "term": "Idempotent",
+        "meaning": "Repeating the request has the same intended effect as sending it once."
+      },
+      {
+        "term": "Cache-aside",
+        "meaning": "The application checks the cache first and loads from the database on a miss, then stores the result in the cache."
+      },
+      {
+        "term": "Transaction",
+        "meaning": "A group of operations that succeed or fail together."
+      },
+      {
+        "term": "Isolation level",
+        "meaning": "How much one transaction can see of the uncommitted or concurrent changes of others."
+      },
+      {
+        "term": "Parameterised query",
+        "meaning": "A query where user input is sent separately from the SQL text, so it is never parsed as SQL."
+      }
+    ]
+  },
+  "sections": [
+    {
+      "id": "intro",
+      "kind": "intro",
+      "title": "What the repo covers",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Two files feed this lesson.\n\n- `Interview_PREP/README.md` has a **Backend Development** part with short notes: RESTful principles, CRUD, authentication and authorization, database indexing, caching, load balancing, ACID, isolation levels, input validation and XSS/CSRF. It also has a **Common Questions** section with a 'Tell me something about yourself' answer.\n- `Interview_PREP/InterviewLog.md` is a log of a real interview (VoerEir, 19/04/2024; Python, Linux, MySQL) with the questions asked and the answers written afterwards.\n\nThe README notes are bullets, so this lesson expands each into how it works and what to say in an interview. Where I go beyond the repo's wording the text says so, and every code block was executed."
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "text": "Sections marked *repo* are anchored in those two files; sections marked *supplement* are added background. Database behaviour that I tested myself (MySQL 8.0.46) is called out as such; behaviour I did not test is attributed to the vendor documentation or marked as unverified.",
+          "title": "How to read this lesson"
+        }
+      ]
+    },
+    {
+      "id": "why",
+      "kind": "why",
+      "title": "Why interviewers ask this",
+      "level": "beginner",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Backend questions check **judgement under failure**: what happens when a client retries, two users act at once, a cache goes stale, or an attacker sends hostile input. Memorised definitions are not enough; the follow-up is nearly always 'what breaks?'\n\nA good answer has three parts: the **definition**, the **trade-off**, and **how you would verify it** (for example `EXPLAIN` for an index, or a test with two concurrent requests)."
+        },
+        {
+          "t": "reveal",
+          "prompt": "A mobile client times out on `POST /orders` and automatically retries. The first request actually succeeded. What can go wrong, and what would you add?",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "The retry creates a **duplicate order**, because POST is not idempotent. Add an `Idempotency-Key` header: the server stores the first result under the key and returns it for repeats. The idempotency-key code in the next section shows the idea."
+            }
+          ],
+          "hint": "Is POST safe to repeat?"
+        }
+      ]
+    },
+    {
+      "id": "api",
+      "kind": "concepts",
+      "title": "API design: REST, CRUD and auth",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The repo's note: REST is an architectural style with **stateless communication, resource identification and uniform interfaces**. It adds the practical rule set: nouns for resources (`/users/42`), HTTP methods for actions, meaningful status codes, and idempotency where the method promises it. **CRUD** (Create, Read, Update, Delete) maps onto POST, GET, PUT or PATCH, and DELETE."
+        },
+        {
+          "t": "compare",
+          "title": "HTTP method semantics",
+          "columns": [
+            "GET",
+            "POST",
+            "PUT",
+            "DELETE"
+          ],
+          "rows": [
+            {
+              "label": "Typical use",
+              "cells": [
+                "Read a resource",
+                "Create a resource or trigger an action",
+                "Replace a resource",
+                "Remove a resource"
+              ]
+            },
+            {
+              "label": "Safe (no state change)?",
+              "cells": [
+                "Yes",
+                "No",
+                "No",
+                "No"
+              ]
+            },
+            {
+              "label": "Idempotent?",
+              "cells": [
+                "Yes",
+                "No",
+                "Yes",
+                "Yes"
+              ]
+            },
+            {
+              "label": "Typical success code",
+              "cells": [
+                "200",
+                "201 Created (with a Location header)",
+                "200 or 204",
+                "204 or 200"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "md",
+          "text": "Status codes to know cold: `200` OK, `201` Created, `204` No Content, `400` Bad Request, `401` Unauthorized (really 'unauthenticated'), `403` Forbidden, `404` Not Found, `409` Conflict, `422` Unprocessable Entity, `429` Too Many Requests, `500` Internal Server Error, `503` Service Unavailable. (Beyond the repo note; these are standard HTTP semantics.)"
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "store = {}\n\ndef put_user(uid, data):             # PUT /users/{id}: replace the whole resource\n    store[uid] = dict(data)\n    return 200\n\nnext_id = {\"n\": 1}\ndef post_user(data):                 # POST /users: the server chooses the id\n    uid = next_id[\"n\"]\n    next_id[\"n\"] += 1\n    store[uid] = dict(data)\n    return 201, uid\n\nput_user(7, {\"name\": \"Asha\"})\nput_user(7, {\"name\": \"Asha\"})        # a client retry\nprint(len(store))                    # 1  -> PUT is idempotent\n\npost_user({\"name\": \"Ben\"})\npost_user({\"name\": \"Ben\"})           # a client retry\nprint(len(store))                    # 3  -> POST created a duplicate\n\n# Making POST safe to retry: remember the result for an Idempotency-Key\nresults = {}\ndef create_order(key, payload):\n    if key in results:\n        return results[key]          # same key: return the first result\n    order = {\"id\": len(results) + 1, \"payload\": payload}\n    results[key] = order\n    return order\n\nfirst = create_order(\"k-1\", {\"sku\": \"X\"})\nsecond = create_order(\"k-1\", {\"sku\": \"X\"})\nprint(first is second, len(results))   # True 1",
+          "caption": "PUT is naturally idempotent; POST needs an idempotency key to be retry-safe"
+        },
+        {
+          "t": "diagram",
+          "title": "What a request goes through",
+          "direction": "TB",
+          "nodes": [
+            {
+              "id": "req",
+              "label": "Request",
+              "detail": "A request arrives with credentials such as a session cookie or a bearer token.",
+              "group": "start"
+            },
+            {
+              "id": "authn",
+              "label": "Authenticate",
+              "detail": "Who are you? Failure returns 401.",
+              "group": "auth"
+            },
+            {
+              "id": "authz",
+              "label": "Authorize",
+              "detail": "Are you allowed to do this to this resource? Failure returns 403.",
+              "group": "auth"
+            },
+            {
+              "id": "valid",
+              "label": "Validate input",
+              "detail": "Is the input well formed and in range? Failure returns 400 or 422.",
+              "group": "input"
+            },
+            {
+              "id": "logic",
+              "label": "Business logic",
+              "detail": "The actual work, usually inside a database transaction.",
+              "group": "work"
+            },
+            {
+              "id": "resp",
+              "label": "Response",
+              "detail": "A status code plus a body. Errors should not leak internals.",
+              "group": "end"
+            }
+          ],
+          "edges": [
+            [
+              "req",
+              "authn"
+            ],
+            [
+              "authn",
+              "authz",
+              "ok"
+            ],
+            [
+              "authz",
+              "valid",
+              "ok"
+            ],
+            [
+              "valid",
+              "logic",
+              "ok"
+            ],
+            [
+              "logic",
+              "resp"
+            ]
+          ]
+        },
+        {
+          "t": "md",
+          "text": "**Authentication** proves who the caller is; **authorization** decides what that caller may do. The repo's two bullets say exactly this and link to a separate notes repository for details."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "users = {\n    \"tok-alice\": {\"id\": 1, \"role\": \"admin\"},\n    \"tok-bob\": {\"id\": 2, \"role\": \"user\"},\n}\n\ndef handle(token, needs_role):\n    user = users.get(token)          # AUTHENTICATION: who are you?\n    if user is None:\n        return 401                   # not authenticated (missing or bad credentials)\n    if user[\"role\"] != needs_role:   # AUTHORIZATION: are you allowed?\n        return 403                   # authenticated, but forbidden\n    return 200\n\nprint(handle(None, \"admin\"))         # 401\nprint(handle(\"tok-bob\", \"admin\"))    # 403\nprint(handle(\"tok-alice\", \"admin\"))  # 200",
+          "caption": "Authentication failure is 401; authorization failure is 403"
+        },
+        {
+          "t": "reveal",
+          "prompt": "Why is PUT idempotent but POST not, given that both change data?",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "PUT names the target (`/users/7`) and **replaces** it with the supplied state, so sending it twice leaves the same final state. POST usually lets the server choose what to create, so each call can create another resource."
+            }
+          ],
+          "hint": "What is the state after sending the same request twice?"
+        }
+      ]
+    },
+    {
+      "id": "indexing",
+      "kind": "how",
+      "title": "Database indexing",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The repo's note: an index speeds up data retrieval; common types are B-tree, hash and full-text; indexes cost storage and make writes slower, so choose them from measured query patterns and verify with the planner. In short: **an index is a sorted lookup structure that lets the database jump to rows instead of scanning the whole table.**"
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import sqlite3\n\nc = sqlite3.connect(\":memory:\")\nc.execute(\"CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT, name TEXT)\")\nc.executemany(\"INSERT INTO users (email, name) VALUES (?, ?)\",\n              [(f\"u{i}@x.io\", f\"n{i}\") for i in range(1000)])\n\ndef plan():\n    row = c.execute(\"EXPLAIN QUERY PLAN SELECT name FROM users WHERE email = ?\",\n                    (\"u5@x.io\",)).fetchall()[0]\n    return row[-1]\n\nprint(plan())                        # SCAN users            (reads every row)\nc.execute(\"CREATE INDEX idx_users_email ON users(email)\")\nprint(plan())                        # SEARCH users USING INDEX idx_users_email (email=?)",
+          "caption": "EXPLAIN QUERY PLAN in SQLite shows the plan change from a full scan to an index search"
+        },
+        {
+          "t": "compare",
+          "title": "When does a B-tree index help? (tested on MySQL 8.0.46, InnoDB)",
+          "columns": [
+            "Index used to seek?",
+            "What I observed with EXPLAIN"
+          ],
+          "rows": [
+            {
+              "label": "Index on (last_name, first_name); WHERE last_name = ? AND first_name = ?",
+              "cells": [
+                "Yes",
+                "Index lookup (type ref), about 10 rows examined"
+              ]
+            },
+            {
+              "label": "Same index; WHERE last_name = ?",
+              "cells": [
+                "Yes",
+                "Index lookup (ref): the leftmost prefix is enough"
+              ]
+            },
+            {
+              "label": "Same index; WHERE first_name = ?",
+              "cells": [
+                "No",
+                "Index scanned in full (type index, about 4,859 rows): no seek"
+              ]
+            },
+            {
+              "label": "Index on email; WHERE email LIKE 'e12%'",
+              "cells": [
+                "Yes",
+                "Range scan on the index"
+              ]
+            },
+            {
+              "label": "Index on email; WHERE email LIKE '%12@x.io'",
+              "cells": [
+                "No",
+                "Full table scan (type ALL): leading wildcard"
+              ]
+            },
+            {
+              "label": "Index on email; WHERE UPPER(email) = ?",
+              "cells": [
+                "No",
+                "Full table scan: a function on the column hides the index"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "text": "That table comes from a 5,000-row test table I created in a throwaway MySQL 8.0.46 server. Planner choices depend on table size, statistics and version, so always run EXPLAIN on your own data. Other engines can differ in detail.",
+          "title": "Verification note"
+        },
+        {
+          "t": "reveal",
+          "prompt": "A table has an index on `(last_name, first_name)`. Which of these use it as a seek: `WHERE last_name='A'`, `WHERE first_name='B'`, `WHERE last_name='A' AND first_name='B'`?",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "The first and third. A composite index is sorted by `last_name`, then `first_name` within each last name, so you can only seek from the **leftmost** column onwards. A filter on `first_name` alone cannot seek."
+            }
+          ],
+          "hint": "Think of a phone book sorted by last name, then first name."
+        }
+      ]
+    },
+    {
+      "id": "scaling",
+      "kind": "how",
+      "title": "Caching and load balancing",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The repo's caching note lists in-memory, CDN and browser caching, and the topics to be ready for: **cache-aside, TTL selection, invalidation, stampede prevention** and the stale-data consistency trade-off. Its load balancing note says it spreads traffic across servers so none is overwhelmed."
+        },
+        {
+          "t": "stepper",
+          "title": "Cache-aside read and write paths",
+          "diagram": {
+            "direction": "LR",
+            "nodes": [
+              {
+                "id": "client",
+                "label": "Client",
+                "detail": "Sends a read or write request.",
+                "group": "edge"
+              },
+              {
+                "id": "app",
+                "label": "App server",
+                "detail": "Runs the cache-aside logic.",
+                "group": "app"
+              },
+              {
+                "id": "cache",
+                "label": "Cache (e.g. Redis)",
+                "detail": "Fast, in-memory, disposable copy of hot data.",
+                "group": "store"
+              },
+              {
+                "id": "db",
+                "label": "Database",
+                "detail": "The durable source of truth.",
+                "group": "store"
+              }
+            ],
+            "edges": [
+              [
+                "client",
+                "app"
+              ],
+              [
+                "app",
+                "cache",
+                "1. check"
+              ],
+              [
+                "app",
+                "db",
+                "2. on miss"
+              ],
+              [
+                "db",
+                "cache",
+                "3. fill"
+              ]
+            ]
+          },
+          "steps": [
+            {
+              "title": "Read: cache hit",
+              "text": "The app asks the cache first. If the key is there and not expired, return it. The database is never touched.",
+              "highlight": [
+                "app",
+                "cache"
+              ]
+            },
+            {
+              "title": "Read: cache miss",
+              "text": "The key is missing or expired, so the app reads the database, which is the source of truth.",
+              "highlight": [
+                "app",
+                "cache",
+                "db"
+              ]
+            },
+            {
+              "title": "Fill the cache",
+              "text": "The app stores the loaded value in the cache with a TTL, so the next reader gets a hit.",
+              "highlight": [
+                "app",
+                "cache"
+              ]
+            },
+            {
+              "title": "Write path",
+              "text": "On a write, update the database first, then delete (invalidate) the cached key so readers reload fresh data.",
+              "highlight": [
+                "app",
+                "db",
+                "cache"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "class Clock:                         # injectable clock so the demo is deterministic\n    def __init__(self):\n        self.t = 0.0\n    def now(self):\n        return self.t\n\nclock = Clock()\ndb_reads = []\n\ndef db_get(key):                     # stands in for a slow database read\n    db_reads.append(key)\n    return f\"value-of-{key}\"\n\ncache = {}                           # key -> (value, expires_at)\n\ndef get(key, ttl=60):                # cache-aside read path\n    hit = cache.get(key)\n    if hit and hit[1] > clock.now():\n        return hit[0]                # hit: skip the database\n    value = db_get(key)              # miss or expired: load from the source of truth\n    cache[key] = (value, clock.now() + ttl)\n    return value\n\ndef invalidate(key):                 # call this after you WRITE the database\n    cache.pop(key, None)\n\nget(\"a\"); get(\"a\")                   # 1 database read, 1 cache hit\nclock.t = 61                         # the TTL passes\nget(\"a\")                             # expired: second database read\ninvalidate(\"a\")\nget(\"a\")                             # invalidated: third database read\nprint(len(db_reads))                 # 3",
+          "caption": "Cache-aside with a TTL and explicit invalidation, using a fake clock"
+        },
+        {
+          "t": "expand",
+          "title": "Cache stampede and staleness",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "When a hot key expires, many requests miss at once and hit the database together: a **stampede**. Mitigations: add random jitter to TTLs so keys do not expire together, let one request rebuild the value while others wait (single-flight or a lock), or serve a slightly stale value while refreshing in the background. The consistency trade-off: with cache-aside, readers can see old data until the TTL passes or the key is invalidated, so pick a TTL that matches how stale the business can tolerate."
+            }
+          ]
+        },
+        {
+          "t": "compare",
+          "title": "Load-balancing strategies",
+          "columns": [
+            "Round robin",
+            "Least connections",
+            "IP hash"
+          ],
+          "rows": [
+            {
+              "label": "How it picks",
+              "cells": [
+                "Each server in turn",
+                "The server with the fewest open connections",
+                "A hash of the client IP chooses the server"
+              ]
+            },
+            {
+              "label": "Good for",
+              "cells": [
+                "Similar, short requests",
+                "Long or uneven requests",
+                "Keeping a client on one server (session affinity)"
+              ]
+            },
+            {
+              "label": "Weakness",
+              "cells": [
+                "Ignores how busy a server is",
+                "Needs connection tracking",
+                "Uneven spread; breaks when servers are added or removed"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "demo",
+          "id": "load-balancer"
+        },
+        {
+          "t": "callout",
+          "tone": "tip",
+          "text": "Load balancers also run **health checks** and stop sending traffic to dead servers. Keeping app servers **stateless** (sessions in a shared store, not in memory) lets any server answer any request. (Beyond the repo's one-line note.)"
+        }
+      ]
+    },
+    {
+      "id": "transactions",
+      "kind": "how",
+      "title": "Transactions, ACID and isolation levels",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The repo's note: ACID stands for Atomicity, Consistency, Isolation and Durability. In plain words:\n\n- **Atomicity:** all of the transaction happens or none of it.\n- **Consistency:** a transaction moves the database from one valid state to another (constraints hold).\n- **Isolation:** concurrent transactions do not see each other's half-finished work, to a degree set by the isolation level.\n- **Durability:** once committed, it survives a crash."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import sqlite3\n\ndef transfer(conn, src, dst, amount):\n    try:\n        with conn:                   # commit on success, roll back on any exception\n            conn.execute(\"UPDATE acct SET bal = bal - ? WHERE id = ?\", (amount, src))\n            conn.execute(\"UPDATE acct SET bal = bal + ? WHERE id = ?\", (amount, dst))\n        return True\n    except sqlite3.IntegrityError:   # the CHECK constraint rejected a negative balance\n        return False\n\nconn = sqlite3.connect(\":memory:\")\nconn.execute(\"CREATE TABLE acct (id INTEGER PRIMARY KEY, bal INTEGER NOT NULL CHECK (bal >= 0))\")\nconn.executemany(\"INSERT INTO acct VALUES (?, ?)\", [(1, 100), (2, 50)])\nconn.commit()\n\nprint(transfer(conn, 1, 2, 30), conn.execute(\"SELECT id, bal FROM acct ORDER BY id\").fetchall())\n# True [(1, 70), (2, 80)]\nprint(transfer(conn, 1, 2, 500), conn.execute(\"SELECT id, bal FROM acct ORDER BY id\").fetchall())\n# False [(1, 70), (2, 80)]   -> the debit was rolled back, nothing changed",
+          "caption": "Atomicity: a failed transfer rolls back the debit"
+        },
+        {
+          "t": "md",
+          "text": "Isolation levels trade safety for concurrency. The README lists read uncommitted, read committed, repeatable read and serializable, and warns that exact guarantees vary by database. The first three rows below follow the SQL standard; the last row is what I observed."
+        },
+        {
+          "t": "compare",
+          "title": "Isolation levels and anomalies",
+          "columns": [
+            "Read uncommitted",
+            "Read committed",
+            "Repeatable read",
+            "Serializable"
+          ],
+          "rows": [
+            {
+              "label": "Dirty read (see uncommitted data)",
+              "cells": [
+                "Possible",
+                "Prevented",
+                "Prevented",
+                "Prevented"
+              ]
+            },
+            {
+              "label": "Non-repeatable read (a row changes between two reads)",
+              "cells": [
+                "Possible",
+                "Possible",
+                "Prevented",
+                "Prevented"
+              ]
+            },
+            {
+              "label": "Phantom (new rows appear in a repeated query)",
+              "cells": [
+                "Possible",
+                "Possible",
+                "Possible by the standard",
+                "Prevented"
+              ]
+            },
+            {
+              "label": "Observed on MySQL 8.0.46 InnoDB",
+              "cells": [
+                "Dirty read seen (read 150 from an uncommitted update)",
+                "No dirty read; second read saw a committed change (100 then 150)",
+                "Stable snapshot: 100 then 100; row count stayed 2",
+                "Not tested"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "text": "I ran these with two concurrent sessions on a throwaway MySQL 8.0.46 server: `@@transaction_isolation` was REPEATABLE-READ by default, and plain SELECTs behaved as in the last row. Locking reads and writes behave differently, and other databases differ (PostgreSQL's default is READ COMMITTED according to its documentation; I did not test it).",
+          "title": "Verification note"
+        },
+        {
+          "t": "reveal",
+          "prompt": "Two users click 'buy' on the last item at the same moment. Code reads `qty`, checks `qty > 0`, then writes `qty - 1`. What happens, and what is the fix?",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "Both read `qty = 1`, both pass the check, and both write 0: **two sales of one item**. This is a check-then-act race. Make the check and the change one atomic statement: `UPDATE stock SET qty = qty - 1 WHERE id = ? AND qty > 0`, then treat `rowcount == 1` as success. Alternatives are `SELECT ... FOR UPDATE` or an optimistic version column."
+            }
+          ],
+          "hint": "The read and the write are two separate steps. What can happen between them?"
+        }
+      ]
+    },
+    {
+      "id": "security",
+      "kind": "how",
+      "title": "Security: validation, injection, XSS, CSRF",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The repo's notes: validate and sanitise input; prevent XSS with **contextual output encoding and a restrictive Content Security Policy**; prevent CSRF with **same-site cookies and anti-CSRF tokens** for state-changing, cookie-authenticated requests. Each attack has one core defence."
+        },
+        {
+          "t": "tabs",
+          "tabs": [
+            {
+              "label": "SQL injection",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "**Attack:** user input becomes part of the SQL text. **Defence:** parameterised queries; never build SQL by string concatenation."
+                },
+                {
+                  "t": "code",
+                  "lang": "python",
+                  "code": "import sqlite3\n\nd = sqlite3.connect(\":memory:\")\nd.execute(\"CREATE TABLE users (name TEXT, secret TEXT)\")\nd.executemany(\"INSERT INTO users VALUES (?, ?)\", [(\"alice\", \"s1\"), (\"bob\", \"s2\")])\n\nevil = \"x' OR '1'='1\"\nunsafe = d.execute(\"SELECT name FROM users WHERE name = '\" + evil + \"'\").fetchall()   # BAD\nsafe = d.execute(\"SELECT name FROM users WHERE name = ?\", (evil,)).fetchall()         # GOOD\nprint(len(unsafe), len(safe))        # 2 0 : concatenation returned every row",
+                  "caption": "Concatenation returns every row; the parameterised query returns none"
+                }
+              ]
+            },
+            {
+              "label": "XSS",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "**Attack:** hostile input is rendered as HTML or script in another user's browser. **Defence:** encode output for its context (HTML body, attribute, JavaScript, URL), and add a Content Security Policy as a second layer."
+                },
+                {
+                  "t": "code",
+                  "lang": "python",
+                  "code": "import html\n\ncomment = \"<script>alert(1)</script>\"\nprint(html.escape(comment))          # &lt;script&gt;alert(1)&lt;/script&gt;\nprint(html.escape('\" onmouseover=\"x'))   # &quot; onmouseover=&quot;x",
+                  "caption": "Escaping turns markup into inert text"
+                }
+              ]
+            },
+            {
+              "label": "CSRF",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "**Attack:** a malicious site makes the victim's browser send a request that automatically includes their cookies. **Defence:** `SameSite` cookies plus an unguessable per-session token checked on every state-changing request."
+                },
+                {
+                  "t": "code",
+                  "lang": "python",
+                  "code": "import hmac\nimport secrets\n\nsession_token = secrets.token_urlsafe(32)      # stored server-side with the session\n\ndef check_csrf(expected, submitted):\n    # constant-time comparison avoids leaking how many characters matched\n    return hmac.compare_digest(expected.encode(), submitted.encode())\n\nprint(check_csrf(session_token, session_token))   # True  (the real form)\nprint(check_csrf(session_token, \"forged\"))        # False (a cross-site request)",
+                  "caption": "Compare tokens in constant time"
+                }
+              ]
+            },
+            {
+              "label": "Passwords",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "Never store plain or fast-hashed passwords. Store a **salted, deliberately slow** hash and compare in constant time. Tune the iteration count to current guidance for your algorithm. (Beyond the repo notes.)"
+                },
+                {
+                  "t": "code",
+                  "lang": "python",
+                  "code": "import hashlib\nimport hmac\nimport secrets\n\ndef hash_password(password, salt=None, iterations=200_000):\n    salt = salt or secrets.token_bytes(16)     # unique random salt per user\n    digest = hashlib.pbkdf2_hmac(\"sha256\", password.encode(), salt, iterations)\n    return salt, iterations, digest\n\ndef verify_password(password, salt, iterations, expected):\n    _, _, digest = hash_password(password, salt, iterations)\n    return hmac.compare_digest(digest, expected)\n\nsalt, iterations, stored = hash_password(\"correct horse\")\nprint(verify_password(\"correct horse\", salt, iterations, stored))   # True\nprint(verify_password(\"wrong\", salt, iterations, stored))           # False",
+                  "caption": "PBKDF2 from the standard library; a library such as argon2 or bcrypt is usually preferable in production"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "text": "'Sanitise input' alone is not a defence. Validation checks that input is well formed; **encoding and parameterisation** at the point of use are what stop injection and XSS.",
+          "title": "A common interview slip"
+        }
+      ]
+    },
+    {
+      "id": "log",
+      "kind": "example",
+      "title": "The interview log and common questions",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "`Interview_PREP/InterviewLog.md` records one interview (VoerEir, 19/04/2024; Python, Linux, MySQL). The questions asked were: tuple vs list vs set, why a list cannot be a dictionary key, decorators with an example, a SQL query for the student with the second-highest marks, ten uncommon Linux commands, finding a file named `names.txt` under `/home`, and a bash program that prints each name in a file. Backend roles mix language trivia, SQL and shell, not only system design."
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "text": "The log's three 'second highest marks' queries are not equivalent. With marks a=90, b=90, c=80, d=70 I ran them on MySQL 8.0.46: the nested `MAX(marks) WHERE marks < MAX` query returns **c** (second highest distinct mark); `ORDER BY marks DESC LIMIT 1 OFFSET 1` returns **b** (the second row, still 90); the `ROW_NUMBER() = 2` version also returns **b**. Separately, the log's CTE uses `AS rank`; on MySQL 8.0.46 that query fails with a syntax error (error 1064) because `rank` is reserved there. Rename the alias and use `DENSE_RANK()` for distinct-value semantics. Ask the interviewer whether ties count.",
+          "title": "Verified problems in the repo's SQL answer"
+        },
+        {
+          "t": "code",
+          "lang": "sql",
+          "code": "-- Three ways to write \"second highest marks\" (from Interview_PREP/InterviewLog.md),\n-- with data: a=90, b=90, c=80, d=70.\n-- 1. Nested MAX:      returns c   (the 2nd highest DISTINCT mark, 80)\n-- 2. LIMIT 1 OFFSET 1 returns b   (the 2nd ROW, whose mark is 90)\n-- 3. ROW_NUMBER = 2   returns b   (same as LIMIT)\n-- 4. DENSE_RANK = 2   returns c   (matches the nested query)\n\nWITH ranked AS (\n    SELECT name, marks, DENSE_RANK() OVER (ORDER BY marks DESC) AS rnk\n    FROM students\n)\nSELECT name FROM ranked WHERE rnk = 2;",
+          "caption": "DENSE_RANK matches the nested query on ties and avoids the reserved alias"
+        },
+        {
+          "t": "md",
+          "text": "**Common Questions.** The README's *Tell me something about yourself* answer is a short personal pitch: name, years of experience (over four), that you build applications end to end, and two concrete projects (a web IDE and proxy servers) with one line each. That shape works: **who you are now, one or two concrete things you built, and why this role**. Keep it to about a minute and replace the content with your own; do not read the repo's text as your script."
+        },
+        {
+          "t": "reveal",
+          "prompt": "Why might an interviewer ask for the second highest value in three different ways in one round?",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "To see whether you notice **ties**, and whether you can state the semantics ('distinct second highest' or 'second row') before coding. Asking 'how should duplicates be handled?' is the senior answer."
+            }
+          ],
+          "hint": "What does each variant return when two rows share the top value?"
+        }
+      ]
+    },
+    {
+      "id": "mistakes",
+      "kind": "mistakes",
+      "title": "Common mistakes",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The recurring errors: retrying non-idempotent calls, mixing 401 and 403, adding indexes blindly, caching without an invalidation plan, check-then-act races, and relying on 'sanitising' instead of parameterising. The interactive list covers each."
+        }
+      ]
+    },
+    {
+      "id": "best-practices",
+      "kind": "best-practices",
+      "title": "Best practices",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "- Design for **retries**: idempotent methods, idempotency keys for POST.\n- Return the right status code and never leak stack traces or SQL.\n- Run `EXPLAIN` before and after adding an index; remove indexes nobody uses.\n- Treat the cache as disposable: the database is the source of truth, TTL is the safety net.\n- Keep transactions short; make multi-step invariants atomic in SQL, not in application code.\n- Use parameterised queries, output encoding, SameSite cookies, CSRF tokens and a slow salted password hash.\n- Follow the repo's practice loop (recall, apply, probe, review): explain from memory, write a small example, then answer one failure-mode question."
+        }
+      ]
+    },
+    {
+      "id": "advanced",
+      "kind": "advanced",
+      "title": "Going deeper",
+      "level": "advanced",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "expand",
+          "title": "Optimistic versus pessimistic concurrency",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "**Pessimistic:** lock the row first (`SELECT ... FOR UPDATE`), so others wait. Safe, but reduces concurrency. **Optimistic:** read a `version`, then `UPDATE ... WHERE id = ? AND version = ?` and retry if zero rows changed. Better when conflicts are rare. The atomic `qty > 0` update is the simplest optimistic pattern."
+            }
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "Sessions versus tokens",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "A **session** stores state on the server and gives the browser an opaque id in a cookie; revoking it is easy. A **signed token** (for example a JWT) carries claims the server verifies without a lookup; that scales well but revocation is harder, so keep lifetimes short. Cookies are sent automatically, which is why they need CSRF defences; tokens in a header are not sent automatically."
+            }
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "Cache invalidation strategies",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "Cache-aside invalidates on write (delete the key). **Write-through** updates the cache and database together, keeping reads warm but doubling write work. **Write-back** acknowledges after writing the cache and flushes to the database later: fastest, but it risks data loss on a crash. Phil Karlton's joke that cache invalidation is one of the two hard problems exists because every strategy trades staleness, complexity and cost."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "related",
+      "kind": "related",
+      "title": "Related topics",
+      "level": "beginner",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "REST details continue in *REST API Design*, and the SQL and transaction ideas build on *SQL and PostgreSQL* and *Database Design*. For the Python side of interviews see *Python for Interviews*."
+        }
+      ]
+    }
+  ],
+  "mistakes": [
+    {
+      "id": "m1",
+      "title": "Retrying a POST blindly",
+      "wrong": "A timeout means the request failed, so just retry.",
+      "why": "The server may have processed the first request. POST is not idempotent, so a retry can create a duplicate.",
+      "fix": "Send an Idempotency-Key and have the server return the stored result for repeats."
+    },
+    {
+      "id": "m2",
+      "title": "Using 401 and 403 interchangeably",
+      "wrong": "Both just mean 'no'.",
+      "why": "401 means the caller is not authenticated; 403 means the caller is known but not allowed. Clients react differently (log in again versus show 'no access').",
+      "fix": "401 for missing or invalid credentials, 403 for insufficient permission."
+    },
+    {
+      "id": "m3",
+      "title": "Adding an index for every column",
+      "wrong": "More indexes always make queries faster.",
+      "why": "Each index costs storage and slows every write; the planner may ignore it, for example when a function wraps the column or a LIKE starts with a wildcard.",
+      "fix": "Index measured query patterns, check EXPLAIN, and drop unused indexes."
+    },
+    {
+      "id": "m4",
+      "title": "Check-then-act without atomicity",
+      "wrong": "Read the stock, check it, then update it.",
+      "why": "Two concurrent requests can both pass the check and oversell.",
+      "fix": "Use one atomic conditional UPDATE and check the affected row count, or lock the row."
+    },
+    {
+      "id": "m5",
+      "title": "Treating 'sanitise input' as the XSS or SQL injection defence",
+      "wrong": "Strip bad characters on the way in.",
+      "why": "Filters are bypassable and context-dependent. Safety comes from how data is used, not what it looks like.",
+      "fix": "Parameterise queries and encode output for its context; validate input as a separate, additional step."
+    }
+  ],
+  "quiz": [
+    {
+      "id": "q1",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "A well-designed GET request should not change server state.",
+      "answer": true,
+      "explain": "GET is defined as safe: it is for reading, so repeated or prefetched requests must not cause side effects.",
+      "hint": "Think about browsers and crawlers prefetching links."
+    },
+    {
+      "id": "q2",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "A logged-in user calls an admin-only endpoint. Which status code is the right response?",
+      "options": [
+        "401 Unauthorized",
+        "403 Forbidden",
+        "404 Not Found",
+        "409 Conflict"
+      ],
+      "answer": 1,
+      "explain": "The user is authenticated, but not authorised for this action, which is 403 Forbidden.",
+      "wrong": {
+        "0": "401 means authentication is missing or invalid; this user is authenticated.",
+        "2": "404 means the resource does not exist; hiding existence is a deliberate choice, not the default for a permission failure.",
+        "3": "409 signals a state conflict, such as a duplicate."
+      },
+      "hint": "They are known, but not permitted."
+    },
+    {
+      "id": "q3",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "Which ACID property guarantees that a transfer's debit and credit either both happen or neither does?",
+      "options": [
+        "Atomicity",
+        "Consistency",
+        "Isolation",
+        "Durability"
+      ],
+      "answer": 0,
+      "explain": "Atomicity makes a transaction all-or-nothing.",
+      "wrong": {
+        "1": "Consistency means constraints and invariants hold after the transaction, not all-or-nothing execution.",
+        "2": "Isolation concerns how concurrent transactions see each other.",
+        "3": "Durability means committed data survives a crash."
+      },
+      "hint": "It is about 'all or nothing'."
+    },
+    {
+      "id": "q4",
+      "type": "mcq",
+      "kind": "code",
+      "difficulty": 2,
+      "prompt": "What does this print?",
+      "code": {
+        "lang": "python",
+        "code": "import sqlite3\nd = sqlite3.connect(':memory:')\nd.execute('CREATE TABLE users (name TEXT)')\nd.executemany('INSERT INTO users VALUES (?)', [('alice',), ('bob',)])\nevil = \"x' OR '1'='1\"\nunsafe = d.execute(\"SELECT name FROM users WHERE name = '\" + evil + \"'\").fetchall()\nsafe = d.execute('SELECT name FROM users WHERE name = ?', (evil,)).fetchall()\nprint(len(unsafe), len(safe))"
+      },
+      "options": [
+        "0 0",
+        "2 2",
+        "2 0",
+        "0 2"
+      ],
+      "answer": 2,
+      "explain": "The concatenated query becomes `WHERE name = 'x' OR '1'='1'`, which is true for every row, so it returns 2 rows. The parameterised query treats the whole string as a name value and matches nothing, so 0.",
+      "wrong": {
+        "0": "The concatenated query is injectable and returns rows.",
+        "1": "The parameterised query does not match any user named with that literal text.",
+        "3": "The roles are reversed: the unsafe query returns rows."
+      },
+      "hint": "Write out the SQL string that the first query builds."
+    },
+    {
+      "id": "q5",
+      "type": "multi",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "Select all true statements about database indexes.",
+      "options": [
+        "They can speed up lookups on the indexed columns",
+        "They use extra storage",
+        "They add work to INSERT, UPDATE and DELETE",
+        "They make every query on the table faster"
+      ],
+      "answer": [
+        0,
+        1,
+        2
+      ],
+      "explain": "Indexes speed reads on the indexed columns and consume storage, and every write must update them. They do not make every query faster and are sometimes ignored.",
+      "wrong": {
+        "3": "Queries that do not use the index get no benefit, and a function on the column or a leading wildcard can prevent its use."
+      },
+      "hint": "Think about both the read and the write side."
+    },
+    {
+      "id": "q6",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 2,
+      "prompt": "After a product price is updated in the database, users still see the old price for up to ten minutes. The app uses cache-aside with a 10-minute TTL. What is the best fix?",
+      "options": [
+        "Disable the database's transaction log",
+        "Increase the TTL so fewer database reads happen",
+        "Add more app servers behind the load balancer",
+        "Invalidate the cache key whenever the price is written"
+      ],
+      "answer": 3,
+      "explain": "With cache-aside, a write should update the database and then invalidate (delete) the cached key, so the next read reloads the new price. The TTL is only the safety net.",
+      "wrong": {
+        "0": "The transaction log has no effect on what the cache holds.",
+        "1": "A longer TTL makes staleness worse.",
+        "2": "More servers do not change cache contents."
+      },
+      "hint": "Who removes stale data before the TTL passes?"
+    },
+    {
+      "id": "q7",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 3,
+      "prompt": "The READ COMMITTED isolation level prevents non-repeatable reads.",
+      "answer": false,
+      "explain": "False. READ COMMITTED prevents dirty reads, but a second read in the same transaction can see changes committed by others in between. Repeatable read prevents that.",
+      "hint": "Does a read committed transaction use one snapshot for its whole life?"
+    },
+    {
+      "id": "q8",
+      "type": "short",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "Which cookie attribute stops the browser from attaching a cookie to most cross-site requests, helping against CSRF? Answer with the attribute name.",
+      "accept": [
+        "samesite"
+      ],
+      "modelAnswer": "SameSite (Lax or Strict)",
+      "explain": "SameSite restricts when the browser sends the cookie on cross-site requests.",
+      "hint": "It has 'Same' and 'Site' in its name."
+    },
+    {
+      "id": "q9",
+      "type": "mcq",
+      "kind": "debug",
+      "difficulty": 3,
+      "prompt": "This function sometimes sells more units than exist when two requests arrive together. What is the cause and fix?",
+      "code": {
+        "lang": "python",
+        "code": "def buy(conn, item_id):\n    qty = conn.execute(\"SELECT qty FROM stock WHERE id = ?\", (item_id,)).fetchone()[0]\n    if qty > 0:\n        conn.execute(\"UPDATE stock SET qty = ? WHERE id = ?\", (qty - 1, item_id))\n        conn.commit()\n        return True\n    return False"
+      },
+      "options": [
+        "The commit should be before the update",
+        "qty should be read with a larger integer type",
+        "It is a check-then-act race; use one atomic conditional UPDATE",
+        "The WHERE clause should use LIKE"
+      ],
+      "answer": 2,
+      "explain": "The read and the write are separate steps, so two requests can both read the same qty. Make it atomic: `UPDATE stock SET qty = qty - 1 WHERE id = ? AND qty > 0` and check the affected row count.",
+      "wrong": {
+        "0": "Committing earlier does not remove the gap between the read and the write.",
+        "1": "Integer size is not the problem.",
+        "3": "LIKE is irrelevant to the race."
+      },
+      "hint": "What can happen between the SELECT and the UPDATE?"
+    },
+    {
+      "id": "q10",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 3,
+      "prompt": "Requests to your API vary from 10 ms to 30 s. Round-robin balancing leaves some servers overloaded. What is a better strategy?",
+      "options": [
+        "Least connections",
+        "Round robin with a bigger pool",
+        "Hashing the client IP",
+        "Random selection"
+      ],
+      "answer": 0,
+      "explain": "Least connections routes new requests to the server with the fewest open connections, adapting to long-running requests that pile up on one server under round robin.",
+      "wrong": {
+        "1": "A bigger pool still ignores which servers are busy.",
+        "2": "IP hashing keeps clients together but does not balance by load.",
+        "3": "Random selection also ignores load and can be uneven."
+      },
+      "hint": "Which strategy takes server load into account?"
+    },
+    {
+      "id": "q11",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "In my test on MySQL 8.0.46 (InnoDB), what was the default transaction isolation level?",
+      "options": [
+        "READ COMMITTED",
+        "REPEATABLE READ",
+        "SERIALIZABLE",
+        "READ UNCOMMITTED"
+      ],
+      "answer": 1,
+      "explain": "`@@transaction_isolation` returned REPEATABLE-READ on that server. Defaults differ between databases.",
+      "wrong": {
+        "0": "READ COMMITTED is the default in some other databases, not what MySQL InnoDB reported here.",
+        "2": "SERIALIZABLE is never the default in mainstream databases because of the concurrency cost.",
+        "3": "READ UNCOMMITTED would allow dirty reads by default, which would be unusual."
+      },
+      "hint": "The answer comes from a test, not from the SQL standard."
+    }
+  ],
+  "exercises": [
+    {
+      "id": "e1",
+      "title": "Pick the method and status code",
+      "difficulty": 1,
+      "kind": "scenario",
+      "objective": "Apply HTTP semantics to API design.",
+      "concepts": [
+        "REST",
+        "status codes",
+        "idempotency"
+      ],
+      "statement": "For each case choose the HTTP method, path style and success status code:\n\n1. Fetch user 42.\n2. Create a new comment under post 9.\n3. Replace user 42's whole profile.\n4. Delete order 77 (it was already deleted).\n5. A request arrives without a token.",
+      "hints": [
+        "Which methods are safe? Which are idempotent?",
+        "Creation usually returns the new resource's location.",
+        "What should a repeated DELETE return? Decide, and justify."
+      ],
+      "expected": "Five short answers with a method, path and status code each.",
+      "checklist": [
+        "I used nouns in paths",
+        "I used 201 for creation",
+        "I explained the repeated DELETE",
+        "I returned 401 for the missing token"
+      ],
+      "solution": [
+        {
+          "t": "md",
+          "text": "1. `GET /users/42` -> `200`.\n2. `POST /posts/9/comments` -> `201 Created` with a `Location` header.\n3. `PUT /users/42` -> `200` (or `204`); it is idempotent.\n4. `DELETE /orders/77` -> `204` the first time; for a repeat, either `204` (same intended effect) or `404` (nothing to delete); both are defensible if you document it.\n5. `401 Unauthorized` (not authenticated), with a `WWW-Authenticate` header in strict implementations."
+        }
+      ],
+      "explanation": "The method follows the intent (read, create, replace, remove). Idempotent methods are safe to retry, which is why PUT and DELETE are used for replace and remove.",
+      "extra": "How would you let a client safely retry the POST in case 2?"
+    },
+    {
+      "id": "e2",
+      "title": "Fix the SQL injection",
+      "difficulty": 2,
+      "kind": "debug",
+      "objective": "Replace string building with a parameterised query.",
+      "concepts": [
+        "SQL injection",
+        "parameterised queries"
+      ],
+      "statement": "`find_user` builds SQL with an f-string. The last assert fails because the hostile input returns every row. Fix it without changing the function's signature.",
+      "starter": {
+        "lang": "python",
+        "code": "import sqlite3\n\ndef find_user(conn, name):\n    query = f\"SELECT name FROM users WHERE name = '{name}'\"\n    return conn.execute(query).fetchall()\n\nconn = sqlite3.connect(\":memory:\")\nconn.execute(\"CREATE TABLE users (name TEXT)\")\nconn.executemany(\"INSERT INTO users VALUES (?)\", [(\"alice\",), (\"bob\",)])\nassert find_user(conn, \"alice\") == [(\"alice\",)]\nassert find_user(conn, \"x' OR '1'='1\") == []   # fails: it returns every row"
+      },
+      "hints": [
+        "Where does the user's text end up inside the SQL string?",
+        "Use a placeholder in the SQL and pass the value separately.",
+        "Check that the hostile string now matches no one."
+      ],
+      "expected": "Both asserts pass.",
+      "checklist": [
+        "No user input is concatenated into SQL",
+        "The values are passed as parameters",
+        "The hostile string returns nothing"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import sqlite3\n\ndef find_user(conn, name):\n    return conn.execute(\"SELECT name FROM users WHERE name = ?\", (name,)).fetchall()\n\nconn = sqlite3.connect(\":memory:\")\nconn.execute(\"CREATE TABLE users (name TEXT)\")\nconn.executemany(\"INSERT INTO users VALUES (?)\", [(\"alice\",), (\"bob\",)])\nassert find_user(conn, \"alice\") == [(\"alice\",)]\nassert find_user(conn, \"x' OR '1'='1\") == []\nprint(\"ok\")"
+        }
+      ],
+      "explanation": "With a placeholder the database parses the SQL first and receives the value as pure data, so quotes in the input cannot change the query structure.",
+      "extra": "Why can you not parameterise a table name, and what do you do instead?"
+    },
+    {
+      "id": "e3",
+      "title": "Build a cache-aside TTL cache",
+      "difficulty": 2,
+      "kind": "implementation",
+      "objective": "Implement expiry and invalidation with an injectable clock.",
+      "concepts": [
+        "cache-aside",
+        "TTL",
+        "testing"
+      ],
+      "statement": "Write `TTLCache(ttl, now)` with `get(key, loader)` and `invalidate(key)`. `get` returns the cached value if it has not expired, otherwise calls `loader(key)`, stores the result and returns it. Test it with a fake clock.",
+      "hints": [
+        "Store (value, expires_at) per key.",
+        "A hit requires expires_at to be later than now().",
+        "Use an injected `now` function so tests do not sleep."
+      ],
+      "expected": "The asserts pass: one load for two quick reads, a reload after expiry, and a reload after invalidation.",
+      "checklist": [
+        "Expired entries reload",
+        "Invalidate forces a reload",
+        "No real sleeping in the test"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "class TTLCache:\n    def __init__(self, ttl, now):\n        self.ttl, self.now, self.data = ttl, now, {}\n    def get(self, key, loader):\n        hit = self.data.get(key)\n        if hit is not None and hit[1] > self.now():\n            return hit[0]\n        value = loader(key)\n        self.data[key] = (value, self.now() + self.ttl)\n        return value\n    def invalidate(self, key):\n        self.data.pop(key, None)\n\nt = [0.0]\nloads = []\ncache = TTLCache(ttl=10, now=lambda: t[0])\nload = lambda k: (loads.append(k), k.upper())[1]\nassert cache.get(\"a\", load) == \"A\" and cache.get(\"a\", load) == \"A\"\nassert len(loads) == 1\nt[0] = 11\ncache.get(\"a\", load)\nassert len(loads) == 2\ncache.invalidate(\"a\")\ncache.get(\"a\", load)\nassert len(loads) == 3\nprint(\"ok\")"
+        }
+      ],
+      "explanation": "Injecting the clock makes time-dependent logic testable. The tuple (value, expires_at) lets each key carry its own deadline.",
+      "extra": "Add jitter so many keys do not expire at the same moment, and explain why."
+    },
+    {
+      "id": "e4",
+      "title": "Prevent overselling",
+      "difficulty": 3,
+      "kind": "design",
+      "objective": "Turn a racy check-then-act into an atomic operation.",
+      "concepts": [
+        "transactions",
+        "race conditions",
+        "atomic update"
+      ],
+      "statement": "Two buyers can purchase the last item because `buy` reads the quantity and then writes it. Redesign `buy(conn, item_id)` so it is correct when requests overlap, and prove the basic behaviour with a test: stock 2, three purchases give `[True, True, False]` and stock 0. Name one alternative to your approach.",
+      "starter": {
+        "lang": "python",
+        "code": "def buy(conn, item_id):\n    qty = conn.execute(\"SELECT qty FROM stock WHERE id = ?\", (item_id,)).fetchone()[0]\n    if qty > 0:\n        conn.execute(\"UPDATE stock SET qty = ? WHERE id = ?\", (qty - 1, item_id))\n        conn.commit()\n        return True\n    return False"
+      },
+      "hints": [
+        "Can the check and the change be a single SQL statement?",
+        "The statement can include `AND qty > 0` in its WHERE clause.",
+        "How do you know whether the update did anything? Look at the row count."
+      ],
+      "expected": "The test passes and the explanation names the race and an alternative.",
+      "checklist": [
+        "The check and update are one statement",
+        "Success is decided by rowcount",
+        "I named an alternative such as SELECT FOR UPDATE or a version column"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import sqlite3\n\ndef buy(conn, item_id):\n    with conn:\n        cur = conn.execute(\"UPDATE stock SET qty = qty - 1 WHERE id = ? AND qty > 0\", (item_id,))\n        return cur.rowcount == 1     # exactly one row changed means we got the item\n\nconn = sqlite3.connect(\":memory:\")\nconn.execute(\"CREATE TABLE stock (id INTEGER PRIMARY KEY, qty INTEGER NOT NULL)\")\nconn.execute(\"INSERT INTO stock VALUES (1, 2)\")\nconn.commit()\n\nresults = [buy(conn, 1) for _ in range(3)]\nassert results == [True, True, False]\nassert conn.execute(\"SELECT qty FROM stock\").fetchone()[0] == 0\nprint(\"ok\")"
+        }
+      ],
+      "explanation": "The database applies the WHERE condition and the decrement atomically, so two concurrent updates cannot both succeed when only one unit is left. The affected row count tells the caller which one won. Alternatives are pessimistic locking (`SELECT ... FOR UPDATE`) or optimistic concurrency with a version column and a retry.",
+      "extra": "This test is single-threaded. How would you test the concurrent case?"
+    }
+  ],
+  "interview": [
+    {
+      "id": "i1",
+      "level": 1,
+      "type": "conceptual",
+      "question": "Explain PUT vs POST vs PATCH. Which are idempotent, and why does it matter?",
+      "hint": "Think about what happens when a client retries.",
+      "answer": "- **POST** creates a resource or triggers an action; not idempotent.\n- **PUT** replaces the resource at a known URL with the supplied representation; idempotent.\n- **PATCH** applies a partial update; it is not guaranteed to be idempotent (for example 'increment by 1' is not).\n\nIdempotency matters because networks fail and clients retry. Make POST retry-safe with an idempotency key stored server-side.",
+      "keyPoints": [
+        "PUT replaces and is idempotent",
+        "POST is not idempotent",
+        "PATCH is partial and not guaranteed idempotent",
+        "Retries and idempotency keys"
+      ],
+      "commonWrong": [
+        {
+          "answer": "PUT and PATCH are the same.",
+          "why": "PUT replaces the whole resource; PATCH changes part of it, and some patches (increment) are not repeatable."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How would you design an idempotency key?",
+          "a": "The client sends a unique key per logical operation; the server stores the key with the first response (and a hash of the request) and returns that response for repeats, rejecting the same key with a different body."
+        },
+        {
+          "q": "What is the difference between 401 and 403?",
+          "a": "401: not authenticated. 403: authenticated but not authorized."
+        }
+      ]
+    },
+    {
+      "id": "i2",
+      "level": 1,
+      "type": "conceptual",
+      "question": "What is the difference between authentication and authorization? How would you implement login for an API?",
+      "hint": "Who you are versus what you may do.",
+      "answer": "**Authentication** verifies identity (password, token, SSO). **Authorization** decides what that identity may do (roles, ownership checks). A typical flow: the user logs in, the server checks a salted slow password hash, then issues either a server-side session id in a cookie or a short-lived signed token. Every request is authenticated, then authorised per resource, returning 401 or 403.",
+      "keyPoints": [
+        "Authentication vs authorization",
+        "Password hashing with a salt",
+        "Session or token",
+        "401 vs 403 and per-resource checks"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Authorization means checking the password.",
+          "why": "That is authentication."
+        }
+      ],
+      "followups": [
+        {
+          "q": "Session or JWT?",
+          "a": "Sessions are easy to revoke; JWTs avoid a lookup but are hard to revoke, so keep them short-lived."
+        },
+        {
+          "q": "Where do you store a token in a browser?",
+          "a": "Weigh the trade-offs: HttpOnly cookies resist script theft but need CSRF defences; tokens in script-accessible storage are exposed to XSS."
+        }
+      ]
+    },
+    {
+      "id": "i3",
+      "level": 2,
+      "type": "scenario",
+      "question": "An endpoint filtering on `last_name` and `first_name` has become slow. How do you diagnose and fix it?",
+      "hint": "Do not guess; ask the database.",
+      "answer": "1. Run `EXPLAIN` on the query and look for a full table scan.\n2. Add a composite index `(last_name, first_name)`, ordering columns so the equality filters you use most are on the left.\n3. Re-run `EXPLAIN` and measure.\n\nWatch the costs: more storage and slower writes. In my own test on MySQL 8.0.46, the index served `last_name` alone and both columns, but a `first_name`-only filter could not seek, a leading-wildcard LIKE scanned the table, and wrapping the column in `UPPER()` also caused a full scan.",
+      "keyPoints": [
+        "Measure with EXPLAIN first",
+        "Composite index and column order",
+        "Leftmost-prefix rule",
+        "Write and storage cost",
+        "Things that defeat the index"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Index every column in the table.",
+          "why": "Each index slows writes and takes space; the planner may still not use it."
+        }
+      ],
+      "followups": [
+        {
+          "q": "Why can `WHERE UPPER(email) = ?` ignore an index on email?",
+          "a": "The index stores raw email values; the function changes the compared value, so the engine cannot seek. Use a functional index or normalise at write time."
+        },
+        {
+          "q": "What is a covering index?",
+          "a": "An index that contains every column the query needs, so the database never reads the table rows."
+        }
+      ]
+    },
+    {
+      "id": "i4",
+      "level": 2,
+      "type": "scenario",
+      "question": "Design caching for a read-heavy product-detail endpoint. What are the pitfalls?",
+      "hint": "Reads, writes, expiry, and stampedes.",
+      "answer": "Use cache-aside: read the cache, on a miss read the database and set the key with a TTL (plus jitter). On a product update, write the database and invalidate the key. Pitfalls: stale data between write and invalidation or TTL expiry, a stampede when a hot key expires (use single-flight or locking and TTL jitter), caching errors or empty results for too long, and treating the cache as durable. The database stays the source of truth, and the system must work (more slowly) if the cache is down.",
+      "keyPoints": [
+        "Cache-aside read and write paths",
+        "TTL with jitter",
+        "Invalidate on write",
+        "Stampede protection",
+        "Cache is disposable"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Write to the cache first, then the database.",
+          "why": "If the database write fails, the cache holds data that never existed."
+        }
+      ],
+      "followups": [
+        {
+          "q": "Write-through versus cache-aside?",
+          "a": "Write-through updates the cache with every write so reads stay warm but writes cost more; cache-aside loads lazily on reads."
+        },
+        {
+          "q": "How would you handle a hot key?",
+          "a": "Keep a small in-process cache for it, use request coalescing, and replicate the cache entry."
+        }
+      ]
+    },
+    {
+      "id": "i5",
+      "level": 2,
+      "type": "conceptual",
+      "question": "What does ACID mean, and what are the isolation levels and the anomalies they prevent?",
+      "hint": "Four letters; four levels; three anomalies.",
+      "answer": "ACID: **atomicity** (all or nothing), **consistency** (valid state to valid state), **isolation** (concurrent transactions are shielded from each other), **durability** (committed data survives a crash).\n\nIsolation levels, weakest to strongest: read uncommitted (allows dirty reads), read committed (no dirty reads), repeatable read (also no non-repeatable reads), serializable (no phantoms either). Stronger isolation costs concurrency. Exact behaviour is database-specific: for example, MySQL InnoDB defaults to REPEATABLE READ (I confirmed this on 8.0.46), while PostgreSQL documents READ COMMITTED as its default (not tested here).",
+      "keyPoints": [
+        "ACID in plain words",
+        "Levels in order",
+        "Dirty, non-repeatable, phantom reads",
+        "Concurrency trade-off",
+        "Defaults vary"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Serializable is always best.",
+          "why": "It prevents all anomalies but can cause lower throughput and retries."
+        }
+      ],
+      "followups": [
+        {
+          "q": "Give an example of a non-repeatable read.",
+          "a": "Transaction A reads a balance of 100; B updates it to 150 and commits; A reads again and sees 150. I reproduced exactly that under READ COMMITTED."
+        },
+        {
+          "q": "How do you avoid lost updates?",
+          "a": "Use atomic updates, SELECT FOR UPDATE, or optimistic version checks."
+        }
+      ]
+    },
+    {
+      "id": "i6",
+      "level": 3,
+      "type": "scenario",
+      "question": "Two customers buy the last unit at the same time. How do you prevent overselling?",
+      "hint": "The check and the update are separate steps.",
+      "answer": "The bug is a check-then-act race. The simplest fix is one atomic statement: `UPDATE stock SET qty = qty - 1 WHERE id = ? AND qty > 0`, then check the affected row count; one row means you got the item, zero means sold out. Alternatives: `SELECT ... FOR UPDATE` inside a transaction (pessimistic), or a version column with retry (optimistic). Add a `CHECK (qty >= 0)` constraint as a safety net.",
+      "keyPoints": [
+        "Name the race",
+        "Atomic conditional update",
+        "Affected row count as the result",
+        "Alternatives: row lock or version column",
+        "Constraint as safety net"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Check the quantity in application code with a lock in memory.",
+          "why": "An in-process lock does not protect against other app servers."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How do you test it?",
+          "a": "Run many concurrent buy calls against a real database and assert the final quantity is zero and the successes equal the initial stock."
+        },
+        {
+          "q": "What changes when stock is in Redis?",
+          "a": "Use an atomic Redis operation or script so the check and decrement are one step."
+        }
+      ]
+    },
+    {
+      "id": "i7",
+      "level": 3,
+      "type": "conceptual",
+      "question": "Explain SQL injection, XSS and CSRF, and the primary defence for each.",
+      "hint": "Where does hostile input end up?",
+      "answer": "- **SQL injection:** input is parsed as SQL. Defence: parameterised queries (and least-privilege DB accounts).\n- **XSS:** input runs as script in another user's browser. Defence: contextual output encoding, plus a strict Content Security Policy.\n- **CSRF:** a malicious site triggers an authenticated request using the victim's cookies. Defence: SameSite cookies and anti-CSRF tokens on state-changing requests.\n\nInput validation helps but is not the primary defence for any of them.",
+      "keyPoints": [
+        "Injection: parameterise",
+        "XSS: encode output, CSP",
+        "CSRF: SameSite and tokens",
+        "Validation is secondary"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Escape quotes on input to stop SQL injection.",
+          "why": "Escaping is error-prone; parameterisation separates code from data structurally."
+        }
+      ],
+      "followups": [
+        {
+          "q": "Does an HttpOnly cookie stop CSRF?",
+          "a": "No. HttpOnly stops scripts from reading the cookie, but the browser still sends it automatically on cross-site requests."
+        },
+        {
+          "q": "Why compare CSRF tokens in constant time?",
+          "a": "To avoid leaking, through timing, how many leading characters were correct."
+        }
+      ]
+    },
+    {
+      "id": "i8",
+      "level": 1,
+      "type": "coding",
+      "question": "Write SQL for the student with the second highest marks. What if two students tie for the highest?",
+      "hint": "Decide what 'second highest' means before coding.",
+      "answer": "If you mean the second highest **distinct** mark, use `DENSE_RANK() OVER (ORDER BY marks DESC)` and filter `= 2`, or the nested `MAX(marks) WHERE marks < (SELECT MAX(marks) ...)`. `LIMIT 1 OFFSET 1` and `ROW_NUMBER() = 2` return the second row, which is still the top mark if two rows tie. Avoid naming a CTE column `rank` on MySQL 8, where it is reserved. I ran all four on MySQL 8.0.46 to confirm.",
+      "keyPoints": [
+        "Clarify tie semantics",
+        "DENSE_RANK for distinct values",
+        "LIMIT/OFFSET and ROW_NUMBER count rows",
+        "Reserved word alias on MySQL"
+      ],
+      "commonWrong": [
+        {
+          "answer": "`ORDER BY marks DESC LIMIT 1 OFFSET 1` always gives the second highest mark.",
+          "why": "With a tie at the top it returns the top mark again."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How would you get the Nth highest?",
+          "a": "`DENSE_RANK() = N` in a CTE, or `LIMIT 1 OFFSET N-1` over `SELECT DISTINCT marks`."
+        },
+        {
+          "q": "How do you also return all students tied at that mark?",
+          "a": "Filter on the rank, not on a single row: `WHERE rnk = 2` returns every tied student."
+        }
+      ]
+    },
+    {
+      "id": "i9",
+      "level": 1,
+      "type": "scenario",
+      "question": "\"Tell me about yourself.\" How do you structure your answer?",
+      "hint": "Present, proof, purpose.",
+      "answer": "Aim for about a minute: **who you are now** (role and years), **one or two concrete things you built** with the impact or technology, and **why this role**. The repo's example does this in a few lines (name, over four years of experience, building applications end to end, a web IDE and a proxy server). Use your own facts, and be ready for follow-ups on anything you mention.",
+      "keyPoints": [
+        "Short and structured",
+        "Concrete projects, not a CV recital",
+        "Link to the role",
+        "Ready for follow-ups"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Walk through every job from the first one.",
+          "why": "It is too long and hides your strongest points."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What if the interviewer picks one project you mentioned?",
+          "a": "Prepare a two-minute story for each: problem, your part, decisions, trade-offs, result."
+        }
+      ]
+    }
+  ],
+  "flashcards": [
+    {
+      "id": "f1",
+      "kind": "concept",
+      "front": "Safe versus idempotent methods",
+      "back": "Safe: does not change state (GET). Idempotent: repeating has the same intended effect (GET, PUT, DELETE). POST is neither."
+    },
+    {
+      "id": "f2",
+      "kind": "concept",
+      "front": "401 versus 403",
+      "back": "401: not authenticated (missing or invalid credentials). 403: authenticated but not permitted."
+    },
+    {
+      "id": "f3",
+      "kind": "concept",
+      "front": "How to make POST retry-safe",
+      "back": "Client sends an Idempotency-Key; the server stores the first result under it and returns it for repeats."
+    },
+    {
+      "id": "f4",
+      "kind": "concept",
+      "front": "Cost of an index",
+      "back": "Extra storage and slower INSERT, UPDATE and DELETE; benefit only for queries the planner can use it for."
+    },
+    {
+      "id": "f5",
+      "kind": "concept",
+      "front": "Leftmost-prefix rule",
+      "back": "A composite index (a, b) can seek on a, or on a and b, but not on b alone."
+    },
+    {
+      "id": "f6",
+      "kind": "concept",
+      "front": "Cache-aside",
+      "back": "Read the cache; on a miss read the database and fill the cache with a TTL; on a write, update the database and invalidate the key."
+    },
+    {
+      "id": "f7",
+      "kind": "concept",
+      "front": "Cache stampede fix",
+      "back": "Add TTL jitter and let one request rebuild the value (single-flight) while others wait or get a stale value."
+    },
+    {
+      "id": "f8",
+      "kind": "definition",
+      "front": "ACID",
+      "back": "Atomicity, Consistency, Isolation, Durability."
+    },
+    {
+      "id": "f9",
+      "kind": "concept",
+      "front": "Isolation anomalies",
+      "back": "Dirty read (uncommitted data), non-repeatable read (a row changes between reads), phantom (new rows appear)."
+    },
+    {
+      "id": "f10",
+      "kind": "concept",
+      "front": "SQL injection defence",
+      "back": "Parameterised queries. Escaping or filtering input is not the primary defence."
+    },
+    {
+      "id": "f11",
+      "kind": "concept",
+      "front": "CSRF defence",
+      "back": "SameSite cookies plus an unguessable anti-CSRF token on state-changing requests."
+    },
+    {
+      "id": "f12",
+      "kind": "concept",
+      "front": "Prevent overselling",
+      "back": "One atomic conditional update (`SET qty = qty - 1 WHERE qty > 0`) and check the row count."
+    }
+  ]
+}

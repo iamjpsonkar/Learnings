@@ -1,0 +1,1185 @@
+{
+  "id": "k8s-workloads-services",
+  "summary": "Pods, labels and selectors, namespaces, ReplicaSets, Deployments with rolling updates, and Services (ClusterIP, NodePort, LoadBalancer, ExternalName) with DNS discovery.",
+  "minutes": 45,
+  "tags": [
+    "kubernetes",
+    "pods",
+    "deployments",
+    "replicaset",
+    "services",
+    "labels",
+    "dns",
+    "rollout"
+  ],
+  "sources": [
+    {
+      "path": "KUBERNETES/README.md",
+      "note": "Sections 7-10: Pods, labels/selectors/namespaces, ReplicaSets and Deployments, Services and discovery"
+    },
+    {
+      "path": "KUBERNETES/Handson.md",
+      "note": "Hands-on sections 3-8: namespace, Deployment, Pods, replication, Services, debugging drill"
+    },
+    {
+      "path": "KUBERNETES/deployment/deploy.yaml",
+      "note": "Deployment manifest used in the lab"
+    },
+    {
+      "path": "KUBERNETES/services/deploy.yaml",
+      "note": "Deployment with containerPort for the Service examples"
+    },
+    {
+      "path": "KUBERNETES/services/clusterip.yaml",
+      "note": "ClusterIP Service"
+    },
+    {
+      "path": "KUBERNETES/services/nodeport.yaml",
+      "note": "NodePort Service on 30001"
+    },
+    {
+      "path": "KUBERNETES/services/kind.yaml",
+      "note": "kind config with extraPortMappings for 30001"
+    },
+    {
+      "path": "KUBERNETES/replication/rs.yaml",
+      "note": "ReplicaSet example"
+    },
+    {
+      "path": "Cloud-Learnings/10-kubernetes/workloads.md",
+      "note": "Deployment strategy, StatefulSet and rollout operations"
+    },
+    {
+      "path": "Cloud-Learnings/10-kubernetes/services-ingress.md",
+      "note": "Service types, EndpointSlices, discovery"
+    }
+  ],
+  "recap": {
+    "summary": "Pods are the runnable unit but are disposable. A Deployment manages ReplicaSets, which keep the right number of Pods and enable rolling updates and rollback. A Service gives a changing set of Pods a stable virtual endpoint by selecting them with labels.",
+    "keyPoints": [
+      "A bare Pod is not recreated after deletion; use a Deployment for self-healing.",
+      "Labels are key-value metadata; selectors use them to choose objects.",
+      "A Deployment's selector must match its Pod template labels.",
+      "Deployment -> ReplicaSet -> Pods; each rollout creates a new ReplicaSet.",
+      "Service types: ClusterIP (default, internal), NodePort, LoadBalancer, ExternalName (DNS alias only).",
+      "A Service with no endpoints usually means a selector mismatch or no Ready Pods.",
+      "Namespaces group names but do not isolate network traffic by themselves.",
+      "Service DNS: <service>.<namespace>.svc.cluster.local."
+    ],
+    "definitions": [
+      {
+        "term": "Label",
+        "meaning": "A key-value pair attached to an object to organise and select it."
+      },
+      {
+        "term": "Selector",
+        "meaning": "A query over labels used by controllers and Services to find their Pods."
+      },
+      {
+        "term": "ReplicaSet",
+        "meaning": "A controller that keeps a desired number of matching Pods running."
+      },
+      {
+        "term": "Rolling update",
+        "meaning": "Gradually replacing old Pods with new ones so the app stays available."
+      },
+      {
+        "term": "Service",
+        "meaning": "A stable virtual endpoint (IP and DNS name) that load-balances to the ready Pods it selects."
+      },
+      {
+        "term": "EndpointSlice",
+        "meaning": "The object that lists the Pod IPs currently backing a Service."
+      }
+    ]
+  },
+  "sections": [
+    {
+      "id": "intro",
+      "kind": "intro",
+      "title": "From a container to a running application",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "A **Pod** wraps one or more containers that share a network namespace (one IP, talk over `localhost`) and can share volumes. But Pods are replaceable and their IPs change, so you rarely manage them alone. The repo's mental model is a chain:\n\n**Deployment -> ReplicaSet -> Pods**, with a **Service** in front to give clients a stable address."
+        },
+        {
+          "t": "image",
+          "src": "KUBERNETES/assets/deployment_replicaset_pod_relationship.svg",
+          "alt": "Deployment, ReplicaSet and Pod relationship",
+          "caption": "Each layer is managed by the one above it."
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "title": "How to read this lesson",
+          "text": "Sections marked *repo* follow the repository notes and manifests. Sections marked *supplement* add background the repo does not cover."
+        }
+      ]
+    },
+    {
+      "id": "why",
+      "kind": "why",
+      "title": "Why it matters",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Almost every real Kubernetes task is some combination of these objects. Understanding how they link (labels and selectors, not pointers) is what lets you debug \"the app is up but unreachable\" quickly.\n\nThe repo's problem table maps needs to objects: Pods disappear, so **controllers** replace them; more instances means **replica counts**; Pod IPs change, so **Services** give a stable endpoint; releases need control, so **Deployments** keep rollout history."
+        }
+      ]
+    },
+    {
+      "id": "pods",
+      "kind": "concepts",
+      "title": "Pods",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "code",
+          "lang": "yaml",
+          "caption": "A Pod manifest (from the repo README)",
+          "code": "apiVersion: v1\nkind: Pod\nmetadata:\n  name: nginx-pod\n  labels:\n    app: nginx\nspec:\n  containers:\n    - name: nginx\n      image: nginx:1.27\n      ports:\n        - name: http\n          containerPort: 80"
+        },
+        {
+          "t": "code",
+          "lang": "bash",
+          "code": "kubectl apply -f pod.yaml\nkubectl get pod nginx-pod -o wide\nkubectl describe pod nginx-pod\nkubectl logs nginx-pod\nkubectl logs nginx-pod --previous   # logs of the last crashed container\nkubectl exec -it nginx-pod -- sh"
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "title": "Bare Pods do not heal",
+          "text": "A Pod created directly is not recreated after you delete it. Use a controller such as a Deployment for replicas and self-healing."
+        },
+        {
+          "t": "md",
+          "text": "**Multi-container Pods:** containers in one Pod share the Pod IP and may share volumes. Common patterns are *sidecars* and *init containers*. Keep only tightly coupled containers together; two apps belonging to the same product is not a reason to share a Pod."
+        },
+        {
+          "t": "reveal",
+          "prompt": "Two containers in one Pod both try to listen on port 8080. What happens?",
+          "hint": "What do they share?",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "They share one network namespace, so they share the same IP and port space. The second one fails to bind: it is a port conflict, just like two processes on one machine. Containers in different Pods do not conflict because each Pod has its own IP."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "labels",
+      "kind": "concepts",
+      "title": "Labels, selectors and namespaces",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "**Labels** are key-value metadata. **Selectors** pick objects by label. This is how a ReplicaSet finds its Pods and how a Service finds its backends: there is no direct pointer, only matching labels."
+        },
+        {
+          "t": "code",
+          "lang": "bash",
+          "code": "kubectl get pods --show-labels\nkubectl get pods -l app=nginx\nkubectl label pod nginx-pod environment=dev\nkubectl label pod nginx-pod environment-     # trailing '-' removes the label"
+        },
+        {
+          "t": "md",
+          "text": "**Namespaces** give logical grouping and naming scope for namespaced resources (teams, environments, apps). Setting the context namespace changes the default for that context; you can always pass `-n`."
+        },
+        {
+          "t": "code",
+          "lang": "bash",
+          "code": "kubectl create namespace demo\nkubectl get pods -n demo\nkubectl get pods -A\nkubectl config set-context --current --namespace=demo"
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "title": "Namespaces are not network isolation",
+          "text": "Namespaces alone do not block traffic between Pods. Use NetworkPolicies and a CNI that enforces them. Nodes, PersistentVolumes, StorageClasses, ClusterRoles and Namespaces themselves are cluster-scoped, not namespaced."
+        }
+      ]
+    },
+    {
+      "id": "deployments",
+      "kind": "concepts",
+      "title": "ReplicaSets and Deployments",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "compare",
+          "title": "Three replicating controllers",
+          "columns": [
+            "ReplicationController",
+            "ReplicaSet",
+            "Deployment"
+          ],
+          "rows": [
+            {
+              "label": "Status",
+              "cells": [
+                "Legacy, learn for history",
+                "Used under the hood",
+                "What you normally create"
+              ]
+            },
+            {
+              "label": "Selector",
+              "cells": [
+                "Equality-based only",
+                "Set-based via matchExpressions (and matchLabels)",
+                "Same as ReplicaSet (matchLabels)"
+              ]
+            },
+            {
+              "label": "Rollout and rollback",
+              "cells": [
+                "No",
+                "No",
+                "Yes, declarative"
+              ]
+            },
+            {
+              "label": "apiVersion",
+              "cells": [
+                "v1",
+                "apps/v1",
+                "apps/v1"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "code",
+          "lang": "yaml",
+          "file": "KUBERNETES/deployment/deploy.yaml",
+          "caption": "The lab Deployment (as in the repo; note selector and template labels match)",
+          "code": "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  labels:\n    app: nginx-deploy\n  name: nginx-deploy\nspec:\n  replicas: 3\n  selector:\n    matchLabels:\n      app: nginx-deploy\n  strategy: {}\n  template:\n    metadata:\n      labels:\n        app: nginx-deploy\n    spec:\n      containers:\n      - image: nginx\n        name: nginx\n        resources: {}\nstatus: {}"
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "title": "Repo detail",
+          "text": "This file was generated with `--dry-run=client -o yaml`, which is why it contains empty `strategy: {}`, `resources: {}` and `status: {}`. It uses `image: nginx` without a tag, which means `latest`; the README examples pin `nginx:1.27`. Prefer pinned tags."
+        },
+        {
+          "t": "code",
+          "lang": "bash",
+          "code": "kubectl apply -f deployment/deploy.yaml\nkubectl get deployments,replicasets,pods\nkubectl rollout status deployment/nginx-deploy\nkubectl scale deployment/nginx-deploy --replicas=5\nkubectl set image deployment/nginx-deploy nginx=nginx:1.28\nkubectl rollout history deployment/nginx-deploy\nkubectl rollout undo deployment/nginx-deploy"
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "text": "A Deployment's `selector` must match the labels in its Pod template, and selectors should be unique to the workload. Overlapping controllers can end up managing the same Pods."
+        }
+      ]
+    },
+    {
+      "id": "rollout",
+      "kind": "how",
+      "title": "How a rolling update works",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Changing the Pod template (for example the image) makes the Deployment create a **new ReplicaSet** and scale it up while scaling the old one down. Two settings from `Cloud-Learnings/10-kubernetes/workloads.md` bound the pace: `maxSurge` (extra Pods allowed above the desired count) and `maxUnavailable` (Pods allowed to be missing). With `replicas: 3`, `maxSurge: 1`, `maxUnavailable: 0`, there are never fewer than 3 available Pods and never more than 4 in total."
+        },
+        {
+          "t": "stepper",
+          "title": "Rolling from v1 to v2 (3 replicas, maxSurge 1, maxUnavailable 0)",
+          "diagram": {
+            "direction": "LR",
+            "nodes": [
+              {
+                "id": "dep",
+                "label": "Deployment",
+                "detail": "Holds the desired template. A new image changes the template hash.",
+                "group": "controller"
+              },
+              {
+                "id": "rs1",
+                "label": "ReplicaSet v1",
+                "detail": "The old ReplicaSet, scaled down step by step.",
+                "group": "old"
+              },
+              {
+                "id": "rs2",
+                "label": "ReplicaSet v2",
+                "detail": "The new ReplicaSet, scaled up step by step.",
+                "group": "new"
+              },
+              {
+                "id": "svc",
+                "label": "Service",
+                "detail": "Routes only to Ready Pods, so traffic shifts as new Pods become Ready.",
+                "group": "net"
+              }
+            ],
+            "edges": [
+              [
+                "dep",
+                "rs1",
+                "scale down"
+              ],
+              [
+                "dep",
+                "rs2",
+                "scale up"
+              ],
+              [
+                "rs1",
+                "svc"
+              ],
+              [
+                "rs2",
+                "svc"
+              ]
+            ]
+          },
+          "steps": [
+            {
+              "title": "Start",
+              "text": "ReplicaSet v1 has 3 Pods; v2 does not exist.",
+              "highlight": [
+                "dep",
+                "rs1"
+              ]
+            },
+            {
+              "title": "Surge",
+              "text": "A new ReplicaSet v2 is created with 1 Pod (total 4, allowed by maxSurge 1). v1 stays at 3 because maxUnavailable is 0.",
+              "highlight": [
+                "rs2"
+              ]
+            },
+            {
+              "title": "Ready",
+              "text": "When the new Pod passes its readiness check, the Service starts sending it traffic and v1 can drop to 2.",
+              "highlight": [
+                "rs1",
+                "rs2",
+                "svc"
+              ]
+            },
+            {
+              "title": "Repeat",
+              "text": "The cycle continues until v2 has 3 Pods and v1 has 0. v1 is kept (scaled to 0) so `kubectl rollout undo` can switch back.",
+              "highlight": [
+                "rs1",
+                "rs2"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "demo",
+          "id": "reconcile-loop"
+        },
+        {
+          "t": "reveal",
+          "prompt": "After a successful update, why does `kubectl get rs` still list the old ReplicaSet with 0 Pods?",
+          "hint": "What would rollback need?",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "The Deployment keeps old ReplicaSets (up to its revision history limit) so `kubectl rollout undo` can scale a previous one back up quickly. That is the rollout history."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "services",
+      "kind": "concepts",
+      "title": "Services",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Pods come and go and their IPs change. A **Service** provides a stable virtual IP and DNS name and sends traffic to the *ready* Pods that match its selector."
+        },
+        {
+          "t": "image",
+          "src": "KUBERNETES/assets/kubernetes_service_ingress_flow.svg",
+          "alt": "Kubernetes Service traffic flow",
+          "caption": "Service traffic flow from the repo."
+        },
+        {
+          "t": "compare",
+          "title": "Service types",
+          "columns": [
+            "ClusterIP",
+            "NodePort",
+            "LoadBalancer",
+            "ExternalName"
+          ],
+          "rows": [
+            {
+              "label": "Reachable from",
+              "cells": [
+                "Inside the cluster",
+                "Outside, via any node's IP and port",
+                "Outside, via a provider load balancer",
+                "Inside, as a DNS alias"
+              ]
+            },
+            {
+              "label": "Default?",
+              "cells": [
+                "Yes",
+                "No",
+                "No",
+                "No"
+              ]
+            },
+            {
+              "label": "Needs",
+              "cells": [
+                "Nothing extra",
+                "Open port in NodePort range",
+                "A cloud provider or add-on LB (local clusters stay Pending)",
+                "A resolvable external hostname"
+              ]
+            },
+            {
+              "label": "Proxies traffic?",
+              "cells": [
+                "Yes (virtual IP)",
+                "Yes",
+                "Yes",
+                "No: returns a CNAME only"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "code",
+          "lang": "yaml",
+          "file": "KUBERNETES/services/clusterip.yaml",
+          "caption": "ClusterIP Service selecting the lab Deployment's Pods",
+          "code": "apiVersion: v1\nkind: Service\nmetadata:\n  name: cluster-svc\n  labels:\n    env: demo\nspec:\n  type: ClusterIP\n  selector:\n    app: nginx-deploy\n  ports:\n    - name: http\n      port: 80\n      targetPort: 80\n      protocol: TCP"
+        },
+        {
+          "t": "tabs",
+          "tabs": [
+            {
+              "label": "NodePort",
+              "blocks": [
+                {
+                  "t": "code",
+                  "lang": "yaml",
+                  "file": "KUBERNETES/services/nodeport.yaml",
+                  "code": "apiVersion: v1\nkind: Service\nmetadata:\n  name: nodeport-svc\n  labels:\n    env: demo\nspec:\n  type: NodePort\n  selector:\n    app: nginx-deploy\n  ports:\n    - name: http\n      port: 80\n      targetPort: 80\n      nodePort: 30001\n      protocol: TCP"
+                },
+                {
+                  "t": "md",
+                  "text": "For kind, create the cluster with `services/kind.yaml` first: its `extraPortMappings` forward host port 30001 to the node container, so `curl http://localhost:30001` works."
+                }
+              ]
+            },
+            {
+              "label": "kind port mapping",
+              "blocks": [
+                {
+                  "t": "code",
+                  "lang": "yaml",
+                  "file": "KUBERNETES/services/kind.yaml",
+                  "code": "kind: Cluster\napiVersion: kind.x-k8s.io/v1alpha4\nnodes:\n  - role: control-plane\n    extraPortMappings:\n      - containerPort: 30001\n        hostPort: 30001\n        protocol: TCP\n  - role: worker\n  - role: worker"
+                }
+              ]
+            },
+            {
+              "label": "ExternalName",
+              "blocks": [
+                {
+                  "t": "code",
+                  "lang": "yaml",
+                  "file": "KUBERNETES/services/externalname.yaml",
+                  "code": "apiVersion: v1\nkind: Service\nmetadata:\n  name: externalname-svc\n  labels:\n    env: demo\nspec:\n  type: ExternalName\n  externalName: my.service.example.com"
+                },
+                {
+                  "t": "md",
+                  "text": "No selector, no endpoints, no proxying: the cluster DNS simply answers with a CNAME to `my.service.example.com`."
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "discovery",
+      "kind": "how",
+      "title": "Service discovery and debugging",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Inside the same namespace you can usually reach a Service by its short name. From another namespace use `<service>.<namespace>`, or the full name `<service>.<namespace>.svc.cluster.local`. When a Service does not work, follow the selector: Service -> labels -> Pods -> endpoints."
+        },
+        {
+          "t": "code",
+          "lang": "bash",
+          "caption": "Test from inside the cluster (from Handson.md)",
+          "code": "kubectl run curl-client -n demo --image=curlimages/curl:8.12.1 --restart=Never --command -- sleep 3600\nkubectl wait -n demo --for=condition=Ready pod/curl-client --timeout=90s\nkubectl exec -n demo curl-client -- curl -sS http://cluster-svc"
+        },
+        {
+          "t": "code",
+          "lang": "bash",
+          "caption": "Is the selector matching anything?",
+          "code": "kubectl get pods --show-labels\nkubectl get service cluster-svc -o yaml\nkubectl get endpointslices -l kubernetes.io/service-name=cluster-svc\nkubectl get events --sort-by=.metadata.creationTimestamp"
+        },
+        {
+          "t": "callout",
+          "tone": "tip",
+          "text": "A Service with no ready endpoints commonly means a selector mismatch or no Ready backend Pods. Check labels first, then readiness."
+        },
+        {
+          "t": "reveal",
+          "prompt": "Your Service `web` shows `Endpoints: <none>` but `kubectl get pods` shows 3 Running Pods. Name two things to check.",
+          "hint": "Running is not the same as matching or Ready.",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "1. **Labels:** do the Pods' labels exactly match the Service `selector`? (`kubectl get pods --show-labels`)\n2. **Readiness:** are the Pods *Ready* (READY column `1/1`)? Pods failing their readiness probe are removed from endpoints.\n\nAlso confirm the Service and Pods are in the same namespace."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mistakes",
+      "kind": "mistakes",
+      "title": "Common mistakes",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Most failures here are label mismatches, expecting a bare Pod to heal, and assuming Service types do more than they do. The interactive list below covers each."
+        }
+      ]
+    },
+    {
+      "id": "best-practices",
+      "kind": "best-practices",
+      "title": "Best practices",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "- Use Deployments for stateless apps; avoid bare Pods and legacy ReplicationControllers for new work.\n- Pin image tags; avoid relying on `latest`.\n- Keep selectors unique per workload and identical to template labels.\n- Add a readiness probe so Services only send traffic to Pods that can serve it (supplement).\n- Debug with `get`, `describe`, `logs --previous` and events before changing anything.\n- Introduce one fault at a time when practising (wrong image, wrong selector, bad port, too-high request), as the repo's debugging drill suggests."
+        }
+      ]
+    },
+    {
+      "id": "advanced",
+      "kind": "advanced",
+      "title": "Going deeper",
+      "level": "advanced",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "expand",
+          "title": "Repo error: annotations placed under spec",
+          "blocks": [
+            {
+              "t": "callout",
+              "tone": "warn",
+              "title": "Check the repo note",
+              "text": "In `Cloud-Learnings/10-kubernetes/services-ingress.md`, the LoadBalancer example puts `annotations:` inside `spec:`. The Service API has no `spec.annotations` field (I checked the ServiceSpec properties in the Kubernetes OpenAPI spec). Annotations belong under `metadata.annotations`. As written, the manifest would be rejected or the annotations ignored depending on strictness."
+            },
+            {
+              "t": "code",
+              "lang": "yaml",
+              "code": "apiVersion: v1\nkind: Service\nmetadata:\n  name: my-app\n  annotations:\n    service.beta.kubernetes.io/aws-load-balancer-type: \"nlb\"\nspec:\n  type: LoadBalancer\n  selector:\n    app: my-app\n  ports:\n  - port: 443\n    targetPort: 8443"
+            }
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "Headless Services and StatefulSets",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "A headless Service sets `clusterIP: None` and DNS returns the individual Pod IPs instead of one virtual IP. StatefulSets use one (via `serviceName`) to give Pods stable names such as `web-stateful-0`. The repo has `workloads/headless-service.yaml` and `workloads/statefulset.yaml` as a pair; the StatefulSet's `volumeClaimTemplates` gives each Pod its own PVC."
+            }
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "port versus targetPort versus nodePort",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "`port` is what clients connect to on the Service. `targetPort` is the port on the Pod's container. `nodePort` is the port opened on every node (NodePort type; the Cloud-Learnings note gives the default range as 30000-32767). In the repo's manifests all three can be 80 or 30001 purely because nginx listens on 80."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "related",
+      "kind": "related",
+      "title": "Related topics",
+      "level": "beginner",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "This builds on *Kubernetes Architecture and kubectl*. Next, *Kubernetes Configuration, Storage, Security and Troubleshooting* covers ConfigMaps, volumes, RBAC and a systematic debugging method. For HTTP routing in front of Services, see *NGINX: Reverse Proxy* for the underlying ideas."
+        }
+      ]
+    }
+  ],
+  "mistakes": [
+    {
+      "id": "m1",
+      "title": "Expecting a bare Pod to come back",
+      "wrong": "I deleted the Pod and Kubernetes will recreate it.",
+      "why": "Nothing owns a directly created Pod, so no controller replaces it.",
+      "fix": "Create a Deployment (or another controller) and let it own the Pods."
+    },
+    {
+      "id": "m2",
+      "title": "Selector and template labels that differ",
+      "wrong": "Any labels will do as long as the names look similar.",
+      "why": "A Deployment's selector must match its template labels or the API rejects it; a Service whose selector matches no Pods gets no endpoints.",
+      "fix": "Copy the same key-value pairs and verify with --show-labels and endpointslices."
+    },
+    {
+      "id": "m3",
+      "title": "Thinking ExternalName proxies traffic",
+      "wrong": "ExternalName forwards requests to the external host.",
+      "why": "It only returns a DNS CNAME; there is no proxying or endpoint.",
+      "fix": "Use it as a DNS alias, and make sure the external hostname resolves from the cluster."
+    },
+    {
+      "id": "m4",
+      "title": "Assuming namespaces isolate the network",
+      "wrong": "Pods in different namespaces cannot talk to each other.",
+      "why": "By default they can. Namespaces separate names and scope, not traffic.",
+      "fix": "Add NetworkPolicies with a CNI that enforces them."
+    },
+    {
+      "id": "m5",
+      "title": "Relying on latest or on apply success",
+      "wrong": "image: nginx is fine, and apply succeeded so we are done.",
+      "why": "An untagged image resolves to latest, which can change between pulls; apply only means the API accepted the object.",
+      "fix": "Pin versions and check rollout status, Pod readiness and endpoints."
+    }
+  ],
+  "quiz": [
+    {
+      "id": "q1",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "If you delete a Pod that was created directly with kubectl run (no Deployment), Kubernetes automatically recreates it.",
+      "answer": false,
+      "explain": "No controller owns a bare Pod, so nothing recreates it.",
+      "hint": "Who would notice it is gone?"
+    },
+    {
+      "id": "q2",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "What is the default Service type?",
+      "options": [
+        "NodePort",
+        "ExternalName",
+        "LoadBalancer",
+        "ClusterIP"
+      ],
+      "answer": 3,
+      "explain": "ClusterIP is the default: a virtual IP reachable only inside the cluster.",
+      "wrong": {
+        "0": "NodePort must be requested with type: NodePort.",
+        "2": "LoadBalancer must be requested and needs a provider.",
+        "1": "ExternalName must be requested and has no selector."
+      },
+      "hint": "If you omit type, you get an internal-only Service."
+    },
+    {
+      "id": "q3",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "How does a Service decide which Pods receive its traffic?",
+      "options": [
+        "By Pod name prefix",
+        "By namespace only",
+        "By matching its selector against Pod labels (and sending to ready Pods)",
+        "By the order Pods were created"
+      ],
+      "answer": 2,
+      "explain": "A Service's selector is matched against Pod labels; only ready Pods appear in its endpoints.",
+      "wrong": {
+        "0": "Names are irrelevant to Service routing.",
+        "1": "The namespace scopes the lookup but does not select Pods.",
+        "3": "Creation order plays no part."
+      },
+      "hint": "Think labels."
+    },
+    {
+      "id": "q4",
+      "type": "mcq",
+      "kind": "debug",
+      "difficulty": 2,
+      "prompt": "`kubectl apply` of this Deployment fails. What is wrong?",
+      "code": {
+        "lang": "yaml",
+        "code": "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\nspec:\n  replicas: 2\n  selector:\n    matchLabels:\n      app: web\n  template:\n    metadata:\n      labels:\n        app: website\n    spec:\n      containers:\n      - name: web\n        image: nginx:1.27"
+      },
+      "options": [
+        "The selector (app: web) does not match the template label (app: website)",
+        "replicas must be 3 or more",
+        "apps/v1 does not support Deployments",
+        "containers must declare a port"
+      ],
+      "answer": 0,
+      "explain": "A Deployment's selector must match the Pod template labels, otherwise the API rejects it.",
+      "wrong": {
+        "1": "Any non-negative replica count is valid.",
+        "2": "Deployment lives in apps/v1.",
+        "3": "containerPort is optional and informational."
+      },
+      "hint": "Compare the two label values character by character."
+    },
+    {
+      "id": "q5",
+      "type": "multi",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "Which statements about ExternalName Services are true? Select all that apply.",
+      "options": [
+        "It returns a DNS CNAME for an external hostname",
+        "It load-balances traffic across Pods selected by labels",
+        "It does not create endpoints or proxy HTTP",
+        "It requires a cloud load balancer"
+      ],
+      "answer": [
+        0,
+        2
+      ],
+      "explain": "ExternalName is purely a DNS alias with no selector, endpoints or proxying.",
+      "wrong": {
+        "1": "That describes ClusterIP, NodePort and LoadBalancer Services.",
+        "3": "No load balancer is involved."
+      },
+      "hint": "Is there a `selector` in the repo's externalname.yaml?"
+    },
+    {
+      "id": "q6",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 2,
+      "prompt": "You deploy a Service of type LoadBalancer on a local kind cluster and EXTERNAL-IP stays <pending>. Why?",
+      "options": [
+        "The Service selector is wrong",
+        "LoadBalancer Services only work in the default namespace",
+        "kind has no load-balancer implementation unless you add one such as MetalLB",
+        "The Deployment has too many replicas"
+      ],
+      "answer": 2,
+      "explain": "A load balancer must be provisioned by a cloud provider or an add-on; local clusters usually have none, so the address stays Pending.",
+      "wrong": {
+        "0": "A bad selector gives no endpoints but does not by itself explain a Pending external address.",
+        "1": "Namespaces do not restrict LoadBalancer Services.",
+        "3": "Replica count is irrelevant."
+      },
+      "hint": "Who creates the external load balancer?"
+    },
+    {
+      "id": "q7",
+      "type": "mcq",
+      "kind": "code",
+      "difficulty": 2,
+      "prompt": "A Deployment has replicas: 3, maxSurge: 1 and maxUnavailable: 0. During a rolling update, what is the maximum number of Pods that may exist at once?",
+      "options": [
+        "3",
+        "2",
+        "6",
+        "4"
+      ],
+      "answer": 3,
+      "explain": "maxSurge 1 allows one Pod above the desired 3, so up to 4; maxUnavailable 0 keeps at least 3 available.",
+      "wrong": {
+        "0": "That would mean no surge is allowed.",
+        "2": "That would be a 100% surge, which is not what maxSurge: 1 means.",
+        "1": "Two Pods would mean one is unavailable, which maxUnavailable: 0 forbids."
+      },
+      "hint": "Desired count plus the surge.",
+      "code": {
+        "lang": "yaml",
+        "code": "spec:\n  replicas: 3\n  strategy:\n    type: RollingUpdate\n    rollingUpdate:\n      maxSurge: 1\n      maxUnavailable: 0"
+      }
+    },
+    {
+      "id": "q8",
+      "type": "short",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "Which kubectl command reverts a Deployment named nginx-deploy to its previous revision? (Give the full command.)",
+      "accept": [
+        "rollout undo"
+      ],
+      "modelAnswer": "kubectl rollout undo deployment/nginx-deploy",
+      "explain": "rollout undo scales the previous ReplicaSet back up and the current one down.",
+      "hint": "It is a subcommand of rollout."
+    },
+    {
+      "id": "q9",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 3,
+      "prompt": "Placing Pods in different namespaces prevents them from communicating with each other by default.",
+      "answer": false,
+      "explain": "Namespaces provide naming scope, not network isolation; use NetworkPolicies with a compatible CNI.",
+      "hint": "What does the repo say about namespaces and the network?"
+    },
+    {
+      "id": "q10",
+      "type": "mcq",
+      "kind": "debug",
+      "difficulty": 3,
+      "prompt": "A Service has `port: 80` and `targetPort: 8080`, but the container only listens on 80. Requests to the Service hang or are refused. What is the fix?",
+      "options": [
+        "Set targetPort to 80 (the port the container really listens on)",
+        "Change the Service port to 8080",
+        "Change type to NodePort",
+        "Add a label env: demo"
+      ],
+      "answer": 0,
+      "explain": "targetPort must be the port the container listens on; the Service forwards to the Pod on that port.",
+      "wrong": {
+        "1": "port is what clients use; changing it does not change where traffic is sent.",
+        "2": "The type affects exposure, not the container port mapping.",
+        "3": "Labels on the Service metadata do not affect routing."
+      },
+      "hint": "Which field names the port on the Pod?",
+      "code": {
+        "lang": "yaml",
+        "code": "apiVersion: v1\nkind: Service\nmetadata:\n  name: web-svc\nspec:\n  selector:\n    app: web\n  ports:\n  - port: 80\n    targetPort: 8080"
+      }
+    }
+  ],
+  "exercises": [
+    {
+      "id": "e1",
+      "title": "Match the labels",
+      "difficulty": 1,
+      "kind": "concept",
+      "objective": "Predict which Pods a selector chooses.",
+      "concepts": [
+        "labels",
+        "selectors"
+      ],
+      "statement": "Three Pods have labels: A `app=web,env=prod`, B `app=web,env=dev`, C `app=db,env=prod`. Which Pods does the selector `app=web` choose? And the kubectl command to list them?",
+      "hints": [
+        "A selector with one key-value pair matches any Pod with that pair.",
+        "Use -l with get pods."
+      ],
+      "expected": "Pods A and B; `kubectl get pods -l app=web`.",
+      "checklist": [
+        "I included both web Pods",
+        "I excluded the db Pod",
+        "I used -l"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "bash",
+          "code": "kubectl get pods -l app=web\nkubectl get pods -l app=web,env=prod   # only Pod A"
+        }
+      ],
+      "explanation": "Equality-based selectors with several pairs are ANDed.",
+      "extra": "Write a matchExpressions selector that chooses Pods where env is in (prod, dev)."
+    },
+    {
+      "id": "e2",
+      "title": "Deploy, expose and test",
+      "difficulty": 2,
+      "kind": "implementation",
+      "objective": "Run the lab Deployment and Service end to end.",
+      "concepts": [
+        "Deployment",
+        "ClusterIP",
+        "service discovery"
+      ],
+      "statement": "Using the repo files, create the `demo` namespace, deploy `services/deploy.yaml`, apply `services/clusterip.yaml`, and fetch the nginx page from a temporary Pod. List the commands and what you expect at each verification step.",
+      "hints": [
+        "Remember `-n demo` on each command.",
+        "The Service selects `app: nginx-deploy`.",
+        "Use a curl image for the client."
+      ],
+      "expected": "3 available replicas, a Service with 3 endpoints, and the nginx welcome page HTML printed by curl.",
+      "checklist": [
+        "Namespace exists first",
+        "I checked endpointslices",
+        "I tested from inside the cluster"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "bash",
+          "code": "kubectl apply -f namespaces/ns.yaml\nkubectl apply -n demo -f services/deploy.yaml\nkubectl rollout status deployment/nginx-deploy -n demo\nkubectl apply -n demo -f services/clusterip.yaml\nkubectl get svc,endpointslices -n demo\nkubectl run curl-client -n demo --image=curlimages/curl:8.12.1 --restart=Never --command -- sleep 3600\nkubectl wait -n demo --for=condition=Ready pod/curl-client --timeout=90s\nkubectl exec -n demo curl-client -- curl -sS http://cluster-svc"
+        }
+      ],
+      "explanation": "Each step verifies one layer: the rollout (Pods), the endpoints (selector), and curl (DNS plus routing).",
+      "extra": "Clean up with `kubectl delete pod curl-client -n demo` and delete the Service and Deployment."
+    },
+    {
+      "id": "e3",
+      "title": "Fix the empty Service",
+      "difficulty": 3,
+      "kind": "debug",
+      "objective": "Systematically find why a Service has no endpoints.",
+      "concepts": [
+        "selectors",
+        "endpoints",
+        "debugging"
+      ],
+      "statement": "You apply the manifests below. `kubectl get endpointslices` shows no addresses for `web-svc`, and Pods are Running. Find two defects and fix them.",
+      "starter": {
+        "lang": "yaml",
+        "code": "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\nspec:\n  replicas: 2\n  selector:\n    matchLabels:\n      app: web\n  template:\n    metadata:\n      labels:\n        app: web\n    spec:\n      containers:\n      - name: web\n        image: nginx:1.27\n        ports:\n        - containerPort: 80\n---\napiVersion: v1\nkind: Service\nmetadata:\n  name: web-svc\nspec:\n  selector:\n    app: webapp\n  ports:\n  - port: 80\n    targetPort: 8080"
+      },
+      "hints": [
+        "Compare the Service selector with the Pod label.",
+        "Which port does nginx listen on?",
+        "Use `kubectl get pods --show-labels`."
+      ],
+      "expected": "Service selector `app: web` and targetPort 80.",
+      "checklist": [
+        "Selector fixed",
+        "targetPort fixed",
+        "I verified with endpointslices"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "yaml",
+          "code": "apiVersion: v1\nkind: Service\nmetadata:\n  name: web-svc\nspec:\n  selector:\n    app: web          # was webapp\n  ports:\n  - port: 80\n    targetPort: 80    # was 8080; nginx listens on 80"
+        }
+      ],
+      "explanation": "The selector mismatch causes zero endpoints. The wrong targetPort would then cause failed connections even once endpoints exist.",
+      "extra": "Add a readiness probe and watch what happens to endpoints if it fails."
+    }
+  ],
+  "interview": [
+    {
+      "id": "i1",
+      "level": 1,
+      "type": "conceptual",
+      "question": "What is the relationship between a Deployment, a ReplicaSet and a Pod?",
+      "hint": "Who creates whom?",
+      "answer": "A **Deployment** declares the desired state of a stateless app and manages **ReplicaSets**. Each ReplicaSet keeps a set number of identical **Pods** running. A rollout creates a new ReplicaSet and scales the old one down, which gives rolling updates and rollback.",
+      "keyPoints": [
+        "Deployment manages ReplicaSets",
+        "ReplicaSet maintains Pod count",
+        "New template means new ReplicaSet",
+        "Old ReplicaSets are kept for rollback"
+      ],
+      "commonWrong": [
+        {
+          "answer": "The Deployment creates Pods directly.",
+          "why": "It creates ReplicaSets, which create Pods."
+        }
+      ],
+      "followups": [
+        {
+          "q": "Why not create ReplicaSets directly?",
+          "a": "A bare ReplicaSet has no rollout or rollback; the Deployment adds those."
+        },
+        {
+          "q": "What happens if the selector and template labels differ?",
+          "a": "The API server rejects the Deployment."
+        }
+      ]
+    },
+    {
+      "id": "i2",
+      "level": 1,
+      "type": "conceptual",
+      "question": "Why do we need Services when Pods already have IP addresses?",
+      "hint": "What happens to a Pod IP when the Pod is replaced?",
+      "answer": "Pod IPs are ephemeral: replacement Pods get new IPs. A Service gives clients a stable virtual IP and DNS name and load-balances to the ready Pods matched by its label selector.",
+      "keyPoints": [
+        "Pod IPs change",
+        "Stable IP and DNS name",
+        "Selector chooses backends",
+        "Only ready Pods get traffic"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Services are needed because Pods cannot talk to each other.",
+          "why": "Pods can reach each other by IP; Services solve stability and load-balancing."
+        }
+      ],
+      "followups": [
+        {
+          "q": "Compare ClusterIP, NodePort and LoadBalancer.",
+          "a": "ClusterIP is internal; NodePort opens a port on every node; LoadBalancer asks a provider for an external load balancer (and typically builds on a NodePort)."
+        }
+      ]
+    },
+    {
+      "id": "i3",
+      "level": 2,
+      "type": "debugging",
+      "question": "Your Service returns connection errors but all Pods are Running. How do you debug it?",
+      "hint": "Follow Service -> selector -> Pods -> endpoints -> ports.",
+      "answer": "1. `kubectl describe svc` / `get endpointslices -l kubernetes.io/service-name=<svc>` to see whether endpoints exist.\n2. If none, compare the Service selector with `kubectl get pods --show-labels`, and check the Pods are Ready.\n3. If endpoints exist, check `targetPort` against the container's real port.\n4. Test from a temporary Pod with curl using the Service DNS name; check namespaces and events.",
+      "keyPoints": [
+        "Check endpoints first",
+        "Selector versus labels",
+        "Readiness",
+        "port versus targetPort",
+        "Test from inside the cluster"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Delete and recreate the Service.",
+          "why": "It hides the root cause; mismatched labels or ports will recur."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What if DNS fails?",
+          "a": "Check CoreDNS Pods in kube-system and use nslookup from a Pod."
+        },
+        {
+          "q": "Running but not Ready?",
+          "a": "Describe the Pod; the readiness probe is failing, so the Pod is excluded from endpoints."
+        }
+      ]
+    },
+    {
+      "id": "i4",
+      "level": 2,
+      "type": "scenario",
+      "question": "Explain how you would roll out a new image version with zero downtime and roll back if it fails.",
+      "hint": "Think rollingUpdate and readiness.",
+      "answer": "Use a Deployment with the RollingUpdate strategy (for example maxSurge 1, maxUnavailable 0) and a readiness probe. `kubectl set image` (or edit the manifest and apply) starts the rollout; watch with `kubectl rollout status`. If it fails, `kubectl rollout undo` returns to the previous ReplicaSet. `rollout history` lists revisions.",
+      "keyPoints": [
+        "RollingUpdate strategy",
+        "Readiness probe gates traffic",
+        "rollout status to watch",
+        "rollout undo to revert"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Delete the Deployment and recreate it.",
+          "why": "That causes downtime and loses rollout history."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What is the Recreate strategy?",
+          "a": "It kills all old Pods first, then creates new ones; simple but causes downtime."
+        }
+      ]
+    },
+    {
+      "id": "i5",
+      "level": 3,
+      "type": "conceptual",
+      "question": "When would you use a StatefulSet with a headless Service instead of a Deployment?",
+      "hint": "Stable identity and storage.",
+      "answer": "When each replica needs a stable name and its own persistent storage, such as databases. A StatefulSet gives ordered, stable Pod names (`name-0`, `name-1`) and per-Pod PVCs via `volumeClaimTemplates`. A headless Service (`clusterIP: None`) gives each Pod its own DNS record. Deployments treat Pods as interchangeable.",
+      "keyPoints": [
+        "Stable names",
+        "Per-Pod PVC",
+        "Ordered scaling",
+        "Headless Service for per-Pod DNS"
+      ],
+      "commonWrong": [
+        {
+          "answer": "StatefulSets make a database highly available automatically.",
+          "why": "They provide identity and storage, not replication logic; the application must handle replication."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What does a headless Service return in DNS?",
+          "a": "The individual Pod IPs instead of one virtual IP."
+        }
+      ]
+    }
+  ],
+  "flashcards": [
+    {
+      "id": "f1",
+      "kind": "concept",
+      "front": "Deployment -> ? -> Pods",
+      "back": "Deployment manages ReplicaSets, which manage Pods."
+    },
+    {
+      "id": "f2",
+      "kind": "concept",
+      "front": "What must match in a Deployment?",
+      "back": "spec.selector.matchLabels must match spec.template.metadata.labels."
+    },
+    {
+      "id": "f3",
+      "kind": "definition",
+      "front": "ClusterIP",
+      "back": "Default Service type: an internal virtual IP reachable only inside the cluster."
+    },
+    {
+      "id": "f4",
+      "kind": "definition",
+      "front": "NodePort",
+      "back": "Exposes a port on every node (default range 30000-32767) that forwards to the Service."
+    },
+    {
+      "id": "f5",
+      "kind": "definition",
+      "front": "ExternalName",
+      "back": "A DNS CNAME alias to an external host; no selector, endpoints or proxying."
+    },
+    {
+      "id": "f6",
+      "kind": "concept",
+      "front": "Full Service DNS name?",
+      "back": "<service>.<namespace>.svc.cluster.local"
+    },
+    {
+      "id": "f7",
+      "kind": "concept",
+      "front": "Service has no endpoints. First checks?",
+      "back": "Selector versus Pod labels, and whether Pods are Ready; then targetPort."
+    },
+    {
+      "id": "f8",
+      "kind": "concept",
+      "front": "Commands for scale, update, undo?",
+      "back": "kubectl scale, kubectl set image, kubectl rollout undo (watch with rollout status)."
+    },
+    {
+      "id": "f9",
+      "kind": "concept",
+      "front": "Do namespaces isolate network traffic?",
+      "back": "No. Use NetworkPolicies with a CNI that enforces them."
+    },
+    {
+      "id": "f10",
+      "kind": "concept",
+      "front": "port vs targetPort?",
+      "back": "port is the Service's port for clients; targetPort is the container port on the Pod."
+    }
+  ]
+}

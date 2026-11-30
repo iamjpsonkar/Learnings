@@ -1,0 +1,309 @@
+{
+  "id": "database-design",
+  "summary": "How to model data with entities and relationships, normalize it, index it for the queries you run, reason about ACID and isolation, and choose between SQL and NoSQL.",
+  "minutes": 40,
+  "tags": ["database design", "normalization", "indexing", "ACID", "isolation levels", "SQL vs NoSQL", "ER diagram"],
+  "sources": [
+    { "path": "SYSTEM_DESIGN/README.md", "note": "Database Design, ER diagram, RDBMS vs NoSQL comparison, Database Design Tips" },
+    { "path": "Cloud-Learnings/18-databases/relational.md", "note": "Schema design essentials, indexes, PostgreSQL settings" },
+    { "path": "Cloud-Learnings/18-databases/nosql.md", "note": "Choosing a NoSQL database, DynamoDB vs MongoDB vs PostgreSQL" },
+    { "path": "Cloud-Learnings/18-databases/query-optimization.md", "note": "EXPLAIN ANALYZE, index types, anti-patterns, N+1" },
+    { "path": "Cloud-Learnings/18-databases/replication.md", "note": "Replication types, read replicas" },
+    { "path": "Cloud-Learnings/18-databases/caching.md", "note": "Caching strategies, cache-aside, TTL" },
+    { "path": "Cloud-Learnings/18-databases/backups.md", "note": "RPO and RTO targets, snapshots, restore testing" },
+    { "path": "Interview_PREP/README.md", "note": "Database indexing, ACID properties, isolation levels" }
+  ],
+  "recap": {
+    "summary": "Good database design starts from entities and relationships, removes redundancy through normalization, and adds indexes for the queries you actually run. Transactions give you ACID, with the isolation level trading safety for concurrency. SQL versus NoSQL is decided by access patterns, consistency needs, data shape and scale, not by fashion.",
+    "keyPoints": [
+      "Model entities, attributes and relationships (1:1, 1:N, M:N) first; M:N relationships become a join table.",
+      "Normalization removes redundancy and update anomalies: 1NF atomic values, 2NF no partial key dependency, 3NF no transitive dependency.",
+      "A list stuffed into one column (such as comma-separated ids) breaks 1NF; use a child table.",
+      "An index speeds reads but costs storage and write time; build indexes from measured query patterns and check them with the query planner.",
+      "A composite index on (a, b) serves queries on a, or on a and b, but not on b alone.",
+      "ACID: atomicity, consistency, isolation, durability. Stronger isolation prevents more anomalies but reduces concurrency.",
+      "Choose a database from access patterns, consistency needs, data shape, scale and operations; many NoSQL products now support transactions."
+    ],
+    "definitions": [
+      { "term": "Normalization", "meaning": "Organizing tables so each fact is stored once, to reduce redundancy and update anomalies." },
+      { "term": "Foreign key", "meaning": "A column that references the primary key of another table and lets the database enforce the link." },
+      { "term": "Index", "meaning": "An extra data structure (commonly a B-tree) that lets the database find rows without scanning the whole table." },
+      { "term": "Transaction", "meaning": "A group of operations treated as one unit that either fully commits or fully rolls back." },
+      { "term": "Isolation level", "meaning": "How much one running transaction is shielded from the effects of other concurrent transactions." },
+      { "term": "Eventual consistency", "meaning": "Replicas may briefly disagree but converge to the same value if no new writes arrive." }
+    ]
+  },
+  "sections": [
+    {
+      "id": "intro", "kind": "intro", "title": "What is database design?", "level": "beginner", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "The repo's system design notes describe database design as the backbone of a system: it shapes efficiency, scalability and data integrity. Three key concepts anchor it: **ER modeling** (what are the things and how do they relate), **normalization** (store each fact once) and **indexing** (find rows fast).\n\nThis lesson adds transactions and isolation from the interview notes, and the SQL-versus-NoSQL decision from the cloud database notes." },
+        { "t": "callout", "tone": "note", "title": "How to read this lesson", "text": "Sections marked *repo* follow the repository notes. Sections marked *supplement* add background the repo does not cover. All runnable Python here uses the built-in `sqlite3` module so you can try it; PostgreSQL behaves similarly for these examples but details differ." }
+      ]
+    },
+    {
+      "id": "why", "kind": "why", "title": "Why design matters", "level": "beginner", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "The repo lists four reasons good design matters:\n\n1. **Data integrity:** accurate, consistent data without redundancy.\n2. **Efficient retrieval:** fast queries even on large datasets.\n3. **Scalability:** the model still works as data and users grow.\n4. **Maintainability:** fewer errors and simpler changes later.\n\nA schema is the hardest part of a system to change once it holds real data, which is why Alembic migrations (a separate topic) exist." }
+      ]
+    },
+    {
+      "id": "er", "kind": "concepts", "title": "Entities, relationships and keys", "level": "beginner", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "An **entity** is a thing you store data about (User, Product, Order). **Attributes** are its properties. **Relationships** say how entities connect: one-to-one, one-to-many, or many-to-many. A **primary key** identifies a row; a **foreign key** points at another table's primary key. The repo's ER section uses a Student / Course / Enrollment example, where Enrollment is the table that links the two." },
+        { "t": "diagram", "title": "E-commerce ER sketch", "direction": "LR", "nodes": [
+          { "id": "users", "label": "users", "detail": "One row per customer. Primary key: id.", "group": "entity" },
+          { "id": "orders", "label": "orders", "detail": "One row per order. Foreign key user_id points to users.id.", "group": "entity" },
+          { "id": "items", "label": "order_items", "detail": "Join table for the many-to-many link between orders and products. Primary key is (order_id, product_id).", "group": "link" },
+          { "id": "products", "label": "products", "detail": "One row per product, with its current price.", "group": "entity" }
+        ], "edges": [["users", "orders", "1 : N"], ["orders", "items", "1 : N"], ["products", "items", "1 : N"]], "caption": "An order has many products and a product appears in many orders, so a join table sits between them." },
+        { "t": "reveal", "prompt": "A student can enrol in many courses and a course has many students. How would you store that relationship?", "hint": "Neither table can hold a single foreign key for it.", "blocks": [
+          { "t": "md", "text": "Add a third table, **enrollment**, with `student_id` and `course_id` foreign keys (and the grade, which belongs to the pair). This is exactly the repo's ER example, and the same shape as `order_items` above." }
+        ] }
+      ]
+    },
+    {
+      "id": "normalization", "kind": "concepts", "title": "Normalization", "level": "intermediate", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "The repo defines normalization as organizing data to remove redundancy and dependency problems, such as avoiding repeating groups. Redundant copies lead to **update anomalies**: change a product name in one row and forget another, and the data now disagrees with itself." },
+        { "t": "tabs", "tabs": [
+          { "label": "1NF", "blocks": [
+            { "t": "md", "text": "**First normal form:** every column holds a single, atomic value and there are no repeating groups. A column like `product_ids = \"p1,p2,p3\"` breaks it. Fix: one row per order line in a child table." }
+          ] },
+          { "label": "2NF", "blocks": [
+            { "t": "md", "text": "**Second normal form:** in 1NF, and every non-key column depends on the *whole* primary key. In `order_items(order_id, product_id, product_name, qty)`, `product_name` depends only on `product_id`, so move it to `products`." }
+          ] },
+          { "label": "3NF", "blocks": [
+            { "t": "md", "text": "**Third normal form:** in 2NF, and non-key columns depend only on the key, not on other non-key columns. If `orders` stores `user_id` and `user_email`, the email depends on `user_id`, so it belongs in `users`." }
+          ] }
+        ] },
+        { "t": "callout", "tone": "warn", "title": "The repo's worked example is not actually normalized", "text": "In `SYSTEM_DESIGN/README.md` the e-commerce solution gives Order an attribute `product_ids: String` (the notes say the order contains a list of product IDs) and then concludes 'Already in Normalized form'. A list of ids in one string column violates 1NF, which the same note's normalization section warns against (repeating groups). The fix is an `order_items` table, shown in the next section. The same example also types money as Float; `relational.md` uses an integer `total_cents`, which avoids rounding error." }
+      ]
+    },
+    {
+      "id": "example", "kind": "example", "title": "Worked example: a normalized order schema", "level": "intermediate", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "This runnable script rebuilds the repo's e-commerce example with the join table. Notice how the database itself refuses an order line for a product that does not exist." },
+        { "t": "code", "lang": "python", "caption": "users, products, orders and order_items with foreign keys", "code": "import sqlite3\n\ndb = sqlite3.connect(\":memory:\")\ndb.executescript(\"\"\"\nPRAGMA foreign_keys = ON;\nCREATE TABLE users    (id INTEGER PRIMARY KEY, email TEXT NOT NULL UNIQUE);\nCREATE TABLE products (id INTEGER PRIMARY KEY, name TEXT NOT NULL, price_cents INTEGER NOT NULL CHECK (price_cents >= 0));\nCREATE TABLE orders   (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), placed_at TEXT NOT NULL);\nCREATE TABLE order_items (\n    order_id   INTEGER NOT NULL REFERENCES orders(id),\n    product_id INTEGER NOT NULL REFERENCES products(id),\n    qty        INTEGER NOT NULL CHECK (qty > 0),\n    unit_price_cents INTEGER NOT NULL,\n    PRIMARY KEY (order_id, product_id)\n);\n\"\"\")\ndb.execute(\"INSERT INTO users VALUES (1, 'a@example.com')\")\ndb.executemany(\"INSERT INTO products VALUES (?,?,?)\", [(1, \"pen\", 150), (2, \"book\", 1200)])\ndb.execute(\"INSERT INTO orders VALUES (100, 1, '2026-01-01')\")\ndb.executemany(\"INSERT INTO order_items VALUES (100,?,?,?)\", [(1, 2, 150), (2, 1, 1200)])\n\nprint(db.execute(\"\"\"SELECT o.id, SUM(i.qty * i.unit_price_cents)\n                    FROM orders o JOIN order_items i ON i.order_id = o.id GROUP BY o.id\"\"\").fetchall())\ntry:\n    db.execute(\"INSERT INTO order_items VALUES (100, 99, 1, 10)\")\nexcept sqlite3.IntegrityError as e:\n    print(\"rejected:\", e)" },
+        { "t": "reveal", "prompt": "Why does order_items copy unit_price_cents instead of reading the price from products at query time?", "hint": "What happens to old orders when a product's price changes?", "blocks": [
+          { "t": "md", "text": "The price an order was placed at is a **historical fact** about that order, not a duplicate of the current price. If you read `products.price_cents`, every old order would silently change when the price changes. Deliberately copying a value like this is fine; copying one that must always match its source is not." }
+        ] }
+      ]
+    },
+    {
+      "id": "indexing", "kind": "how", "title": "Indexing", "level": "intermediate", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "Without an index the database scans every row (a **sequential scan**). An index is a separate structure, usually a B-tree, that lets it jump to matching rows. The repo's interview notes list B-tree, hash and full-text indexes and add that indexes consume storage and make writes more expensive, so choose them from measured query patterns and verify with the query planner." },
+        { "t": "code", "lang": "python", "caption": "Watch the plan change from a scan to an index search (SQLite EXPLAIN QUERY PLAN)", "code": "import sqlite3\n\ndb = sqlite3.connect(\":memory:\")\ndb.execute(\"CREATE TABLE orders (id INTEGER PRIMARY KEY, user_id INTEGER, status TEXT)\")\ndb.executemany(\"INSERT INTO orders (user_id, status) VALUES (?, 'paid')\", [(i % 500,) for i in range(5000)])\n\ndef plan(sql):\n    return [row[3] for row in db.execute(\"EXPLAIN QUERY PLAN \" + sql)]\n\nq = \"SELECT * FROM orders WHERE user_id = 42\"\nprint(\"before:\", plan(q))\ndb.execute(\"CREATE INDEX idx_orders_user_id ON orders (user_id)\")\nprint(\"after: \", plan(q))" },
+        { "t": "md", "text": "In PostgreSQL the equivalent tool is `EXPLAIN (ANALYZE, BUFFERS)`, which the repo's `query-optimization.md` recommends. Look for `Seq Scan` on big tables and for estimated rows that differ wildly from actual rows (stale statistics; run `ANALYZE`)." },
+        { "t": "compare", "title": "PostgreSQL index types (from query-optimization.md)", "columns": ["B-tree", "GIN", "BRIN", "Partial / expression"], "rows": [
+          { "label": "Best for", "cells": ["Equality, ranges, ORDER BY (the default)", "JSONB, arrays, full-text search", "Huge append-only tables in natural order (time series)", "A subset of rows, or a computed value like LOWER(email)"] },
+          { "label": "Trade-off", "cells": ["Costs write time and space", "Slower to update than B-tree", "Tiny, but only works when data is physically ordered", "Only helps queries that match the same condition"] }
+        ] },
+        { "t": "expand", "title": "Composite indexes and the leftmost-prefix rule (supplement, verified in SQLite)", "blocks": [
+          { "t": "md", "text": "An index on `(user_id, status)` is sorted by user_id first, then status. It can serve `WHERE user_id = ?` and `WHERE user_id = ? AND status = ?`, but not `WHERE status = ?` alone. I confirmed this in SQLite: the status-only query reported `SCAN orders`. Likewise `WHERE LOWER(email) = ?` ignores a plain index on `email`; the repo's fix is an expression index on `LOWER(email)`. PostgreSQL follows the same principles, though its planner can sometimes use a multicolumn index differently, so always check with `EXPLAIN`." }
+        ] }
+      ]
+    },
+    {
+      "id": "acid", "kind": "how", "title": "Transactions, ACID and isolation", "level": "intermediate", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "A **transaction** groups several statements into one unit. ACID describes the guarantees:\n\n- **Atomicity:** all of it happens, or none of it.\n- **Consistency:** constraints hold before and after.\n- **Isolation:** concurrent transactions do not trample each other.\n- **Durability:** once committed, it survives a crash." },
+        { "t": "code", "lang": "python", "caption": "Atomicity and consistency: the second transfer would overdraw, so it is rolled back", "code": "import sqlite3\n\ndb = sqlite3.connect(\":memory:\", isolation_level=None)  # manual transaction control\ndb.execute(\"CREATE TABLE account (id INTEGER PRIMARY KEY, balance INTEGER NOT NULL CHECK (balance >= 0))\")\ndb.executemany(\"INSERT INTO account VALUES (?, ?)\", [(1, 100), (2, 0)])\n\ndef transfer(src, dst, amount):\n    db.execute(\"BEGIN\")\n    try:\n        db.execute(\"UPDATE account SET balance = balance + ? WHERE id = ?\", (amount, dst))\n        db.execute(\"UPDATE account SET balance = balance - ? WHERE id = ?\", (amount, src))\n        db.execute(\"COMMIT\")\n    except sqlite3.IntegrityError:\n        db.execute(\"ROLLBACK\")\n        print(\"rolled back\")\n\ntransfer(1, 2, 70)\ntransfer(1, 2, 70)   # would overdraw account 1\nprint(db.execute(\"SELECT id, balance FROM account ORDER BY id\").fetchall())" },
+        { "t": "md", "text": "Notice the credit to account 2 ran first in the failed transfer, yet account 2 still shows 70, not 140: the rollback undid it." },
+        { "t": "compare", "title": "SQL-standard isolation levels", "columns": ["Read uncommitted", "Read committed", "Repeatable read", "Serializable"], "rows": [
+          { "label": "Dirty read (see uncommitted data)", "cells": ["Possible", "Prevented", "Prevented", "Prevented"] },
+          { "label": "Non-repeatable read (same row, different value)", "cells": ["Possible", "Possible", "Prevented", "Prevented"] },
+          { "label": "Phantom read (new rows appear)", "cells": ["Possible", "Possible", "Possible by the standard", "Prevented"] },
+          { "label": "Concurrency", "cells": ["Highest", "High", "Lower", "Lowest"] }
+        ] },
+        { "t": "callout", "tone": "warn", "title": "Guarantees vary by database", "text": "The repo notes say exact isolation guarantees vary by database. For example, PostgreSQL treats read uncommitted as read committed (supplement, from the PostgreSQL docs; verify for your version), and some engines are stricter than the standard at repeatable read. Read your database's documentation before relying on a level." }
+      ]
+    },
+    {
+      "id": "sql-nosql", "kind": "concepts", "title": "SQL versus NoSQL", "level": "intermediate", "origin": "repo",
+      "blocks": [
+        { "t": "compare", "title": "RDBMS vs NoSQL (SYSTEM_DESIGN/README.md)", "columns": ["RDBMS", "NoSQL"], "rows": [
+          { "label": "Data model", "cells": ["Tables with a predefined schema", "Document, key-value, wide-column or graph"] },
+          { "label": "Schema", "cells": ["Enforced; changes via migrations", "Flexible or dynamic; add fields freely"] },
+          { "label": "Scaling", "cells": ["Commonly scale up; scale out with replicas, partitioning or distributed SQL", "Commonly designed for horizontal partitioning"] },
+          { "label": "Transactions", "cells": ["Strong multi-row ACID is typical", "Guarantees vary; many products support ACID with different scope and cost"] },
+          { "label": "Best for", "cells": ["Complex queries, joins, financial data", "Rapidly changing shapes, huge scale, simple lookups"] }
+        ] },
+        { "t": "md", "text": "The repo's own conclusion is that this is not a simple consistency-versus-scalability choice: pick from **access patterns, consistency and transaction needs, data shape, scale, operational maturity and cost**, and verify the guarantees of the specific product." },
+        { "t": "callout", "tone": "warn", "title": "Outdated limit in nosql.md", "text": "`Cloud-Learnings/18-databases/nosql.md` says DynamoDB transactions cover 'Up to 25 items'. AWS raised the limit to 100 actions per transaction in September 2022, and the current `TransactWriteItems` reference states a maximum of 100 (also a 4 MB aggregate size limit). I checked this against AWS documentation." },
+        { "t": "tabs", "tabs": [
+          { "label": "Choose relational when", "blocks": [ { "t": "md", "text": "Data is structured, relationships matter, you need joins and multi-row ACID (orders, payments, ledgers). The repo's guide: structured data that needs ACID points to MySQL, Oracle, SQL Server or Postgres." } ] },
+          { "label": "Choose document / key-value when", "blocks": [ { "t": "md", "text": "Shapes vary (a product catalogue) or access is mostly by key (sessions, profiles). The repo suggests document stores such as MongoDB or Couchbase for catalogues and Redis for sessions and rate limiting." } ] },
+          { "label": "Choose wide-column / specialised when", "blocks": [ { "t": "md", "text": "Ever-increasing, write-heavy data such as ride data (Cassandra, HBase), full-text search (Elasticsearch, Solr), metrics (InfluxDB, OpenTSDB), analytics (data warehouse, Hadoop), blobs (S3 plus a CDN)." } ] }
+        ] },
+        { "t": "reveal", "prompt": "The repo's tip says 'use a combination of DBs'. Sketch one for an online shop.", "hint": "Match each kind of data to the store that fits its access pattern.", "blocks": [
+          { "t": "md", "text": "Orders, payments and inventory in a relational database (ACID); product catalogue details in a document store; sessions and hot product pages in Redis; images in blob storage behind a CDN; product search in Elasticsearch. The repo's tip is 'complete data in RDB, small info in document based'." }
+        ] }
+      ]
+    },
+    {
+      "id": "scale", "kind": "advanced", "title": "Scaling reads, caching and recovery", "level": "advanced", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "Once the schema and indexes are right, three more tools appear, each with a trade-off the repo notes call out." },
+        { "t": "expand", "title": "Replication and read replicas", "blocks": [
+          { "t": "md", "text": "`replication.md`: replication serves high availability and read scaling. Asynchronous streaming replication has slight lag; synchronous waits for the replica and avoids data loss at higher latency. Reads from a replica can therefore be slightly stale, which is the consistency price of read scaling." }
+        ] },
+        { "t": "expand", "title": "Caching", "blocks": [
+          { "t": "md", "text": "`caching.md` lists cache-aside, write-through, write-behind, read-through and refresh-ahead. Cache-aside suits read-heavy data that can tolerate staleness. The TTL guide suggests never caching things like account balances during checkout or payment status." }
+        ] },
+        { "t": "expand", "title": "Backups: RPO and RTO", "blocks": [
+          { "t": "md", "text": "`backups.md` defines RPO (how much data you can lose) and RTO (how long you can be down) per tier, for example under 1 minute RPO for payment and order data via continuous WAL archiving plus a standby, and says an untested backup is not a backup. Test restores regularly." }
+        ] },
+        { "t": "expand", "title": "Common query anti-patterns", "blocks": [
+          { "t": "md", "text": "From `query-optimization.md`: a function on an indexed column (`LOWER(email)`), a leading wildcard (`LIKE '%shirt%'`), `SELECT *`, large `OFFSET` pagination (prefer keyset pagination), and the N+1 query problem (one query per row of a parent list; use a join or eager loading)." }
+        ] }
+      ]
+    },
+    {
+      "id": "mistakes", "kind": "mistakes", "title": "Common mistakes", "level": "intermediate", "origin": "supplement",
+      "blocks": [
+        { "t": "md", "text": "The usual traps are cramming lists into a column, over- or under-indexing, assuming isolation levels mean the same everywhere, and picking a database by hype. The interactive list below covers each." }
+      ]
+    },
+    {
+      "id": "best-practices", "kind": "best-practices", "title": "Best practices", "level": "intermediate", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "From `relational.md` and the other notes:\n\n- Give every table a primary key, timestamps (`created_at`, `updated_at`), and use constraints (`NOT NULL`, `CHECK`, foreign keys) so the database defends your data.\n- Store money as integers (for example `total_cents`) plus a currency code.\n- Index for your real queries; partial indexes keep indexes small.\n- Use `EXPLAIN` before and after adding an index.\n- Denormalize only deliberately, for a measured read-performance reason.\n- Take a backup before a schema migration, and test restores." }
+      ]
+    },
+    {
+      "id": "related", "kind": "related", "title": "Related topics", "level": "beginner", "origin": "supplement",
+      "blocks": [
+        { "t": "md", "text": "*SQL and PostgreSQL* teaches the queries behind these examples, *Alembic Migrations* shows how to change a schema safely, and the system design topics (URL shortener, news feed) apply these choices to real designs." }
+      ]
+    }
+  ],
+  "mistakes": [
+    { "id": "m1", "title": "Storing a list in one column", "wrong": "An order can keep its products as 'p1,p2,p3' in a single string column.", "why": "It breaks 1NF: you cannot index, join or enforce foreign keys on individual items, and updates require string surgery.", "fix": "Create an order_items child table with one row per product line." },
+    { "id": "m2", "title": "Indexing every column", "wrong": "More indexes always make the database faster.", "why": "Each index uses storage and must be updated on every write; unused indexes only add cost.", "fix": "Index columns from measured queries, check plans with EXPLAIN, and drop unused indexes." },
+    { "id": "m3", "title": "Expecting a composite index to serve any column order", "wrong": "An index on (user_id, status) also speeds up WHERE status = 'paid'.", "why": "The index is sorted by user_id first; without a user_id condition the planner usually scans.", "fix": "Put the most commonly filtered leading column first, or add a separate index." },
+    { "id": "m4", "title": "Treating NoSQL as 'no ACID' and SQL as 'cannot scale'", "wrong": "NoSQL never supports transactions; relational databases cannot scale.", "why": "The repo notes say guarantees vary by product and that modern systems overlap substantially.", "fix": "Check the specific product's transaction scope, consistency model and scaling options." },
+    { "id": "m5", "title": "Assuming an isolation level behaves the same everywhere", "wrong": "Repeatable read always prevents phantoms; read uncommitted always allows dirty reads.", "why": "Behaviour differs between engines; the standard only defines minimum rules.", "fix": "Read your database's documentation and test the anomaly you care about." }
+  ],
+  "quiz": [
+    { "id": "q1", "type": "tf", "kind": "concept", "difficulty": 1, "prompt": "Storing 'p1,p2,p3' in a single product_ids column of an orders table violates first normal form.", "answer": true, "explain": "1NF requires atomic values and no repeating groups; a delimited list is a repeating group packed into one column.", "hint": "Can you put a foreign key on one item inside that string?" },
+    { "id": "q2", "type": "mcq", "kind": "concept", "difficulty": 1, "prompt": "How do you model a many-to-many relationship such as students and courses?", "options": ["Put a list of course ids in the student table", "Add a join table with a foreign key to each side", "Copy all course columns into the student table", "Use a single foreign key in the course table"], "answer": 1, "explain": "A join table (enrollment) holds one row per pairing, with foreign keys to both tables and any attributes of the pairing.", "wrong": { "0": "A list in a column breaks 1NF.", "2": "Copying columns causes redundancy and update anomalies.", "3": "One foreign key only models one-to-many." }, "hint": "Neither side can hold a single foreign key." },
+    { "id": "q3", "type": "mcq", "kind": "concept", "difficulty": 1, "prompt": "What is the main cost of adding an index?", "options": ["Reads become slower", "It removes the need for a primary key", "It makes the schema read-only", "More storage and slower writes, because every write must update the index"], "answer": 3, "explain": "The repo notes say indexes consume storage and make writes more expensive.", "wrong": { "0": "Indexes exist to speed up reads.", "1": "Indexes do not replace primary keys.", "2": "Tables stay writable." }, "hint": "What must happen to the index on each INSERT?" },
+    { "id": "q4", "type": "mcq", "kind": "code", "difficulty": 2, "prompt": "Given this index, which query can NOT use it efficiently (it would typically scan the table)?", "code": { "lang": "sql", "code": "CREATE INDEX idx_orders_user_status ON orders (user_id, status);" }, "options": ["WHERE user_id = 1 AND status = 'paid'", "WHERE user_id = 1", "WHERE status = 'paid'", "WHERE user_id = 1 ORDER BY status"], "answer": 2, "explain": "The index is ordered by user_id first. A query filtering only on the second column cannot use the sorted prefix.", "wrong": { "0": "Both columns match the index from the left.", "1": "The leading column alone is a valid prefix.", "3": "The filter uses the leading column, and the order matches the second." }, "hint": "Which query skips the leading column?" },
+    { "id": "q5", "type": "mcq", "kind": "debug", "difficulty": 2, "prompt": "There is an index on users(email), but this query is still slow on a large table. What is the problem and fix?", "code": { "lang": "sql", "code": "CREATE INDEX idx_users_email ON users (email);\n\nSELECT * FROM users WHERE LOWER(email) = 'alice@example.com';" }, "options": ["The function on the column prevents the plain index from being used; create an expression index on LOWER(email)", "The index must be dropped because email is text", "SELECT * is invalid on indexed tables", "Add a second index on the same column"], "answer": 0, "explain": "The query filters on LOWER(email), not email. The repo's fix is an expression index: CREATE INDEX ... ON users (LOWER(email)).", "wrong": { "1": "Text columns index fine.", "2": "SELECT * is valid, though it can block index-only scans.", "3": "A second plain index would have the same problem." }, "hint": "The index is on email, but the query searches on something computed from it." },
+    { "id": "q6", "type": "multi", "kind": "concept", "difficulty": 2, "prompt": "Under the SQL-standard READ COMMITTED level, which phenomena can still occur? Select all that apply.", "options": ["Dirty read", "Non-repeatable read", "Phantom read", "Partial commit of one transaction"], "answer": [1, 2], "explain": "Read committed blocks dirty reads, but re-reading a row or re-running a range query can still show changes committed by others.", "wrong": { "0": "Dirty reads are prevented from read committed upward.", "3": "Atomicity prevents partial commits at every level." }, "hint": "Which anomalies start being prevented only at repeatable read or serializable?" },
+    { "id": "q7", "type": "mcq", "kind": "scenario", "difficulty": 2, "prompt": "You are storing payments: each payment updates several rows that must succeed or fail together, and finance runs ad-hoc joins. What fits best?", "options": ["A key-value cache only", "A time-series database", "A search engine such as Elasticsearch", "A relational database with transactions"], "answer": 3, "explain": "Multi-row atomic updates and flexible joins are what relational databases with ACID transactions do best.", "wrong": { "0": "A cache is not a durable system of record.", "1": "Time-series stores optimise for metrics, not multi-row transactional updates.", "2": "Search engines can lose or lag data and are not the system of record." }, "hint": "Which requirement is the strongest: atomicity across rows plus joins." },
+    { "id": "q8", "type": "short", "kind": "concept", "difficulty": 1, "prompt": "In ACID, what does the letter I stand for?", "accept": ["isolation"], "modelAnswer": "Isolation: concurrent transactions are shielded from each other's intermediate effects.", "explain": "ACID is Atomicity, Consistency, Isolation, Durability.", "hint": "It is the property that isolation levels tune." },
+    { "id": "q9", "type": "tf", "kind": "concept", "difficulty": 2, "prompt": "According to the repo's comparison, NoSQL databases never support ACID transactions.", "answer": false, "explain": "The repo's table says guarantees vary and many products support ACID transactions with different scope and cost.", "hint": "Re-read the Transactions row of the comparison." },
+    { "id": "q10", "type": "mcq", "kind": "scenario", "difficulty": 3, "prompt": "After a user updates their profile, the next page load still shows the old data. Reads are routed to an asynchronous read replica. What is the cause and a sensible fix?", "options": ["The primary lost the write; restore a backup", "Replication lag; read recent writes from the primary or use a synchronous replica where lag is unacceptable", "The index is corrupt; rebuild it", "The isolation level is too high; lower it"], "answer": 1, "explain": "Async replicas apply changes slightly behind the primary. Reading your own recent writes from the primary avoids the stale read.", "wrong": { "0": "The write succeeded on the primary; the replica is just behind.", "2": "Index corruption would not produce a consistently old value like this.", "3": "Isolation levels govern concurrent transactions on one database, not replica lag." }, "hint": "Think about how fast changes travel to an asynchronous replica." }
+  ],
+  "exercises": [
+    {
+      "id": "e1", "title": "Fix the repo's Order table", "difficulty": 1, "kind": "concept",
+      "objective": "Spot a 1NF violation and repair it with a child table.",
+      "concepts": ["1NF", "join table", "foreign key"],
+      "statement": "The repo's e-commerce solution gives Order these attributes: `order_id, transaction_id, user_id, amount: Float, order_time, product_ids: String`. Name two problems and write the tables you would use instead.",
+      "hints": ["What does product_ids hold, and can you join on it?", "What is a safer type for money?", "One row per product in an order."],
+      "expected": "A normalized pair: orders plus order_items, with integer cents for money.",
+      "checklist": ["I identified the repeating group", "I created order_items with foreign keys", "I replaced Float money", "I chose a composite primary key for the join table"],
+      "solution": [
+        { "t": "code", "lang": "sql", "code": "CREATE TABLE orders (\n  id INTEGER PRIMARY KEY,\n  user_id INTEGER NOT NULL REFERENCES users(id),\n  placed_at TIMESTAMP NOT NULL,\n  total_cents INTEGER NOT NULL CHECK (total_cents >= 0)\n);\nCREATE TABLE order_items (\n  order_id INTEGER NOT NULL REFERENCES orders(id),\n  product_id INTEGER NOT NULL REFERENCES products(id),\n  qty INTEGER NOT NULL CHECK (qty > 0),\n  unit_price_cents INTEGER NOT NULL,\n  PRIMARY KEY (order_id, product_id)\n);" }
+      ],
+      "explanation": "Problem 1: product_ids is a repeating group (violates 1NF). Problem 2: Float cannot represent most decimal amounts exactly, so use integer cents. The composite key also prevents the same product appearing twice on one order.",
+      "extra": "Why might Transaction also not need both order_id and user_id if the order already knows its user?"
+    },
+    {
+      "id": "e2", "title": "Make the query use an index", "difficulty": 2, "kind": "debug",
+      "objective": "Read a query plan and fix a query that cannot use an index.",
+      "concepts": ["EXPLAIN", "expression index", "SARGability"],
+      "statement": "Run the script. The plan for the `lower(email)` query shows a full scan even though `email` is indexed. Add one statement so the plan becomes an index search, and print both plans.",
+      "starter": { "lang": "python", "code": "import sqlite3\n\ndb = sqlite3.connect(\":memory:\")\ndb.execute(\"CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT)\")\ndb.executemany(\"INSERT INTO users (email) VALUES (?)\", [(f\"User{i}@Example.com\",) for i in range(5000)])\ndb.execute(\"CREATE INDEX idx_users_email ON users (email)\")\n\ndef plan(sql):\n    return [r[3] for r in db.execute(\"EXPLAIN QUERY PLAN \" + sql)]\n\nq = \"SELECT * FROM users WHERE lower(email) = 'user42@example.com'\"\nprint(plan(q))\n# add your fix here, then print the plan again\n" },
+      "hints": ["The index is on email, but the query uses a function of email.", "An index can be built on an expression.", "CREATE INDEX name ON users (lower(email))."],
+      "expected": "The first plan says SCAN users; the second says SEARCH users USING INDEX with your new index.",
+      "checklist": ["I created an expression index", "The second plan is a SEARCH", "I can explain why the first index was ignored"],
+      "solution": [
+        { "t": "code", "lang": "python", "code": "import sqlite3\n\ndb = sqlite3.connect(\":memory:\")\ndb.execute(\"CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT)\")\ndb.executemany(\"INSERT INTO users (email) VALUES (?)\", [(f\"User{i}@Example.com\",) for i in range(5000)])\ndb.execute(\"CREATE INDEX idx_users_email ON users (email)\")\n\ndef plan(sql):\n    return [r[3] for r in db.execute(\"EXPLAIN QUERY PLAN \" + sql)]\n\nq = \"SELECT * FROM users WHERE lower(email) = 'user42@example.com'\"\nprint(plan(q))\ndb.execute(\"CREATE INDEX idx_users_email_lower ON users (lower(email))\")\nprint(plan(q))" }
+      ],
+      "explanation": "The planner can only use an index when the query condition matches what the index stores. An expression index stores lower(email), matching the query. This is the same fix `query-optimization.md` gives for PostgreSQL.",
+      "extra": "Alternative: store the email lowercased on write and query the plain column."
+    },
+    {
+      "id": "e3", "title": "Choose stores for a ride-hailing app", "difficulty": 3, "kind": "design",
+      "objective": "Justify database choices from access patterns, using the repo's decision guide.",
+      "concepts": ["SQL vs NoSQL", "access patterns", "polyglot persistence"],
+      "statement": "A ride-hailing app stores: rider and driver accounts with payments, a constantly growing stream of GPS pings, ride receipts as images, searchable pickup places, and short-lived login sessions. Choose a store for each, say what consistency each needs, and name one trade-off you accept.",
+      "hints": ["Which data needs multi-row ACID?", "Which data is append-only and ever growing?", "Which data is fine if it is briefly stale or can expire?"],
+      "expected": "A table mapping each data type to a store with a one-line reason, and an explicit trade-off.",
+      "checklist": ["Payments are in an ACID store", "GPS stream is in a write-scalable store", "Blobs are in object storage", "I named a consistency trade-off", "I did not choose by hype"],
+      "solution": [
+        { "t": "md", "text": "| Data | Store | Why |\n|---|---|---|\n| Accounts and payments | Relational (PostgreSQL/MySQL) | Structured, needs multi-row ACID and joins |\n| GPS pings | Wide-column such as Cassandra (the repo's ever-increasing example is ride data) | Append-heavy, horizontal write scale |\n| Receipt images | Blob storage (S3) behind a CDN | Large files, geographic distribution |\n| Pickup place search | Elasticsearch | Full-text and fuzzy search |\n| Sessions | Redis with TTL | Fast, expires automatically |\n\nTrade-off accepted: search and caches can be slightly stale or lose data, so the relational database stays the system of record and the others are rebuilt from it or from events." }
+      ],
+      "explanation": "This follows the repo's 'How to choose DB' guide. Different data has different access patterns, so a combination of databases is common; the cost is operational complexity and keeping stores consistent.",
+      "extra": "What would you change if the team is two engineers and operations time is scarce?"
+    }
+  ],
+  "interview": [
+    {
+      "id": "i1", "level": 1, "type": "conceptual",
+      "question": "What is normalization and why do it? Walk through 1NF, 2NF and 3NF.",
+      "hint": "Think redundancy and update anomalies.",
+      "answer": "Normalization organizes tables so each fact is stored once, reducing redundancy and update anomalies.\n\n- **1NF:** atomic values, no repeating groups.\n- **2NF:** every non-key column depends on the whole key (matters for composite keys).\n- **3NF:** non-key columns depend only on the key, not on other non-key columns.\n\nExample: moving `user_email` out of `orders` into `users` means changing an email touches one row.",
+      "keyPoints": ["Removes redundancy and anomalies", "1NF atomic values", "2NF no partial dependency", "3NF no transitive dependency"],
+      "commonWrong": [ { "answer": "Normalization makes queries faster.", "why": "It often adds joins; it improves integrity, and read speed may require indexes or deliberate denormalization." } ],
+      "followups": [ { "q": "When would you denormalize?", "a": "When a measured read path is too slow and the duplicated data is cheap to keep in sync, for example a stored order total or a cached count." } ]
+    },
+    {
+      "id": "i2", "level": 2, "type": "conceptual",
+      "question": "How does an index speed up a query, and what does it cost?",
+      "hint": "Think B-tree versus scan, and writes.",
+      "answer": "A B-tree index keeps keys sorted so the database can find matching rows in logarithmic time instead of scanning the table. It costs storage and slows writes because every insert, update or delete must maintain the index. Build indexes from observed queries and check them with `EXPLAIN`.",
+      "keyPoints": ["B-tree lookup vs sequential scan", "Storage and write cost", "Choose from query patterns", "Verify with EXPLAIN"],
+      "commonWrong": [ { "answer": "Index every column to be safe.", "why": "That multiplies write cost and storage, and unused indexes help nothing." } ],
+      "followups": [
+        { "q": "What is the leftmost-prefix rule for composite indexes?", "a": "An index on (a, b) can serve filters on a, or on a and b, but generally not on b alone." },
+        { "q": "Why might the planner ignore an index?", "a": "A function on the column, a leading wildcard, low selectivity (a scan is cheaper), or stale statistics." }
+      ]
+    },
+    {
+      "id": "i3", "level": 2, "type": "conceptual",
+      "question": "Explain ACID and the isolation levels.",
+      "hint": "Name the anomaly each level prevents.",
+      "answer": "ACID: atomicity (all or nothing), consistency (constraints hold), isolation (concurrent transactions do not interfere), durability (committed data survives crashes).\n\nStandard isolation levels: read uncommitted allows dirty reads; read committed prevents them; repeatable read also prevents non-repeatable reads; serializable also prevents phantoms. Stronger levels reduce concurrency, and exact guarantees vary by database (verify your engine).",
+      "keyPoints": ["Four ACID properties defined", "Dirty, non-repeatable, phantom reads", "Stronger isolation lowers concurrency", "Guarantees vary by database"],
+      "commonWrong": [ { "answer": "Serializable is always best.", "why": "It costs the most concurrency and can cause more retries or aborts; choose the weakest level that is safe for the use case." } ],
+      "followups": [ { "q": "Give an example of a non-repeatable read.", "a": "Transaction A reads a balance, transaction B commits a change to it, and A reads again and sees a different value." } ]
+    },
+    {
+      "id": "i4", "level": 3, "type": "scenario",
+      "question": "Choose a database for a product catalogue with changing attributes plus an orders system. Justify it.",
+      "hint": "Different data, different access patterns.",
+      "answer": "Orders and payments in a relational database for ACID and joins. The catalogue, with varying attributes per product, suits a document store or a JSONB column in PostgreSQL. The repo's tip is a combination: complete data in the relational database, smaller flexible info in a document database. Consider a cache for hot reads and a search engine for text search, accepting extra operational complexity and eventual consistency between stores.",
+      "keyPoints": ["Match store to access pattern", "ACID for orders", "Flexible schema for catalogue", "Name the trade-off"],
+      "commonWrong": [ { "answer": "NoSQL because it scales better.", "why": "Scale is only one factor; consistency needs, query shape and operations matter, and modern relational databases scale well too." } ],
+      "followups": [ { "q": "How do you keep two stores in sync?", "a": "Treat one as the source of truth and update the other from events or a change feed, accepting a short delay." } ]
+    },
+    {
+      "id": "i5", "level": 3, "type": "debugging",
+      "question": "A query on a large orders table became slow. How do you investigate and fix it?",
+      "hint": "Measure first.",
+      "answer": "Run `EXPLAIN (ANALYZE, BUFFERS)` and look for a sequential scan, nested loops over big sets, and estimated rows far from actual rows (stale statistics; run `ANALYZE`). Check for non-sargable patterns (function on the column, leading wildcard, OR across columns, big OFFSET). Add or adjust an index (composite order, partial, expression), re-run `EXPLAIN`, and confirm the improvement. On production, create the index `CONCURRENTLY`.",
+      "keyPoints": ["Measure with EXPLAIN ANALYZE", "Look for Seq Scan and bad estimates", "Fix the query or add the right index", "Verify, and use CONCURRENTLY in production"],
+      "commonWrong": [ { "answer": "Add an index on every column used in the query.", "why": "Wrong column order or a non-sargable predicate still scans, and extra indexes slow writes." } ],
+      "followups": [ { "q": "What is the N+1 problem?", "a": "One query for a list plus one query per row for related data. Fix it with a join or eager loading so it becomes one or two queries." } ]
+    }
+  ],
+  "flashcards": [
+    { "id": "f1", "kind": "definition", "front": "First normal form (1NF)", "back": "Every column holds one atomic value and there are no repeating groups." },
+    { "id": "f2", "kind": "definition", "front": "Second normal form (2NF)", "back": "In 1NF and every non-key column depends on the whole primary key." },
+    { "id": "f3", "kind": "definition", "front": "Third normal form (3NF)", "back": "In 2NF and non-key columns depend only on the key, not on other non-key columns." },
+    { "id": "f4", "kind": "concept", "front": "How to model many-to-many?", "back": "A join table with foreign keys to both sides (and attributes of the pairing)." },
+    { "id": "f5", "kind": "concept", "front": "Cost of an index?", "back": "Extra storage and slower writes; benefit is faster reads for matching queries." },
+    { "id": "f6", "kind": "concept", "front": "Leftmost-prefix rule", "back": "A composite index on (a, b) serves filters on a, or a and b, but generally not b alone." },
+    { "id": "f7", "kind": "concept", "front": "What does ACID stand for?", "back": "Atomicity, Consistency, Isolation, Durability." },
+    { "id": "f8", "kind": "concept", "front": "Which anomalies does each standard isolation level allow?", "back": "Read uncommitted: dirty, non-repeatable, phantom. Read committed: non-repeatable, phantom. Repeatable read: phantom (by the standard). Serializable: none." },
+    { "id": "f9", "kind": "concept", "front": "How to choose SQL vs NoSQL?", "back": "From access patterns, consistency and transaction needs, data shape, scale, operations and cost; verify the specific product's guarantees." },
+    { "id": "f10", "kind": "definition", "front": "RPO and RTO", "back": "RPO: how much data you can afford to lose. RTO: how long you can afford to be down." },
+    { "id": "f11", "kind": "concept", "front": "Why store money as integer cents?", "back": "Floating point cannot represent most decimal amounts exactly; integers avoid rounding errors." }
+  ]
+}

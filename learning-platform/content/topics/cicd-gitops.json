@@ -1,0 +1,1389 @@
+{
+ "id": "cicd-gitops",
+ "summary": "Git workflow, CI/CD pipelines in GitHub Actions, GitLab CI and Jenkins, deployment strategies, and GitOps with Argo CD and Flux.",
+ "minutes": 45,
+ "tags": [
+  "cicd",
+  "git",
+  "github actions",
+  "argo cd",
+  "gitops",
+  "deployment strategies"
+ ],
+ "sources": [
+  {
+   "path": "Cloud-Learnings/04-git-devops-basics/README.md",
+   "note": "Git mental model and competency list"
+  },
+  {
+   "path": "Cloud-Learnings/04-git-devops-basics/git-basics.md",
+   "note": "Core concepts, undoing changes"
+  },
+  {
+   "path": "Cloud-Learnings/04-git-devops-basics/github-workflow.md",
+   "note": "Branching strategy, branch protection, CODEOWNERS"
+  },
+  {
+   "path": "Cloud-Learnings/04-git-devops-basics/ssh-keys.md",
+   "note": "SSH key generation and permissions"
+  },
+  {
+   "path": "Cloud-Learnings/13-cicd-gitops/README.md",
+   "note": "CI vs CD, GitOps principles"
+  },
+  {
+   "path": "Cloud-Learnings/13-cicd-gitops/github-actions.md",
+   "note": "Workflow syntax and matrix"
+  },
+  {
+   "path": "Cloud-Learnings/13-cicd-gitops/gitlab-ci.md",
+   "note": "GitLab pipeline"
+  },
+  {
+   "path": "Cloud-Learnings/13-cicd-gitops/jenkins.md",
+   "note": "Declarative pipeline"
+  },
+  {
+   "path": "Cloud-Learnings/13-cicd-gitops/argocd.md",
+   "note": "Application manifest, sync policy"
+  },
+  {
+   "path": "Cloud-Learnings/13-cicd-gitops/fluxcd.md",
+   "note": "Flux components"
+  },
+  {
+   "path": "Cloud-Learnings/13-cicd-gitops/deployment-strategies.md",
+   "note": "Rolling, blue/green, canary"
+  },
+  {
+   "path": "Cloud-Learnings/13-cicd-gitops/production-pipelines.md",
+   "note": "Pipeline anatomy and principles"
+  }
+ ],
+ "recap": {
+  "summary": "CI/CD automates the path from commit to production; GitOps makes Git the source of truth with an in-cluster agent pulling it. Safe delivery combines fast gates, immutable artifacts, gradual rollout and automatic rollback.",
+  "keyPoints": [
+   "CI tests every commit; delivery keeps builds releasable; deployment auto-releases.",
+   "Use feature branches, PRs and branch protection.",
+   "Revert, do not reset, on shared branches.",
+   "Pipelines: cheap gates first, build once, promote the same artifact.",
+   "Use OIDC instead of stored cloud keys.",
+   "Rolling, blue/green and canary trade cost, speed and risk.",
+   "GitOps: declarative, versioned, pulled, reconciled.",
+   "Argo CD prune and selfHeal keep the cluster equal to Git."
+  ],
+  "definitions": [
+   {
+    "term": "Pipeline",
+    "meaning": "An automated sequence of build, test, scan and deploy stages."
+   },
+   {
+    "term": "Canary",
+    "meaning": "Releasing to a small share of traffic first."
+   },
+   {
+    "term": "Reconciliation",
+    "meaning": "Repeatedly comparing actual state to desired state and correcting drift."
+   },
+   {
+    "term": "OIDC",
+    "meaning": "OpenID Connect, used here to give CI short-lived cloud credentials without stored keys."
+   }
+  ]
+ },
+ "sections": [
+  {
+   "id": "intro",
+   "kind": "intro",
+   "title": "From commit to production",
+   "level": "beginner",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "**Continuous Integration (CI)** builds, tests and lints every commit. **Continuous Delivery** keeps every green build packaged and ready to release (often behind a human approval). **Continuous Deployment** releases every green build automatically. **GitOps** goes further: Git holds the desired state of the running system, and an agent *pulls* it and keeps the cluster matching it.\n\nEverything starts with Git, so the lesson begins with the repo's Git basics and then follows a change through a pipeline."
+    },
+    {
+     "t": "compare",
+     "title": "CI vs Continuous Delivery vs Continuous Deployment",
+     "columns": [
+      "CI",
+      "Continuous Delivery",
+      "Continuous Deployment"
+     ],
+     "rows": [
+      {
+       "label": "What happens",
+       "cells": [
+        "Build, test, lint on every commit",
+        "Package and stage every green build",
+        "Auto-deploy every green build to production"
+       ]
+      },
+      {
+       "label": "Gate",
+       "cells": [
+        "Automated tests",
+        "Human approval (or none)",
+        "No human gate"
+       ]
+      },
+      {
+       "label": "Goal",
+       "cells": [
+        "Catch bugs early",
+        "Always have a deployable artifact",
+        "Maximise deployment frequency"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "callout",
+     "tone": "note",
+     "title": "How to read this lesson",
+     "text": "Sections marked *repo* follow `Cloud-Learnings/13-cicd-gitops` and `Cloud-Learnings/04-git-devops-basics`. Sections marked *supplement* are added background. The YAML below was parsed for syntax but not executed against real GitHub, GitLab or Kubernetes."
+    }
+   ]
+  },
+  {
+   "id": "why",
+   "kind": "why",
+   "title": "Why automate delivery?",
+   "level": "beginner",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Manual releases are slow, inconsistent and scary. Automation makes releases small, frequent and reversible, so each one carries less risk.\n\n- **Fast feedback:** a failing test blocks the merge, not production.\n- **Consistency:** the same steps run every time, with an audit trail.\n- **Interviews:** expect questions on pipeline stages, deployment strategies, rollback and GitOps vs push-based CD."
+    }
+   ]
+  },
+  {
+   "id": "git",
+   "kind": "concepts",
+   "title": "Git and the pull request workflow",
+   "level": "beginner",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Git tracks **commits** (immutable snapshots) on **branches** (movable pointers). Changes move from the working directory to the staging area (index), to the local repository, and to a remote. Teams usually work in **GitHub Flow**: one always-deployable `main`, short-lived feature branches, and a pull request (PR) with review and passing checks before merge. **Branch protection** enforces those gates."
+    },
+    {
+     "t": "stepper",
+     "title": "Git mental model",
+     "diagram": {
+      "direction": "LR",
+      "nodes": [
+       {
+        "id": "wd",
+        "label": "Working directory",
+        "detail": "Files you edit.",
+        "group": "local"
+       },
+       {
+        "id": "idx",
+        "label": "Staging area",
+        "detail": "Snapshot prepared for the next commit.",
+        "group": "local"
+       },
+       {
+        "id": "repo",
+        "label": "Local repository",
+        "detail": "Your commit history.",
+        "group": "local"
+       },
+       {
+        "id": "remote",
+        "label": "Remote (GitHub)",
+        "detail": "Shared copy; PRs and CI run here.",
+        "group": "remote"
+       }
+      ],
+      "edges": [
+       [
+        "wd",
+        "idx",
+        "git add"
+       ],
+       [
+        "idx",
+        "repo",
+        "git commit"
+       ],
+       [
+        "repo",
+        "remote",
+        "git push"
+       ]
+      ]
+     },
+     "steps": [
+      {
+       "title": "Edit",
+       "text": "Change files in the working directory.",
+       "highlight": [
+        "wd"
+       ]
+      },
+      {
+       "title": "Stage",
+       "text": "`git add` selects what goes into the next commit.",
+       "highlight": [
+        "wd",
+        "idx"
+       ]
+      },
+      {
+       "title": "Commit",
+       "text": "`git commit` records an immutable snapshot locally.",
+       "highlight": [
+        "idx",
+        "repo"
+       ]
+      },
+      {
+       "title": "Push",
+       "text": "`git push` shares it; open a PR so CI and reviewers can check it.",
+       "highlight": [
+        "repo",
+        "remote"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "code",
+     "lang": "bash",
+     "code": "git switch -c feature/add-health-endpoint\ngit add app/health.py tests/test_health.py\ngit commit -m \"feat: add health endpoint\"\ngit push -u origin feature/add-health-endpoint\n# then open a pull request on GitHub",
+     "caption": "A typical feature-branch flow (commands as in git-basics.md and github-workflow.md)"
+    },
+    {
+     "t": "compare",
+     "title": "Undoing changes",
+     "columns": [
+      "git restore",
+      "git reset",
+      "git revert"
+     ],
+     "rows": [
+      {
+       "label": "Effect",
+       "cells": [
+        "Discards working or staged changes",
+        "Moves the branch pointer back, rewriting local history",
+        "Adds a new commit that undoes an old one"
+       ]
+      },
+      {
+       "label": "Safe on shared branches?",
+       "cells": [
+        "Local only",
+        "No",
+        "Yes (repo rule of thumb: after pushing, use revert)"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "reveal",
+     "prompt": "You pushed a bad commit to a shared `main`. Reset or revert?",
+     "hint": "Who else already has that commit?",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "**Revert.** `git revert <sha>` adds a new commit that undoes the change and preserves shared history. Resetting and force-pushing rewrites history other people have already pulled."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "pipeline",
+   "kind": "how",
+   "title": "Anatomy of a production pipeline",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "The repo's pipeline runs cheap checks first and gets more expensive and risky toward production. On a PR you want fast feedback (about five minutes); on merge to `main` the full pipeline runs."
+    },
+    {
+     "t": "stepper",
+     "title": "A seven-stage pipeline",
+     "diagram": {
+      "direction": "LR",
+      "nodes": [
+       {
+        "id": "build",
+        "label": "1 Build",
+        "detail": "Lint, type-check, unit tests. Fail fast.",
+        "group": "ci"
+       },
+       {
+        "id": "scan",
+        "label": "2 Security scan",
+        "detail": "SAST, dependency audit, secrets scan.",
+        "group": "ci"
+       },
+       {
+        "id": "pkg",
+        "label": "3 Package",
+        "detail": "Build the container image, sign it, push with a SHA tag.",
+        "group": "ci"
+       },
+       {
+        "id": "it",
+        "label": "4 Integration test",
+        "detail": "Deploy an ephemeral environment and run end-to-end tests.",
+        "group": "ci"
+       },
+       {
+        "id": "stg",
+        "label": "5 Deploy staging",
+        "detail": "Automated, with health checks and smoke tests.",
+        "group": "cd"
+       },
+       {
+        "id": "gate",
+        "label": "6 Approval",
+        "detail": "Required reviewers or an automatic soak period.",
+        "group": "cd"
+       },
+       {
+        "id": "prod",
+        "label": "7 Deploy production",
+        "detail": "Canary then full rollout, with automatic rollback on error spikes.",
+        "group": "cd"
+       }
+      ],
+      "edges": [
+       [
+        "build",
+        "scan"
+       ],
+       [
+        "scan",
+        "pkg"
+       ],
+       [
+        "pkg",
+        "it"
+       ],
+       [
+        "it",
+        "stg"
+       ],
+       [
+        "stg",
+        "gate"
+       ],
+       [
+        "gate",
+        "prod"
+       ]
+      ]
+     },
+     "steps": [
+      {
+       "title": "Fail fast",
+       "text": "Cheapest gates first: lint and unit tests before anything slow.",
+       "highlight": [
+        "build"
+       ]
+      },
+      {
+       "title": "Secure",
+       "text": "Scan code and dependencies; fail on critical or high CVEs.",
+       "highlight": [
+        "scan"
+       ]
+      },
+      {
+       "title": "Package once",
+       "text": "Build one immutable image tagged with the commit SHA and promote that same artifact.",
+       "highlight": [
+        "pkg"
+       ]
+      },
+      {
+       "title": "Prove it",
+       "text": "Integration tests in a throwaway environment.",
+       "highlight": [
+        "it"
+       ]
+      },
+      {
+       "title": "Staging",
+       "text": "Deploy and smoke test automatically.",
+       "highlight": [
+        "stg",
+        "gate"
+       ]
+      },
+      {
+       "title": "Production",
+       "text": "Roll out gradually and watch metrics.",
+       "highlight": [
+        "prod"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "callout",
+     "tone": "tip",
+     "title": "Principles from the repo",
+     "text": "Fail fast; run independent checks in parallel; never overwrite an image tag; use OIDC instead of stored cloud keys; keep `main` always deployable; canary before full rollout; roll back automatically."
+    }
+   ]
+  },
+  {
+   "id": "actions",
+   "kind": "code",
+   "title": "Pipeline as code: GitHub Actions, GitLab CI, Jenkins",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "All three describe a pipeline in a file that lives in the repo. In GitHub Actions a **workflow** is triggered by **events**, contains **jobs** that run on **runners**, and each job has **steps** (shell commands or reusable `uses:` actions)."
+    },
+    {
+     "t": "tabs",
+     "tabs": [
+      {
+       "label": "GitHub Actions",
+       "blocks": [
+        {
+         "t": "code",
+         "lang": "yaml",
+         "code": "name: CI\n\non:\n  pull_request:\n    branches: [main]\n  push:\n    branches: [main]\n\npermissions:\n  contents: read\n\njobs:\n  test:\n    runs-on: ubuntu-latest\n    strategy:\n      fail-fast: false\n      matrix:\n        python: [\"3.11\", \"3.12\"]\n    steps:\n      - uses: actions/checkout@v4\n\n      - uses: actions/setup-python@v5\n        with:\n          python-version: ${{ matrix.python }}\n          cache: pip\n\n      - name: Install dependencies\n        run: pip install -r requirements-dev.txt\n\n      - name: Lint\n        run: ruff check .\n\n      - name: Test\n        run: pytest tests/ -v --tb=short\n",
+         "caption": "A CI workflow modelled on github-actions.md (matrix of Python versions)",
+         "file": "Cloud-Learnings/13-cicd-gitops/github-actions.md"
+        }
+       ]
+      },
+      {
+       "label": "GitLab CI",
+       "blocks": [
+        {
+         "t": "code",
+         "lang": "yaml",
+         "code": "stages:\n  - test\n  - build\n\ndefault:\n  image: python:3.12-slim\n\npytest:\n  stage: test\n  script:\n    - pip install -r requirements-dev.txt\n    - pytest tests/ -v\n  rules:\n    - if: '$CI_PIPELINE_SOURCE == \"merge_request_event\"'\n    - if: '$CI_COMMIT_BRANCH == \"main\"'\n\nbuild-image:\n  stage: build\n  script:\n    - echo \"build and push image tagged with $CI_COMMIT_SHA\"\n  rules:\n    - if: '$CI_COMMIT_BRANCH == \"main\"'\n",
+         "caption": "The same idea in .gitlab-ci.yml: stages, jobs, rules"
+        }
+       ]
+      },
+      {
+       "label": "Jenkins",
+       "blocks": [
+        {
+         "t": "code",
+         "lang": "text",
+         "code": "pipeline {\n    agent any\n    options { timeout(time: 30, unit: 'MINUTES') }\n    stages {\n        stage('Test') {\n            steps { sh 'pytest tests/ -v' }\n        }\n        stage('Build') {\n            steps { sh 'docker build -t my-app:${GIT_COMMIT} .' }\n        }\n    }\n}",
+         "caption": "A minimal declarative Jenkinsfile (Groovy)"
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "t": "reveal",
+     "prompt": "In the workflow above, which setting makes it run only for PRs targeting `main` and pushes to `main`?",
+     "hint": "Look at the `on:` block.",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "`on.pull_request.branches: [main]` and `on.push.branches: [main]`. The `permissions: contents: read` line also gives the token least privilege."
+      }
+     ]
+    },
+    {
+     "t": "code",
+     "lang": "yaml",
+     "code": "name: Deploy\n\non:\n  push:\n    branches: [main]\n\npermissions:\n  id-token: write\n  contents: read\n\njobs:\n  deploy:\n    runs-on: ubuntu-latest\n    environment: production\n    steps:\n      - uses: actions/checkout@v4\n\n      - name: Assume AWS role with OIDC\n        uses: aws-actions/configure-aws-credentials@v4\n        with:\n          role-to-assume: arn:aws:iam::123456789012:role/github-deploy\n          aws-region: us-east-1\n\n      - name: Deploy\n        run: ./scripts/deploy.sh\n",
+     "caption": "Keyless cloud auth with OIDC (pattern from the repo; replace the role ARN with yours)"
+    },
+    {
+     "t": "callout",
+     "tone": "warn",
+     "title": "OIDC needs id-token: write",
+     "text": "Without `permissions: id-token: write` the job cannot request the OIDC token, and the AWS credentials step fails. Prefer this over storing long-lived access keys as secrets, as the repo advises."
+    },
+    {
+     "t": "callout",
+     "tone": "warn",
+     "title": "Do not interpolate untrusted input into run:",
+     "text": "Expressions such as `${{ github.event.pull_request.title }}` inside a `run:` script are substituted before the shell runs and can inject commands. Pass them through `env:` and reference the environment variable instead (supplement; standard GitHub Actions security guidance)."
+    }
+   ]
+  },
+  {
+   "id": "strategies",
+   "kind": "concepts",
+   "title": "Deployment strategies",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "How you release matters as much as what you release. The repo compares six strategies; the three you must know are rolling, blue/green and canary."
+    },
+    {
+     "t": "compare",
+     "title": "Rolling vs blue/green vs canary",
+     "columns": [
+      "Rolling update",
+      "Blue/Green",
+      "Canary"
+     ],
+     "rows": [
+      {
+       "label": "How",
+       "cells": [
+        "Replace instances a few at a time",
+        "Run two full environments and switch traffic",
+        "Send a small percentage of traffic to the new version first"
+       ]
+      },
+      {
+       "label": "Downtime",
+       "cells": [
+        "None",
+        "None",
+        "None"
+       ]
+      },
+      {
+       "label": "Rollback",
+       "cells": [
+        "Gradual re-rollout (or `kubectl rollout undo`)",
+        "Instant: switch back",
+        "Instant: set weight to 0"
+       ]
+      },
+      {
+       "label": "Extra cost",
+       "cells": [
+        "Low",
+        "About 2x during the deploy",
+        "Slight overhead"
+       ]
+      },
+      {
+       "label": "Watch out",
+       "cells": [
+        "Both versions serve traffic briefly",
+        "Database schema must work for both",
+        "Needs metrics and analysis to decide"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "code",
+     "lang": "yaml",
+     "code": "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: my-app\nspec:\n  replicas: 10\n  selector:\n    matchLabels:\n      app: my-app\n  strategy:\n    type: RollingUpdate\n    rollingUpdate:\n      maxSurge: 2\n      maxUnavailable: 0\n  template:\n    metadata:\n      labels:\n        app: my-app\n    spec:\n      containers:\n        - name: api\n          image: my-app/api:2.0.0\n",
+     "caption": "Rolling update: up to 2 extra pods and never below 10 available (from deployment-strategies.md)",
+     "file": "Cloud-Learnings/13-cicd-gitops/deployment-strategies.md"
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "def canary_decision(success_requests, total_requests, threshold=0.95):\n    \"\"\"Promote only if the canary's success rate meets the threshold.\"\"\"\n    if total_requests == 0:\n        return 'wait'          # no evidence yet\n    rate = success_requests / total_requests\n    return 'promote' if rate >= threshold else 'rollback'\n\nprint(canary_decision(990, 1000))  # promote\nprint(canary_decision(900, 1000))  # rollback\nprint(canary_decision(0, 0))       # wait",
+     "caption": "The decision an Argo Rollouts AnalysisTemplate automates (the repo uses successCondition result[0] >= 0.95)"
+    },
+    {
+     "t": "reveal",
+     "prompt": "With `replicas: 10`, `maxSurge: 2`, `maxUnavailable: 0`, how many pods can exist at once during the update, and what is the minimum available?",
+     "hint": "Add the surge to the desired count.",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "Up to **12** pods can exist (10 + 2 surge) and at least **10** stay available because `maxUnavailable` is 0, so capacity never drops."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "gitops",
+   "kind": "concepts",
+   "title": "GitOps with Argo CD and Flux",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "In push-based CD a pipeline runs `kubectl apply` against the cluster, so it needs cluster credentials. In **GitOps** the cluster pulls: an agent (Argo CD or Flux) watches a Git repo and reconciles the cluster to match it. The four principles in the repo: **declarative**, **versioned and immutable**, **pulled automatically**, **continuously reconciled**."
+    },
+    {
+     "t": "diagram",
+     "title": "GitOps flow",
+     "direction": "LR",
+     "nodes": [
+      {
+       "id": "dev",
+       "label": "Developer",
+       "detail": "Pushes code and opens a PR.",
+       "group": "people"
+      },
+      {
+       "id": "ci",
+       "label": "CI",
+       "detail": "Builds, tests and pushes an image, then updates the image tag in the config repo.",
+       "group": "ci"
+      },
+      {
+       "id": "git",
+       "label": "Config repo (Git)",
+       "detail": "Single source of truth for desired state.",
+       "group": "git"
+      },
+      {
+       "id": "agent",
+       "label": "Argo CD / Flux",
+       "detail": "Runs in the cluster, pulls from Git, applies changes and reverts drift.",
+       "group": "agent"
+      },
+      {
+       "id": "k8s",
+       "label": "Cluster",
+       "detail": "Actual state.",
+       "group": "cluster"
+      }
+     ],
+     "edges": [
+      [
+       "dev",
+       "ci",
+       "push"
+      ],
+      [
+       "ci",
+       "git",
+       "update tag"
+      ],
+      [
+       "agent",
+       "git",
+       "pull"
+      ],
+      [
+       "agent",
+       "k8s",
+       "reconcile"
+      ]
+     ]
+    },
+    {
+     "t": "code",
+     "lang": "yaml",
+     "code": "apiVersion: argoproj.io/v1alpha1\nkind: Application\nmetadata:\n  name: my-app\n  namespace: argocd\nspec:\n  project: production\n  source:\n    repoURL: https://github.com/my-org/my-app-config.git\n    targetRevision: main\n    path: kubernetes/production/my-app\n  destination:\n    server: https://kubernetes.default.svc\n    namespace: production\n  syncPolicy:\n    automated:\n      prune: true\n      selfHeal: true\n    syncOptions:\n      - CreateNamespace=true\n",
+     "caption": "An Argo CD Application, trimmed from argocd.md (prune and selfHeal)",
+     "file": "Cloud-Learnings/13-cicd-gitops/argocd.md"
+    },
+    {
+     "t": "compare",
+     "title": "Argo CD vs Flux",
+     "columns": [
+      "Argo CD",
+      "Flux"
+     ],
+     "rows": [
+      {
+       "label": "Core object",
+       "cells": [
+        "Application and AppProject",
+        "GitRepository, Kustomization, HelmRelease"
+       ]
+      },
+      {
+       "label": "Notable features in repo",
+       "cells": [
+        "App-of-apps, sync waves, UI/CLI",
+        "Image automation, notifications, bootstrap"
+       ]
+      },
+      {
+       "label": "Drift handling",
+       "cells": [
+        "`selfHeal: true` reverts manual changes",
+        "Continuous reconcile of Kustomizations"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "reveal",
+     "prompt": "What do `prune: true` and `selfHeal: true` do?",
+     "hint": "One handles deletions, the other manual edits.",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "`prune` deletes cluster resources that were removed from Git. `selfHeal` reverts manual changes made directly in the cluster so Git stays the truth (comments in the repo's manifest)."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "mistakes",
+   "kind": "mistakes",
+   "title": "Common mistakes",
+   "level": "intermediate",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Typical failures: rebuilding per environment, mutable image tags, stored cloud keys, approving without gates, and treating GitOps as just 'CI that runs kubectl'. See the interactive list."
+    }
+   ]
+  },
+  {
+   "id": "best",
+   "kind": "best-practices",
+   "title": "Best practices",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "- Build once, tag with the commit SHA, and promote the same artifact.\n- Protect `main`: PR, reviews, required status checks, CODEOWNERS.\n- Use OIDC for cloud access and scope token permissions.\n- Keep pipelines fast: cache dependencies, parallelise independent jobs.\n- Make rollback a tested, one-step action.\n- Send pipeline failures to the same channel as production alerts.\n- Do not commit secrets; for SSH, prefer ed25519 keys with correct file permissions (`chmod 600` on the private key)."
+    }
+   ]
+  },
+  {
+   "id": "advanced",
+   "kind": "advanced",
+   "title": "Going deeper",
+   "level": "advanced",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "expand",
+     "title": "Progressive delivery with Argo Rollouts",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "A Rollout replaces a Deployment and steps through weights (for example 5%, 25%, 50%, 100%) with pauses and automated analysis queries against Prometheus. Failing analysis aborts and rolls back. See the canary section of `deployment-strategies.md`."
+      }
+     ]
+    },
+    {
+     "t": "expand",
+     "title": "App-of-apps and sync waves",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "An Argo CD Application can contain manifests for other Applications, bootstrapping a whole cluster from one root. Sync waves order resources within a sync, for example namespaces and CRDs before workloads."
+      }
+     ]
+    },
+    {
+     "t": "expand",
+     "title": "Branching models",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "The repo contrasts GitHub Flow, Gitflow (scheduled releases, long QA) and trunk-based development (very short branches with feature flags). Pick the model that matches how often you release."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "related",
+   "kind": "related",
+   "title": "Related topics",
+   "level": "beginner",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "*Infrastructure as Code* provides the plan/apply steps pipelines run. *Kubernetes Operations* and *Observability and SRE* cover the cluster and the metrics canaries depend on."
+    }
+   ]
+  }
+ ],
+ "mistakes": [
+  {
+   "id": "m1",
+   "title": "Rebuilding per environment",
+   "wrong": "Build a fresh image for staging and again for production.",
+   "why": "The production artifact is then not the one you tested.",
+   "fix": "Build once, tag with the SHA, promote the same image."
+  },
+  {
+   "id": "m2",
+   "title": "Mutable tags",
+   "wrong": "Deploy `latest` everywhere.",
+   "why": "You cannot tell what is running or roll back reliably.",
+   "fix": "Use immutable SHA or version tags."
+  },
+  {
+   "id": "m3",
+   "title": "Stored cloud keys",
+   "wrong": "Put long-lived AWS keys in repository secrets.",
+   "why": "They leak and rarely rotate.",
+   "fix": "Use OIDC role assumption (id-token: write)."
+  },
+  {
+   "id": "m4",
+   "title": "Force-pushing shared branches",
+   "wrong": "Reset and force-push to fix main.",
+   "why": "It rewrites history others have pulled.",
+   "fix": "Use git revert on shared branches."
+  },
+  {
+   "id": "m5",
+   "title": "GitOps as push",
+   "wrong": "CI runs kubectl apply and that is GitOps.",
+   "why": "GitOps means an in-cluster agent pulls and reconciles from Git.",
+   "fix": "Let Argo CD or Flux pull; CI only updates Git."
+  }
+ ],
+ "quiz": [
+  {
+   "id": "q1",
+   "type": "mcq",
+   "kind": "concept",
+   "difficulty": 1,
+   "prompt": "What distinguishes continuous deployment from continuous delivery?",
+   "options": [
+    "Deployment skips testing",
+    "Every green build goes to production automatically, with no human gate",
+    "Delivery never uses pipelines",
+    "Deployment only applies to mobile apps"
+   ],
+   "answer": 1,
+   "explain": "Continuous deployment auto-releases every green build; delivery keeps builds ready and may require approval.",
+   "wrong": {
+    "0": "Both rely on automated tests.",
+    "2": "Delivery is also pipeline-based.",
+    "3": "It applies to any software."
+   },
+   "hint": "Is there a human gate?"
+  },
+  {
+   "id": "q2",
+   "type": "tf",
+   "kind": "concept",
+   "difficulty": 1,
+   "prompt": "In GitOps an agent inside the cluster pulls desired state from Git.",
+   "answer": true,
+   "explain": "Pulling and reconciling is a core GitOps principle.",
+   "hint": "Who initiates the sync?"
+  },
+  {
+   "id": "q3",
+   "type": "mcq",
+   "kind": "concept",
+   "difficulty": 1,
+   "prompt": "Which command safely undoes a commit that has already been pushed to a shared branch?",
+   "options": [
+    "git reset --hard HEAD~1 and force push",
+    "git rebase -i",
+    "git revert <sha>",
+    "git stash"
+   ],
+   "answer": 2,
+   "explain": "revert adds a new commit and preserves shared history.",
+   "wrong": {
+    "0": "Rewrites history others have pulled.",
+    "1": "Rebase also rewrites history.",
+    "3": "Stash only shelves local changes."
+   },
+   "hint": "Which command does not rewrite history?"
+  },
+  {
+   "id": "q4",
+   "type": "mcq",
+   "kind": "code",
+   "difficulty": 2,
+   "prompt": "With this strategy and 10 replicas, what is the minimum number of available pods during an update?",
+   "code": {
+    "lang": "yaml",
+    "code": "strategy:\n  type: RollingUpdate\n  rollingUpdate:\n    maxSurge: 2\n    maxUnavailable: 0"
+   },
+   "options": [
+    "8",
+    "9",
+    "12",
+    "10"
+   ],
+   "answer": 3,
+   "explain": "maxUnavailable: 0 means available pods never drop below the desired 10.",
+   "wrong": {
+    "0": "That would need maxUnavailable: 2.",
+    "1": "That would need maxUnavailable: 1.",
+    "2": "12 is the maximum total pods (10 + surge)."
+   },
+   "hint": "Read maxUnavailable."
+  },
+  {
+   "id": "q5",
+   "type": "multi",
+   "kind": "concept",
+   "difficulty": 2,
+   "prompt": "Which are GitOps principles in the repo notes?",
+   "options": [
+    "Declarative",
+    "Versioned and immutable",
+    "Pulled automatically",
+    "Continuously reconciled",
+    "Deployed manually by an admin"
+   ],
+   "answer": [
+    0,
+    1,
+    2,
+    3
+   ],
+   "explain": "The repo lists the first four as the principles; manual admin deployment is the opposite.",
+   "wrong": {
+    "4": "Manual deployment contradicts automated reconciliation."
+   },
+   "hint": "Think declarative and automated."
+  },
+  {
+   "id": "q6",
+   "type": "mcq",
+   "kind": "debug",
+   "difficulty": 2,
+   "prompt": "This deploy job fails at the AWS credentials step with 'could not load credentials from OIDC'. What is missing?",
+   "code": {
+    "lang": "yaml",
+    "code": "permissions:\n  contents: read\njobs:\n  deploy:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: aws-actions/configure-aws-credentials@v4\n        with:\n          role-to-assume: arn:aws:iam::123456789012:role/github-deploy\n          aws-region: us-east-1"
+   },
+   "options": [
+    "permissions: id-token: write",
+    "runs-on: windows-latest",
+    "A larger runner",
+    "A matrix strategy"
+   ],
+   "answer": 0,
+   "explain": "The job needs permission to request the OIDC token.",
+   "wrong": {
+    "1": "The runner OS is irrelevant.",
+    "2": "Runner size is irrelevant.",
+    "3": "A matrix is unrelated."
+   },
+   "hint": "What permission does OIDC need?"
+  },
+  {
+   "id": "q7",
+   "type": "mcq",
+   "kind": "scenario",
+   "difficulty": 2,
+   "prompt": "During a canary at 25% the error rate climbs above the success threshold. What should happen?",
+   "options": [
+    "Promote to 100% to finish quickly",
+    "Pause forever without alerting",
+    "Abort and roll back to the stable version",
+    "Delete the stable version"
+   ],
+   "answer": 2,
+   "explain": "Automated analysis failing should abort and roll back so most users stay on the stable version.",
+   "wrong": {
+    "0": "Promoting a failing build amplifies the impact.",
+    "1": "Pausing without action leaves users on a bad canary.",
+    "3": "Deleting stable removes your rollback."
+   },
+   "hint": "Protect users first."
+  },
+  {
+   "id": "q8",
+   "type": "short",
+   "kind": "concept",
+   "difficulty": 2,
+   "prompt": "What does Argo CD's selfHeal setting do? (a few words)",
+   "accept": [
+    "revert",
+    "manual",
+    "drift"
+   ],
+   "modelAnswer": "It reverts manual changes made directly in the cluster so it matches Git.",
+   "explain": "selfHeal keeps the cluster aligned with Git by undoing manual edits.",
+   "hint": "Think drift."
+  },
+  {
+   "id": "q9",
+   "type": "tf",
+   "kind": "concept",
+   "difficulty": 3,
+   "prompt": "Blue/green deployment avoids the need for extra capacity during the release.",
+   "answer": false,
+   "explain": "Blue/green runs two environments, roughly doubling resources while both exist.",
+   "hint": "Two full environments."
+  },
+  {
+   "id": "q10",
+   "type": "mcq",
+   "kind": "scenario",
+   "difficulty": 3,
+   "prompt": "A bad release must be undone immediately with zero partial exposure. Which strategy gives instant rollback by flipping the router?",
+   "options": [
+    "Recreate",
+    "Blue/Green",
+    "Rolling update",
+    "Shadow"
+   ],
+   "answer": 1,
+   "explain": "Blue/green keeps the old environment running, so rollback is switching traffic back.",
+   "wrong": {
+    "0": "Recreate stops everything first and causes downtime.",
+    "2": "Rolling rollback is another gradual rollout.",
+    "3": "Shadow traffic is a test strategy and does not serve real responses."
+   },
+   "hint": "Which keeps the old version fully running?"
+  },
+  {
+   "id": "q11",
+   "type": "mcq",
+   "kind": "concept",
+   "difficulty": 3,
+   "prompt": "Why tag images with the commit SHA and never overwrite tags?",
+   "options": [
+    "So you can trace and roll back exactly what is running",
+    "So images build faster",
+    "So Docker can skip pushing",
+    "So Kubernetes ignores the tag"
+   ],
+   "answer": 0,
+   "explain": "Immutable tags give reproducibility and reliable rollback.",
+   "wrong": {
+    "1": "Tagging does not change build speed.",
+    "2": "Images still must be pushed.",
+    "3": "Kubernetes uses the tag or digest to pull the image."
+   },
+   "hint": "Think traceability."
+  }
+ ],
+ "exercises": [
+  {
+   "id": "e1",
+   "title": "Read a workflow",
+   "difficulty": 1,
+   "kind": "concept",
+   "objective": "Explain what triggers and runs a workflow.",
+   "concepts": [
+    "GitHub Actions"
+   ],
+   "statement": "For the CI workflow in this lesson, state what events trigger it, how many jobs run, and what the matrix does.",
+   "hints": [
+    "Look at the on: block first.",
+    "Then jobs and strategy.matrix."
+   ],
+   "expected": "PRs to main and pushes to main; one job `test` run twice (Python 3.11 and 3.12).",
+   "checklist": [
+    "Events named",
+    "Matrix explained"
+   ],
+   "solution": [
+    {
+     "t": "md",
+     "text": "It triggers on pull requests targeting `main` and pushes to `main`. There is one job, `test`, and the matrix runs it once per Python version (3.11 and 3.12). `fail-fast: false` lets both finish even if one fails."
+    }
+   ],
+   "explanation": "The matrix expands one job definition into several parallel jobs."
+  },
+  {
+   "id": "e2",
+   "title": "Fix the OIDC deploy",
+   "difficulty": 2,
+   "kind": "debug",
+   "objective": "Repair a failing keyless-auth job.",
+   "concepts": [
+    "OIDC",
+    "permissions"
+   ],
+   "statement": "The deploy job in quiz question 6 cannot get AWS credentials. Rewrite its `permissions` block.",
+   "hints": [
+    "OIDC needs the ability to mint a token.",
+    "Keep contents read-only."
+   ],
+   "expected": "permissions with id-token: write and contents: read.",
+   "checklist": [
+    "Added id-token: write",
+    "Kept least privilege"
+   ],
+   "solution": [
+    {
+     "t": "code",
+     "lang": "yaml",
+     "code": "permissions:\n  id-token: write\n  contents: read"
+    }
+   ],
+   "explanation": "The runner requests a signed token from GitHub; AWS trusts it for the role.",
+   "extra": "What belongs in the IAM role's trust policy to restrict which repository can assume it?"
+  },
+  {
+   "id": "e3",
+   "title": "Design a pipeline and strategy for a payments API",
+   "difficulty": 3,
+   "kind": "design",
+   "objective": "Choose gates and a rollout strategy.",
+   "concepts": [
+    "pipeline design",
+    "canary",
+    "rollback"
+   ],
+   "statement": "Design a pipeline for a payments API deployed to Kubernetes. List stages, gates, the deployment strategy, and the rollback trigger.",
+   "hints": [
+    "Use the repo's seven stages as a base.",
+    "Which metric would you watch in a canary?"
+   ],
+   "expected": "Stages with security scans, immutable image, staging, approval, canary with automated analysis and rollback.",
+   "checklist": [
+    "Security scan present",
+    "Immutable artifact",
+    "Approval gate",
+    "Canary with metric",
+    "Rollback trigger"
+   ],
+   "solution": [
+    {
+     "t": "md",
+     "text": "1. PR: lint, unit tests, dependency and secrets scans.\n2. Merge: build one image tagged with the SHA, sign it.\n3. Integration tests in an ephemeral environment.\n4. Auto-deploy to staging with smoke tests.\n5. Manual approval from required reviewers.\n6. Production canary (5% to 25% to 50% to 100%) with automated success-rate analysis.\n7. Roll back automatically if success rate drops below the threshold or latency SLO breaks. Database changes must be backward compatible."
+    }
+   ],
+   "explanation": "This follows production-pipelines.md and the canary example in deployment-strategies.md."
+  },
+  {
+   "id": "e4",
+   "title": "Implement a canary decision",
+   "difficulty": 2,
+   "kind": "implementation",
+   "objective": "Code the promote or rollback rule.",
+   "concepts": [
+    "canary",
+    "analysis"
+   ],
+   "statement": "Write `canary_decision(ok, total, threshold=0.95)` returning `'promote'`, `'rollback'` or `'wait'` when there is no data.",
+   "starter": {
+    "lang": "python",
+    "code": "def canary_decision(ok, total, threshold=0.95):\n    pass\n"
+   },
+   "hints": [
+    "Handle total == 0 first.",
+    "The threshold comparison should be >=."
+   ],
+   "expected": "Matches the lesson's examples.",
+   "checklist": [
+    "Zero traffic returns wait",
+    "Threshold is inclusive"
+   ],
+   "solution": [
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "def canary_decision(ok, total, threshold=0.95):\n    if total == 0:\n        return 'wait'\n    return 'promote' if ok / total >= threshold else 'rollback'\n\nassert canary_decision(95, 100) == 'promote'\nassert canary_decision(94, 100) == 'rollback'\nassert canary_decision(0, 0) == 'wait'\nprint('ok')"
+    }
+   ],
+   "explanation": "Guarding division by zero avoids promoting on no evidence."
+  }
+ ],
+ "interview": [
+  {
+   "id": "i1",
+   "level": 1,
+   "type": "conceptual",
+   "question": "What is the difference between CI, continuous delivery and continuous deployment?",
+   "hint": "Where is the human gate?",
+   "answer": "CI builds and tests every commit. Continuous delivery keeps every green build releasable, often with an approval. Continuous deployment ships every green build automatically.",
+   "keyPoints": [
+    "CI = integrate and test",
+    "Delivery = ready to release",
+    "Deployment = automatic release"
+   ],
+   "commonWrong": [
+    {
+     "answer": "They are the same thing",
+     "why": "They differ in how far automation goes and whether a human gate exists."
+    }
+   ],
+   "followups": [
+    {
+     "q": "Which would you choose for payments?",
+     "a": "Delivery with approval and canary, until confidence and monitoring are strong."
+    }
+   ]
+  },
+  {
+   "id": "i2",
+   "level": 2,
+   "type": "conceptual",
+   "question": "Compare rolling, blue/green and canary deployments.",
+   "hint": "Cost, risk, rollback.",
+   "answer": "Rolling replaces instances gradually (cheap, mixed versions briefly). Blue/green flips traffic between two environments (instant rollback, 2x cost). Canary exposes a percentage first and uses metrics to decide.",
+   "keyPoints": [
+    "Downtime profile",
+    "Rollback speed",
+    "Cost",
+    "Database compatibility"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Blue/green is always best",
+     "why": "It costs more and requires compatible schemas."
+    }
+   ],
+   "followups": [
+    {
+     "q": "How do you handle database migrations?",
+     "a": "Make them backward compatible (expand then contract)."
+    }
+   ]
+  },
+  {
+   "id": "i3",
+   "level": 2,
+   "type": "conceptual",
+   "question": "What is GitOps and how is it different from CI pushing to the cluster?",
+   "hint": "Pull vs push.",
+   "answer": "GitOps keeps desired state in Git and an in-cluster agent pulls and reconciles it, reverting drift. Push CD needs cluster credentials in CI and gives no continuous reconciliation.",
+   "keyPoints": [
+    "Git as truth",
+    "Pull model",
+    "Drift correction",
+    "Audit via Git history"
+   ],
+   "commonWrong": [
+    {
+     "answer": "GitOps is just using Git",
+     "why": "The reconciling agent is the key."
+    }
+   ],
+   "followups": [
+    {
+     "q": "How does a new image get deployed?",
+     "a": "CI updates the tag in the config repo; the agent syncs it."
+    }
+   ]
+  },
+  {
+   "id": "i4",
+   "level": 3,
+   "type": "debugging",
+   "question": "A GitHub Actions deployment with OIDC suddenly fails with AccessDenied on assume-role. How do you debug?",
+   "hint": "Trust policy and claims.",
+   "answer": "Check workflow permissions (id-token: write), the role ARN and region, and the role's trust policy conditions (repository, branch or environment claims). Check whether the job runs from a branch or environment the trust policy allows, and read the CloudTrail AssumeRoleWithWebIdentity event.",
+   "keyPoints": [
+    "permissions",
+    "trust policy conditions",
+    "branch/environment claims",
+    "CloudTrail"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Add admin permissions to the role",
+     "why": "That hides the cause and over-grants."
+    }
+   ],
+   "followups": [
+    {
+     "q": "How do you restrict it to main only?",
+     "a": "Add a condition on the token subject (sub) for the main branch or an environment."
+    }
+   ]
+  },
+  {
+   "id": "i5",
+   "level": 3,
+   "type": "scenario",
+   "question": "Design a safe release process for a high-traffic API.",
+   "hint": "Canary, metrics, rollback.",
+   "answer": "Build once; sign; staging smoke tests; approval; canary with automated analysis on error rate and latency; automatic rollback; feature flags for risky changes; observability and on-call alerts shared with pipeline failures.",
+   "keyPoints": [
+    "Immutable artifacts",
+    "Gradual rollout",
+    "Automated analysis",
+    "Rollback"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Deploy at night to reduce impact",
+     "why": "Timing does not replace gradual rollout and rollback."
+    }
+   ],
+   "followups": [
+    {
+     "q": "What if the schema changed?",
+     "a": "Use backward-compatible migrations across versions."
+    }
+   ]
+  }
+ ],
+ "flashcards": [
+  {
+   "id": "f1",
+   "kind": "definition",
+   "front": "Continuous Integration",
+   "back": "Building, testing and linting every commit automatically."
+  },
+  {
+   "id": "f2",
+   "kind": "concept",
+   "front": "Continuous delivery vs deployment",
+   "back": "Delivery keeps builds releasable (maybe with approval); deployment releases automatically."
+  },
+  {
+   "id": "f3",
+   "kind": "concept",
+   "front": "GitOps principles",
+   "back": "Declarative, versioned and immutable, pulled automatically, continuously reconciled."
+  },
+  {
+   "id": "f4",
+   "kind": "concept",
+   "front": "revert vs reset",
+   "back": "revert adds an undo commit (safe on shared branches); reset rewrites local history."
+  },
+  {
+   "id": "f5",
+   "kind": "concept",
+   "front": "Rolling update knobs",
+   "back": "maxSurge: extra pods allowed; maxUnavailable: pods allowed to be down."
+  },
+  {
+   "id": "f6",
+   "kind": "concept",
+   "front": "Blue/green rollback",
+   "back": "Switch traffic back to the old environment; costs about 2x resources during deploy."
+  },
+  {
+   "id": "f7",
+   "kind": "concept",
+   "front": "Canary release",
+   "back": "Send a small percentage of traffic to the new version and promote based on metrics."
+  },
+  {
+   "id": "f8",
+   "kind": "concept",
+   "front": "Why OIDC in CI?",
+   "back": "Short-lived, keyless cloud credentials instead of stored long-lived keys; needs id-token: write."
+  },
+  {
+   "id": "f9",
+   "kind": "concept",
+   "front": "Argo CD prune and selfHeal",
+   "back": "prune deletes resources removed from Git; selfHeal reverts manual cluster changes."
+  },
+  {
+   "id": "f10",
+   "kind": "concept",
+   "front": "Why immutable image tags?",
+   "back": "Traceability and reliable rollback: a SHA always points to the same image."
+  },
+  {
+   "id": "f11",
+   "kind": "concept",
+   "front": "Pipeline principle: fail fast",
+   "back": "Run the cheapest checks first so failures surface quickly."
+  }
+ ]
+}

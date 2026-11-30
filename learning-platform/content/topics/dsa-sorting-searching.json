@@ -1,0 +1,300 @@
+{
+  "id": "dsa-sorting-searching",
+  "summary": "How the classic sorting algorithms trade time, memory and stability, and how binary search turns sorted order into O(log n) lookups.",
+  "minutes": 35,
+  "tags": ["sorting", "binary search", "complexity", "stability"],
+  "sources": [
+    { "path": "DS_ALGO/README.md", "note": "Sorting section: bubble, selection, insertion, merge, quick and heap sort implementations" },
+    { "path": "Interview_PREP/interview_room.md", "note": "Binary Search problem table (first/last position, rotated array, sqrt, matrix search)" }
+  ],
+  "recap": {
+    "summary": "Comparison sorts cannot beat O(n log n) in general. Simple sorts are O(n^2) but have niches (insertion sort on nearly sorted data). Binary search needs sorted input and halves the search space every step.",
+    "keyPoints": [
+      "Bubble, selection and insertion sort are O(n^2); only bubble (with an early exit) and insertion sort reach O(n) on sorted input.",
+      "Merge sort is O(n log n) in every case but needs O(n) extra space; it is stable only if ties take the left element.",
+      "Quick sort is O(n log n) on average and O(n^2) in the worst case; in-place versions are not stable.",
+      "Heap sort is O(n log n) worst case with O(1) extra space and is not stable.",
+      "Binary search requires sorted data and runs in O(log n).",
+      "Shrink the range past mid (mid + 1 / mid - 1) or the loop may never end.",
+      "Prefer the language's built-in sort in production code."
+    ],
+    "definitions": [
+      { "term": "Stable sort", "meaning": "A sort that keeps elements with equal keys in their original relative order." },
+      { "term": "In-place", "meaning": "Uses O(1) (or O(log n) stack) extra memory beyond the input." },
+      { "term": "Divide and conquer", "meaning": "Split a problem into smaller independent parts, solve each, and combine the results." },
+      { "term": "Lower bound (search)", "meaning": "The index of the first element that is >= the target; the insertion point that keeps the array sorted." }
+    ]
+  },
+  "sections": [
+    {
+      "id": "intro", "kind": "intro", "title": "What are sorting and searching?", "level": "beginner", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "**Sorting** puts items in increasing or decreasing order. **Searching** finds an item. The two are linked: once data is sorted, you can search it far faster than by looking at every item.\n\nThe repository's DS_ALGO notes walk through six sorting algorithms (bubble, selection, insertion, merge, quick, heap) with Python code and complexity notes, and the interview notes list classic binary-search problems." },
+        { "t": "callout", "tone": "note", "title": "How to read this lesson", "text": "Sections marked *repo* follow the repository notes. Sections marked *supplement* add background the repo does not cover, such as a binary-search implementation." }
+      ]
+    },
+    {
+      "id": "why", "kind": "why", "title": "Why it matters", "level": "beginner", "origin": "supplement",
+      "blocks": [
+        { "t": "md", "text": "- **Interviews:** sorting and binary search are the most common warm-up and building-block questions.\n- **Real systems:** database indexes, merge steps in big-data jobs, and ordered lookups all rely on these ideas.\n- **Reasoning about cost:** comparing O(n^2) with O(n log n) is the first time most developers see why algorithm choice matters at scale: for 1,000,000 items that is roughly 10^12 versus 2 x 10^7 operations." }
+      ]
+    },
+    {
+      "id": "quadratic-sorts", "kind": "concepts", "title": "The simple O(n^2) sorts", "level": "beginner", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "Bubble, selection and insertion sort are easy to write and to reason about. Each uses two nested loops, which is why they cost O(n^2) on average." },
+        { "t": "compare", "title": "Compare the simple sorts", "columns": ["Bubble", "Selection", "Insertion"], "rows": [
+          { "label": "Idea", "cells": ["Swap adjacent out-of-order pairs, repeatedly", "Pick the smallest remaining item and put it next", "Insert each item into the sorted prefix"] },
+          { "label": "Best case", "cells": ["O(n) with a swapped flag", "O(n^2)", "O(n) when already sorted"] },
+          { "label": "Worst case", "cells": ["O(n^2)", "O(n^2)", "O(n^2)"] },
+          { "label": "Extra space", "cells": ["O(1)", "O(1)", "O(1)"] },
+          { "label": "Stable?", "cells": ["Yes", "No (swap-based)", "Yes"] },
+          { "label": "Good for", "cells": ["Teaching only", "Few writes: at most n-1 swaps", "Small or nearly sorted lists"] }
+        ] },
+        { "t": "callout", "tone": "tip", "text": "Insertion sort costs O(n + k), where k is the number of out-of-order pairs. That is why it is the right tool for data that is already almost sorted, and why production sorts use it for tiny sub-arrays." }
+      ]
+    },
+    {
+      "id": "nlogn-sorts", "kind": "concepts", "title": "The O(n log n) sorts", "level": "intermediate", "origin": "repo",
+      "blocks": [
+        { "t": "compare", "title": "Compare the efficient sorts", "columns": ["Merge", "Quick", "Heap"], "rows": [
+          { "label": "Idea", "cells": ["Split in half, sort halves, merge", "Partition around a pivot, sort each side", "Build a max-heap, repeatedly extract the max"] },
+          { "label": "Average", "cells": ["O(n log n)", "O(n log n)", "O(n log n)"] },
+          { "label": "Worst case", "cells": ["O(n log n)", "O(n^2)", "O(n log n)"] },
+          { "label": "Extra space", "cells": ["O(n)", "O(log n) in place; O(n) for the list-building version in the repo", "O(1)"] },
+          { "label": "Stable?", "cells": ["Yes, if ties take the left item", "No when in place", "No"] },
+          { "label": "Typical use", "cells": ["Linked lists, external sorting, when stability matters", "General in-memory sorting; fast in practice", "When worst-case time and O(1) space both matter"] }
+        ] },
+        { "t": "callout", "tone": "warn", "title": "Check the repo note", "text": "The repo lists quick sort's best case as O(n). For standard quick sort the best case is O(n log n) (balanced splits). The three-way version shown in the repo does reach O(n), but only when all elements are equal." }
+      ]
+    },
+    {
+      "id": "how-merge", "kind": "how", "title": "How merge sort works", "level": "intermediate", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "Merge sort is **divide and conquer**: a one-element list is already sorted, so keep splitting until you reach that, then merge sorted halves back together. Merging two sorted lists takes one pass, so each of the log n levels costs O(n)." },
+        { "t": "stepper", "title": "Merge sort on [38, 27, 43, 3]", "diagram": {
+          "direction": "TB",
+          "nodes": [
+            { "id": "all", "label": "[38 27 43 3]", "detail": "The full input.", "group": "split" },
+            { "id": "l", "label": "[38 27]", "detail": "Left half, sorted recursively.", "group": "split" },
+            { "id": "r", "label": "[43 3]", "detail": "Right half, sorted recursively.", "group": "split" },
+            { "id": "ls", "label": "[27 38]", "detail": "Left half after sorting.", "group": "sorted" },
+            { "id": "rs", "label": "[3 43]", "detail": "Right half after sorting.", "group": "sorted" },
+            { "id": "out", "label": "[3 27 38 43]", "detail": "Merged result.", "group": "merged" }
+          ],
+          "edges": [["all", "l", "split"], ["all", "r", "split"], ["l", "ls", "sort"], ["r", "rs", "sort"], ["ls", "out", "merge"], ["rs", "out", "merge"]]
+        }, "steps": [
+          { "title": "Start", "text": "Begin with the whole list of four items.", "highlight": ["all"] },
+          { "title": "Split", "text": "Cut the list at the middle into [38 27] and [43 3].", "highlight": ["all", "l", "r"] },
+          { "title": "Sort each half", "text": "Recursively sorting [38 27] gives [27 38]; sorting [43 3] gives [3 43].", "highlight": ["ls", "rs"] },
+          { "title": "Merge", "text": "Compare the front of each sorted half and take the smaller: 3, 27, 38, 43.", "highlight": ["ls", "rs", "out"] }
+        ] },
+        { "t": "demo", "id": "sorting" }
+      ]
+    },
+    {
+      "id": "example", "kind": "example", "title": "Worked example: insertion sort and merge", "level": "intermediate", "origin": "repo",
+      "blocks": [
+        { "t": "code", "lang": "python", "caption": "Insertion sort as written in the repo notes", "code": "def insertionSort(ar, n):\n    for i in range(1, n):\n        min_ele = ar[i]          # the item to insert\n        j = i - 1\n        while j >= 0 and min_ele < ar[j]:\n            ar[j + 1] = ar[j]    # shift larger items right\n            j -= 1\n        ar[j + 1] = min_ele      # drop it into the gap\n\ndata = [5, 2, 4, 1]\ninsertionSort(data, len(data))\nprint(data)  # [1, 2, 4, 5]" },
+        { "t": "reveal", "prompt": "In the code above, why is the while condition `min_ele < ar[j]` and not `<=`? What would change?", "hint": "Think about two equal values.", "blocks": [
+          { "t": "md", "text": "With `<`, an equal element stops the shifting, so equal items keep their original order. That makes this insertion sort **stable**. Using `<=` would move equal items past each other and break stability, with no benefit." }
+        ] },
+        { "t": "code", "lang": "python", "caption": "Merge step from the repo, with the tie-breaking line explained", "code": "def merge(ar, low, mid, high):\n    left = ar[low:mid + 1]\n    right = ar[mid + 1:high + 1]\n    k = low\n    i = j = 0\n    while i < len(left) and j < len(right):\n        if left[i] < right[j]:   # on a tie this takes right[j] first\n            ar[k] = left[i]; i += 1\n        else:\n            ar[k] = right[j]; j += 1\n        k += 1\n    while i < len(left):\n        ar[k] = left[i]; i += 1; k += 1\n    while j < len(right):\n        ar[k] = right[j]; j += 1; k += 1" },
+        { "t": "callout", "tone": "warn", "title": "The notes call merge sort stable, but this code is not", "text": "I ran this exact `merge` on two items with equal keys, `[1a, 1b]`, and got `[1b, 1a]`. Changing `<` to `<=` makes ties take the left item and restores stability. Exercise 4 asks you to prove it." }
+      ]
+    },
+    {
+      "id": "binary-search", "kind": "code", "title": "Binary search", "level": "intermediate", "origin": "supplement",
+      "blocks": [
+        { "t": "md", "text": "Binary search looks at the middle of a **sorted** range. If the middle is too small, the target must be to the right; if too large, to the left. Each step halves the range, so it takes O(log n) steps: about 20 comparisons for a million items. The repo's interview table lists the classic variants: first/last position, rotated array, square root and matrix search." },
+        { "t": "tabs", "tabs": [
+          { "label": "Find an index", "blocks": [
+            { "t": "code", "lang": "python", "code": "def binary_search(a, target):\n    lo, hi = 0, len(a) - 1\n    while lo <= hi:\n        mid = lo + (hi - lo) // 2\n        if a[mid] == target:\n            return mid\n        if a[mid] < target:\n            lo = mid + 1     # discard mid and everything left\n        else:\n            hi = mid - 1     # discard mid and everything right\n    return -1\n\nprint(binary_search([1, 3, 5, 7, 9], 7))  # 3" }
+          ] },
+          { "label": "Lower bound", "blocks": [
+            { "t": "code", "lang": "python", "caption": "First index whose value is >= target. The building block for duplicates.", "code": "def lower_bound(a, target):\n    lo, hi = 0, len(a)       # hi is exclusive\n    while lo < hi:\n        mid = lo + (hi - lo) // 2\n        if a[mid] < target:\n            lo = mid + 1\n        else:\n            hi = mid\n    return lo\n\nprint(lower_bound([1, 3, 3, 3, 7], 3))  # 1" }
+          ] }
+        ] },
+        { "t": "demo", "id": "binary-search" },
+        { "t": "reveal", "prompt": "Why write `mid = lo + (hi - lo) // 2` instead of `(lo + hi) // 2`?", "hint": "Python is fine either way. What about Java or C++?", "blocks": [
+          { "t": "md", "text": "In languages with fixed-width integers, `lo + hi` can overflow when both are large, producing a negative index. `lo + (hi - lo) // 2` never exceeds `hi`. Python integers do not overflow, but the safe form is a good habit and interviewers look for it." }
+        ] }
+      ]
+    },
+    {
+      "id": "mistakes", "kind": "mistakes", "title": "Common mistakes", "level": "intermediate", "origin": "supplement",
+      "blocks": [
+        { "t": "md", "text": "The recurring errors are believing every O(n log n) sort behaves the same, and boundary mistakes in binary search. The interactive list below covers each one." }
+      ]
+    },
+    {
+      "id": "best-practices", "kind": "best-practices", "title": "Best practices", "level": "intermediate", "origin": "supplement",
+      "blocks": [
+        { "t": "md", "text": "- Use the built-in `sorted()` / `list.sort()` in real code; they are heavily optimised and stable.\n- State your loop invariant for binary search (for example, the target, if present, is in `a[lo..hi]`).\n- Decide up front whether `hi` is inclusive or exclusive and keep it consistent.\n- Test on empty, single-element, duplicate-heavy and already-sorted inputs.\n- When asked for a sort, say which properties matter: stability, memory, worst-case time." }
+      ]
+    },
+    {
+      "id": "advanced", "kind": "advanced", "title": "Going deeper", "level": "advanced", "origin": "supplement",
+      "blocks": [
+        { "t": "expand", "title": "Why comparison sorts cannot beat O(n log n)", "blocks": [
+          { "t": "md", "text": "A comparison sort must distinguish between n! possible orderings. Each comparison has two outcomes, so a decision tree with n! leaves has height at least log2(n!), which is Theta(n log n). Counting sort and radix sort avoid the bound by not comparing elements." }
+        ] },
+        { "t": "expand", "title": "What production libraries actually do", "blocks": [
+          { "t": "md", "text": "Python's `list.sort` uses Timsort, a stable hybrid of merge sort and insertion sort that exploits existing runs in the data. Many other standard libraries use introsort (quick sort that falls back to heap sort when recursion gets too deep) to guarantee O(n log n)." }
+        ] },
+        { "t": "expand", "title": "Searching a rotated sorted array", "blocks": [
+          { "t": "md", "text": "One half around `mid` is always sorted. Check whether the target lies inside the sorted half; if so, search there, otherwise search the other half. This keeps O(log n). See interview question 5." }
+        ] }
+      ]
+    },
+    {
+      "id": "related", "kind": "related", "title": "Related topics", "level": "beginner", "origin": "supplement",
+      "blocks": [
+        { "t": "md", "text": "Heap sort rests on the heap data structure from *Core Data Structures*. Dynamic programming, the next topic, reuses the divide-and-conquer habit of breaking a problem into smaller ones." }
+      ]
+    }
+  ],
+  "mistakes": [
+    { "id": "m1", "title": "Assuming all O(n log n) sorts are interchangeable", "wrong": "Merge, quick and heap sort differ only in style.", "why": "They differ in worst-case time, extra memory and stability.", "fix": "Pick by requirement: stability and predictable time (merge), speed in memory (quick), O(1) space with guaranteed time (heap)." },
+    { "id": "m2", "title": "Binary search on unsorted data", "wrong": "Binary search works on any array.", "why": "Discarding half the range is only valid when order tells you which half holds the target.", "fix": "Sort first (O(n log n)), or use a hash set for unordered membership checks." },
+    { "id": "m3", "title": "Not moving past mid", "wrong": "Setting lo = mid or hi = mid in the inclusive form.", "why": "When lo and mid are equal the range does not shrink and the loop never ends.", "fix": "Use mid + 1 and mid - 1 in the inclusive form, or the half-open form with hi = mid." },
+    { "id": "m4", "title": "Trusting a stability claim without checking the tie rule", "wrong": "Merge sort is always stable.", "why": "It is stable only if equal elements are taken from the left half first.", "fix": "Use <= when comparing left[i] and right[j]." }
+  ],
+  "quiz": [
+    { "id": "q1", "type": "tf", "kind": "concept", "difficulty": 1, "prompt": "Bubble sort with a 'swapped' early-exit flag runs in O(n) time on an already sorted list.", "answer": true, "explain": "One pass finds no swap and the flag lets the function return immediately, so only n-1 comparisons happen.", "hint": "What does the loop do when nothing needs swapping?" },
+    { "id": "q2", "type": "mcq", "kind": "concept", "difficulty": 1, "prompt": "Which algorithm guarantees O(n log n) time in the worst case?", "options": ["Quick sort with a poor pivot", "Merge sort", "Bubble sort", "Insertion sort"], "answer": 1, "explain": "Merge sort always splits in half and merges in linear time, so every case is O(n log n).", "wrong": { "0": "A bad pivot gives unbalanced splits and O(n^2).", "2": "Bubble sort is O(n^2) in the worst case.", "3": "Insertion sort is O(n^2) in the worst case." }, "hint": "Which one always splits the input exactly in half?" },
+    { "id": "q3", "type": "mcq", "kind": "concept", "difficulty": 1, "prompt": "What must be true of the input for binary search to be correct?", "options": ["It is sorted", "It has no duplicates", "Its length is a power of two", "It contains only integers"], "answer": 0, "explain": "Order is what lets you discard half the range after one comparison.", "wrong": { "1": "Duplicates are fine; they only change which match you find.", "2": "Any length works.", "3": "Any comparable type works." }, "hint": "Why is it safe to throw away half the array?" },
+    { "id": "q4", "type": "mcq", "kind": "code", "difficulty": 2, "prompt": "What does this code print?", "code": { "lang": "python", "code": "def f(a, t):\n    lo, hi = 0, len(a)\n    while lo < hi:\n        mid = (lo + hi) // 2\n        if a[mid] < t:\n            lo = mid + 1\n        else:\n            hi = mid\n    return lo\n\nprint(f([1, 3, 3, 3, 7], 3))" }, "options": ["3", "4", "1", "0"], "answer": 2, "explain": "This is a lower bound: the first index whose value is >= 3. The first 3 is at index 1.", "wrong": { "0": "Index 3 is the last 3, not the first.", "1": "Index 4 holds 7, the first value greater than 3.", "3": "Index 0 holds 1, which is less than 3." }, "hint": "Trace lo and hi. Does the code move hi when a[mid] equals t?" },
+    { "id": "q5", "type": "mcq", "kind": "debug", "difficulty": 2, "prompt": "This search sometimes never returns, for example search([1, 2], 2). What is the bug?", "code": { "lang": "python", "code": "def search(a, t):\n    lo, hi = 0, len(a) - 1\n    while lo <= hi:\n        mid = (lo + hi) // 2\n        if a[mid] == t:\n            return mid\n        elif a[mid] < t:\n            lo = mid\n        else:\n            hi = mid\n    return -1" }, "options": ["The condition should be lo < hi", "mid should be lo + hi", "It should return mid + 1", "lo and hi must move past mid (mid + 1 / mid - 1), otherwise the range may stop shrinking"], "answer": 3, "explain": "With lo = 0, hi = 1, mid = 0 and a[0] < 2, lo stays 0 forever. Excluding mid with +1 / -1 guarantees progress.", "wrong": { "0": "lo <= hi is correct for the inclusive form used here.", "1": "That is not a midpoint at all.", "2": "The function should return the index it found." }, "hint": "Walk through search([1, 2], 2) by hand for three iterations." },
+    { "id": "q6", "type": "multi", "kind": "concept", "difficulty": 2, "prompt": "Which of these are stable as normally implemented? Select all that apply.", "options": ["Insertion sort", "Merge sort (ties take the left element)", "Heap sort", "In-place quick sort"], "answer": [0, 1], "explain": "Insertion and a careful merge sort never reorder equal items. Heap sort and in-place quick sort move items across long distances.", "wrong": { "2": "Heap operations swap far-apart elements, so equal items can reorder.", "3": "In-place partitioning swaps elements across the pivot, which can reorder equals." }, "hint": "Does the algorithm ever move an item past an equal one?" },
+    { "id": "q7", "type": "mcq", "kind": "scenario", "difficulty": 2, "prompt": "A list of 40 records arrives almost sorted, with only two items out of place. Which simple algorithm fits best?", "options": ["Heap sort", "Selection sort", "Bubble sort without an early exit", "Insertion sort"], "answer": 3, "explain": "Insertion sort costs O(n + k) where k is the number of out-of-order pairs, so it is nearly linear here.", "wrong": { "0": "Heap sort is O(n log n) regardless of input order.", "1": "Selection sort is O(n^2) even on sorted input.", "2": "Without an early exit it always does O(n^2) comparisons." }, "hint": "Which simple sort does less work when the input is already close to sorted?" },
+    { "id": "q8", "type": "short", "kind": "concept", "difficulty": 2, "prompt": "Write the overflow-safe midpoint expression for binary search using lo and hi (integer division).", "accept": ["lo+(hi-lo)//2", "lo+(hi-lo)/2", "lo + (hi - lo) // 2"], "modelAnswer": "mid = lo + (hi - lo) // 2", "explain": "Computing hi - lo first keeps every intermediate value within range, unlike lo + hi.", "hint": "Start from lo and add half the distance to hi." },
+    { "id": "q9", "type": "tf", "kind": "concept", "difficulty": 3, "prompt": "Heap sort is a stable sorting algorithm.", "answer": false, "explain": "Extracting the maximum swaps the root with the last element, which can move equal elements past each other.", "hint": "Think about the swap of arr[i] and arr[0]." },
+    { "id": "q10", "type": "mcq", "kind": "concept", "difficulty": 3, "prompt": "The repo's quick sort builds new lists with list comprehensions. Compared with in-place partitioning, what is the main trade-off?", "options": ["It allocates O(n) extra memory instead of sorting in place", "It becomes O(n^2) on every input", "It cannot handle duplicate values", "It is no longer a divide-and-conquer algorithm"], "answer": 0, "explain": "Each call creates left, middle and right lists, so memory use is O(n) per level. It is simple and readable, but in-place partitioning avoids those allocations.", "wrong": { "1": "The pivot is the middle element; running time is still O(n log n) on average.", "2": "Duplicates go into the middle list, which handles them well.", "3": "It still splits the problem and recurses on both sides." }, "hint": "Count what each recursive call allocates." }
+  ],
+  "exercises": [
+    {
+      "id": "e1", "title": "Trace insertion sort", "difficulty": 1, "kind": "concept",
+      "objective": "Follow an algorithm by hand and predict its state.",
+      "concepts": ["insertion sort", "invariants"],
+      "statement": "Using the insertion sort from this lesson on `[5, 2, 4, 1]`, write the list after each pass of the outer loop (i = 1, 2, 3). How many element shifts happen in total?",
+      "hints": ["After pass i, the first i + 1 items are sorted among themselves.", "Count each time `ar[j + 1] = ar[j]` executes."],
+      "expected": "Three intermediate lists ending in `[1, 2, 4, 5]`, and a total shift count.",
+      "checklist": ["I wrote the list after each of the three passes", "My final list is sorted", "I counted the shifts and can explain the count"],
+      "solution": [ { "t": "md", "text": "- After i=1: `[2, 5, 4, 1]` (1 shift)\n- After i=2: `[2, 4, 5, 1]` (1 shift)\n- After i=3: `[1, 2, 4, 5]` (3 shifts)\n\nTotal shifts: 5, which equals the number of out-of-order pairs (inversions) in `[5, 2, 4, 1]`." } ],
+      "explanation": "Each shift removes exactly one inversion, so the number of shifts equals the number of inversions. That is why insertion sort is fast on nearly sorted data.",
+      "extra": "Count the inversions of `[3, 1, 2]` and confirm that insertion sort performs the same number of shifts."
+    },
+    {
+      "id": "e2", "title": "Debug the repo's heap sort", "difficulty": 2, "kind": "debug",
+      "objective": "Find and fix defects in code you did not write.",
+      "concepts": ["heap sort", "heap indexing", "debugging"],
+      "statement": "The heap sort in `DS_ALGO/README.md` is wrong. When I ran it on 200 random lists it produced a wrong result for 101 of them. Find the two defects and fix them. (Hint: both are one-line fixes.)",
+      "starter": { "lang": "python", "code": "def heapify(ar, n, i):\n    largest = i\n    left_child = 2**i\n    right_child = 2**i + 1\n\n    if left_child < n and ar[left_child] > ar[largest]:\n        largest = left_child\n    if right_child < n and ar[right_child] > ar[largest]:\n        largest = right_child\n\n    if i != largest:\n        ar[i], ar[largest] = ar[largest], ar[i]\n        heapify(ar, n, largest)\n\ndef heap_sort(arr):\n    n = len(ar)\n    for i in range(n // 2 - 1, -1, -1):\n        heapify(arr, n, i)\n    for i in range(n - 1, 0, -1):\n        arr[i], arr[0] = arr[0], arr[i]\n        heapify(arr, i, 0)\n    return arr" },
+      "hints": ["In a 0-indexed array heap, where are the children of node i? Check i = 1 and i = 2.", "Look at the first line of heap_sort. Which name does it read?", "Test with random lists against Python's `sorted()`."],
+      "expected": "`heap_sort(x) == sorted(x)` for any list x.",
+      "checklist": ["I fixed the child index formulas", "I fixed the variable name in heap_sort", "I compared against sorted() on random data"],
+      "solution": [
+        { "t": "code", "lang": "python", "code": "def heapify(ar, n, i):\n    largest = i\n    left_child = 2 * i + 1     # was 2**i\n    right_child = 2 * i + 2    # was 2**i + 1\n    if left_child < n and ar[left_child] > ar[largest]:\n        largest = left_child\n    if right_child < n and ar[right_child] > ar[largest]:\n        largest = right_child\n    if i != largest:\n        ar[i], ar[largest] = ar[largest], ar[i]\n        heapify(ar, n, largest)\n\ndef heap_sort(arr):\n    n = len(arr)               # was len(ar), which only works if a global named ar exists\n    for i in range(n // 2 - 1, -1, -1):\n        heapify(arr, n, i)\n    for i in range(n - 1, 0, -1):\n        arr[i], arr[0] = arr[0], arr[i]\n        heapify(arr, i, 0)\n    return arr\n\nimport random\nfor _ in range(1000):\n    x = [random.randrange(100) for _ in range(random.randrange(15))]\n    assert heap_sort(x[:]) == sorted(x)\nprint('ok')" }
+      ],
+      "explanation": "In a zero-indexed binary heap the children of node i are 2i+1 and 2i+2; 2**i happens to match only for i = 0. The `len(ar)` bug is easy to miss because the README's example code defines a global `ar` earlier, so it can appear to work there while failing as a standalone function.",
+      "extra": "Rewrite heapify iteratively so it does not use recursion, and explain the space-complexity difference."
+    },
+    {
+      "id": "e3", "title": "Make the repo's merge sort stable", "difficulty": 2, "kind": "debug",
+      "objective": "Connect a stability definition to a one-character change.",
+      "concepts": ["stability", "merge sort"],
+      "statement": "Sort records by key only, using the repo's `merge`. Show that `[(1, 'a'), (1, 'b')]` comes out reordered, then make the one-character change that keeps the original order. (Hint: compare using only the key.)",
+      "hints": ["Look at which element is taken when left[i] and right[j] are equal.", "A tie must go to the left half."],
+      "expected": "After the fix, items with equal keys remain in their original order.",
+      "checklist": ["I reproduced the reorder", "I changed < to <= on the key comparison", "I re-ran and equal keys stayed in order"],
+      "solution": [
+        { "t": "code", "lang": "python", "code": "def merge(ar, low, mid, high, key=lambda x: x):\n    left, right = ar[low:mid + 1], ar[mid + 1:high + 1]\n    i = j = 0\n    k = low\n    while i < len(left) and j < len(right):\n        if key(left[i]) <= key(right[j]):   # <= keeps the left item on ties\n            ar[k] = left[i]; i += 1\n        else:\n            ar[k] = right[j]; j += 1\n        k += 1\n    while i < len(left):\n        ar[k] = left[i]; i += 1; k += 1\n    while j < len(right):\n        ar[k] = right[j]; j += 1; k += 1\n\ndef merge_sort(ar, low, high, key=lambda x: x):\n    if low < high:\n        mid = (low + high) // 2\n        merge_sort(ar, low, mid, key)\n        merge_sort(ar, mid + 1, high, key)\n        merge(ar, low, mid, high, key)\n\nrecords = [(1, 'a'), (1, 'b')]\nmerge_sort(records, 0, 1, key=lambda r: r[0])\nprint(records)  # [(1, 'a'), (1, 'b')]" }
+      ],
+      "explanation": "With `<`, a tie falls through to the else branch and the right item is emitted first. With `<=` the left item (which came earlier in the input) wins.",
+      "extra": "Why does stability matter when you sort by name and then by department?"
+    },
+    {
+      "id": "e4", "title": "First and last position of a value", "difficulty": 3, "kind": "implementation",
+      "objective": "Build a duplicate-aware search from a lower-bound primitive.",
+      "concepts": ["binary search", "lower bound", "duplicates"],
+      "statement": "This is problem 1 in the repo's binary-search table. Given a sorted list of integers and a target, return `[first, last]` indexes of the target, or `[-1, -1]` if it is absent. It must run in O(log n).",
+      "starter": { "lang": "python", "code": "def search_range(a, target):\n    # your code here\n    pass\n\nassert search_range([5, 7, 7, 8, 8, 10], 8) == [3, 4]\nassert search_range([5, 7, 7, 8, 8, 10], 6) == [-1, -1]\nassert search_range([], 0) == [-1, -1]" },
+      "hints": ["One binary search can find the first index where value >= target.", "The last index of target is one before the first index of target + 1 (for integers).", "After finding the first index, check that it is in range and holds the target."],
+      "expected": "All three asserts pass and the algorithm performs two binary searches.",
+      "checklist": ["Handles an empty list", "Handles a missing target", "Uses O(log n) time, not a linear scan"],
+      "solution": [
+        { "t": "code", "lang": "python", "code": "def lower_bound(a, t):\n    lo, hi = 0, len(a)\n    while lo < hi:\n        mid = lo + (hi - lo) // 2\n        if a[mid] < t:\n            lo = mid + 1\n        else:\n            hi = mid\n    return lo\n\ndef search_range(a, target):\n    first = lower_bound(a, target)\n    if first == len(a) or a[first] != target:\n        return [-1, -1]\n    return [first, lower_bound(a, target + 1) - 1]\n\nassert search_range([5, 7, 7, 8, 8, 10], 8) == [3, 4]\nassert search_range([5, 7, 7, 8, 8, 10], 6) == [-1, -1]\nassert search_range([], 0) == [-1, -1]\nprint('ok')" }
+      ],
+      "explanation": "lower_bound(target) is the first index of the target if present; lower_bound(target + 1) is one past the last. The `+ 1` trick only works for integers; for other types, write an upper_bound that uses `<=`.",
+      "extra": "Write upper_bound with `<=` so the same approach works for floats and strings."
+    }
+  ],
+  "interview": [
+    {
+      "id": "i1", "level": 1, "type": "conceptual",
+      "question": "Compare bubble, selection and insertion sort. When would you actually use one?",
+      "hint": "Think about best cases, number of swaps, and input that is almost sorted.",
+      "answer": "All three are O(n^2) on average and use O(1) extra space.\n\n- **Bubble sort** is O(n) on sorted data with an early-exit flag but does many swaps.\n- **Selection sort** always does O(n^2) comparisons but at most n-1 swaps, which helps when writes are expensive.\n- **Insertion sort** is O(n + inversions), stable, and the best of the three for small or nearly sorted data.\n\nIn practice you would use insertion sort for tiny arrays; production sorts use it inside larger algorithms.",
+      "keyPoints": ["All three are O(n^2) average", "Insertion sort adapts to nearly sorted input", "Selection sort minimises swaps", "Bubble sort is mostly educational"],
+      "commonWrong": [ { "answer": "Bubble sort is the best simple sort because it can exit early.", "why": "Insertion sort has the same O(n) best case with far fewer writes." } ],
+      "followups": [ { "q": "Which of these are stable?", "a": "Bubble and insertion sort are stable. Standard swap-based selection sort is not, because swapping can jump an item over equal ones." } ]
+    },
+    {
+      "id": "i2", "level": 2, "type": "conceptual",
+      "question": "Merge sort has a better worst case than quick sort. Why is quick sort often faster in practice?",
+      "hint": "Think about memory access and constant factors.",
+      "answer": "Quick sort partitions in place and touches memory sequentially, so it is cache-friendly and has small constant factors. Merge sort needs an O(n) auxiliary buffer and extra copying. The O(n^2) worst case of quick sort is avoided with a good pivot (median-of-three or random) and hybrid schemes such as introsort.",
+      "keyPoints": ["In-place partitioning has low overhead and good cache behaviour", "Merge sort needs O(n) extra space and copying", "Worst-case quick sort is avoidable with pivot choice or introsort", "Merge sort wins when stability or guaranteed time is required"],
+      "commonWrong": [ { "answer": "Quick sort is O(n) on average.", "why": "Both are O(n log n) on average; the difference is in constant factors." } ],
+      "followups": [
+        { "q": "What input makes quick sort O(n^2) with a first-element pivot?", "a": "An already sorted (or reverse-sorted) list: every partition peels off one element." },
+        { "q": "How does randomising the pivot help?", "a": "No fixed input is consistently bad, so the expected time is O(n log n)." }
+      ]
+    },
+    {
+      "id": "i3", "level": 1, "type": "coding",
+      "question": "Implement binary search on a sorted array. What are the edge cases?",
+      "hint": "Define what lo and hi mean before writing the loop.",
+      "answer": "```python\ndef binary_search(a, target):\n    lo, hi = 0, len(a) - 1\n    while lo <= hi:\n        mid = lo + (hi - lo) // 2\n        if a[mid] == target:\n            return mid\n        if a[mid] < target:\n            lo = mid + 1\n        else:\n            hi = mid - 1\n    return -1\n```\nEdge cases: empty array, single element, target smaller or larger than all items, and duplicates (this returns *an* index, not necessarily the first).",
+      "keyPoints": ["Loop invariant: if present, the target is in a[lo..hi]", "Move past mid with mid + 1 / mid - 1", "Use an overflow-safe midpoint", "Test empty, single-element, and absent targets"],
+      "commonWrong": [ { "answer": "Using `while lo < hi` with `hi = len(a) - 1`.", "why": "That skips the final candidate when lo == hi and can miss the target." } ],
+      "followups": [
+        { "q": "How would you return the first occurrence?", "a": "Use lower_bound: shrink hi to mid when a[mid] >= target, then check the item at lo." },
+        { "q": "What is the complexity?", "a": "O(log n) time and O(1) extra space for the iterative version." }
+      ]
+    },
+    {
+      "id": "i4", "level": 3, "type": "debugging",
+      "question": "A teammate's binary search hangs on some inputs and returns -1 for values that exist on others. How do you debug it?",
+      "hint": "Look at the loop condition, the update rules and the midpoint together.",
+      "answer": "Check three things as one system:\n\n1. **Range meaning:** is `hi` inclusive or exclusive?\n2. **Loop condition:** `lo <= hi` for inclusive, `lo < hi` for half-open.\n3. **Updates:** inclusive form uses `mid + 1` / `mid - 1`; half-open uses `lo = mid + 1` and `hi = mid`.\n\nA mismatch between these causes the hang (range does not shrink) or the miss (final candidate skipped). Reproduce with tiny arrays of length 1 and 2, and add an assertion that the range shrinks each iteration.",
+      "keyPoints": ["Decide inclusive vs exclusive hi first", "Match the loop condition to that choice", "Always shrink past mid", "Reproduce with arrays of length 1 and 2"],
+      "commonWrong": [ { "answer": "Add a counter and break after 100 iterations.", "why": "That hides the bug instead of fixing the boundary logic." } ],
+      "followups": [ { "q": "How can you test it exhaustively?", "a": "Compare it against a linear scan for every array and target up to a small size." } ]
+    },
+    {
+      "id": "i5", "level": 3, "type": "scenario",
+      "question": "Search for a target in a sorted array that has been rotated at an unknown pivot (for example [4, 5, 6, 7, 0, 1, 2]). Aim for O(log n).",
+      "hint": "At least one half around mid is always sorted.",
+      "answer": "Binary search, but first decide which half is sorted and whether the target lies in it.\n\n```python\ndef search_rotated(a, t):\n    lo, hi = 0, len(a) - 1\n    while lo <= hi:\n        mid = lo + (hi - lo) // 2\n        if a[mid] == t:\n            return mid\n        if a[lo] <= a[mid]:           # left half is sorted\n            if a[lo] <= t < a[mid]:\n                hi = mid - 1\n            else:\n                lo = mid + 1\n        else:                          # right half is sorted\n            if a[mid] < t <= a[hi]:\n                lo = mid + 1\n            else:\n                hi = mid - 1\n    return -1\n```\nThis assumes distinct values; duplicates can force a linear fallback.",
+      "keyPoints": ["One half is always sorted", "Test whether the target lies in the sorted half", "Keep O(log n) by discarding the other half", "Duplicates break the sorted-half test"],
+      "commonWrong": [ { "answer": "Find the pivot with a linear scan, then binary search.", "why": "The scan is O(n), which defeats the purpose." } ],
+      "followups": [
+        { "q": "How would you find the minimum of a rotated array?", "a": "Compare a[mid] with a[hi]: if a[mid] > a[hi] the minimum is right of mid, otherwise it is at mid or left of it." },
+        { "q": "What changes if duplicates are allowed?", "a": "When a[lo] == a[mid] == a[hi] you cannot tell which half is sorted, so shrink lo and hi by one; the worst case becomes O(n)." }
+      ]
+    }
+  ],
+  "flashcards": [
+    { "id": "f1", "kind": "definition", "front": "Stable sort", "back": "A sort that preserves the relative order of elements with equal keys." },
+    { "id": "f2", "kind": "concept", "front": "Best, average and worst case of insertion sort?", "back": "O(n) best (already sorted), O(n^2) average and worst. Time is O(n + inversions)." },
+    { "id": "f3", "kind": "concept", "front": "Why is merge sort O(n log n) in all cases?", "back": "It always halves the list (log n levels) and merging each level costs O(n)." },
+    { "id": "f4", "kind": "concept", "front": "When does quick sort degrade to O(n^2)?", "back": "When pivots are consistently the smallest or largest element, for example a sorted list with a first-element pivot." },
+    { "id": "f5", "kind": "definition", "front": "In-place algorithm", "back": "One that uses O(1) extra memory (some definitions allow an O(log n) call stack)." },
+    { "id": "f6", "kind": "concept", "front": "Binary search precondition and cost?", "back": "Input must be sorted. Cost is O(log n) time, O(1) space for the iterative version." },
+    { "id": "f7", "kind": "definition", "front": "Lower bound (in search)", "back": "The first index whose value is >= the target; the sorted insertion point." },
+    { "id": "f8", "kind": "concept", "front": "Why use mid = lo + (hi - lo) // 2?", "back": "It avoids integer overflow of lo + hi in fixed-width integer languages." },
+    { "id": "f9", "kind": "concept", "front": "Which sort has O(1) extra space and O(n log n) worst case?", "back": "Heap sort (it is not stable)." }
+  ]
+}

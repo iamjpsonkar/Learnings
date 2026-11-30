@@ -1,0 +1,309 @@
+{
+  "id": "k8s-architecture",
+  "summary": "How a Kubernetes cluster is built (control plane and nodes), how desired state is reconciled into running containers, and how to drive it with kubectl and YAML.",
+  "minutes": 40,
+  "tags": ["kubernetes", "architecture", "control plane", "kubectl", "kind", "yaml", "reconciliation"],
+  "sources": [
+    { "path": "KUBERNETES/README.md", "note": "Sections 1-6: container fundamentals, what Kubernetes solves, architecture, local cluster, kubectl, YAML manifests" },
+    { "path": "KUBERNETES/notes.md", "note": "Sections 3 and 5: control plane / node components, kubectl workflow" },
+    { "path": "Cloud-Learnings/10-kubernetes/architecture.md", "note": "Component responsibilities, Pod lifecycle, CNI, DNS" },
+    { "path": "KUBERNETES/kind_cluster/kind-example-config.yaml", "note": "Multi-node kind cluster configuration" }
+  ],
+  "recap": {
+    "summary": "Kubernetes is a declarative system: you store desired state through the API server, and controllers continually reconcile the real world toward it. The control plane decides and records; worker nodes (kubelet plus a container runtime) actually run Pods.",
+    "keyPoints": [
+      "Control plane: kube-apiserver, etcd, kube-scheduler, kube-controller-manager (and optionally cloud-controller-manager).",
+      "Worker node: kubelet, a CRI container runtime (containerd, CRI-O) and usually kube-proxy.",
+      "Only the API server talks to etcd; every other component and kubectl go through the API server.",
+      "The scheduler picks a node for a Pod; the kubelet and runtime start the containers.",
+      "Controllers run reconcile loops: observe, compare with desired state, act, repeat.",
+      "A manifest has apiVersion, kind, metadata and spec; Kubernetes fills in status.",
+      "A successful kubectl apply only means the API accepted the object, not that the app is running.",
+      "Always check the active kubectl context before applying or deleting."
+    ],
+    "definitions": [
+      { "term": "Control plane", "meaning": "The components that expose the API, store cluster state, schedule Pods and run controllers." },
+      { "term": "Node", "meaning": "A physical or virtual machine in the cluster that runs Pods." },
+      { "term": "Pod", "meaning": "The smallest deployable unit: one or more containers sharing a network namespace and optional volumes." },
+      { "term": "Reconciliation loop", "meaning": "A controller's repeated cycle of comparing observed state with desired state and acting to close the gap." },
+      { "term": "CRI", "meaning": "Container Runtime Interface: the API the kubelet uses to ask a runtime such as containerd to run containers." },
+      { "term": "Context (kubectl)", "meaning": "A named bundle of cluster, user and namespace that decides which cluster your commands hit." }
+    ]
+  },
+  "sections": [
+    {
+      "id": "intro", "kind": "intro", "title": "What is Kubernetes?", "level": "beginner", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "**Kubernetes** is an open-source platform for running containerised applications across a group of machines. You do not tell it *how* to start things step by step. You **declare the state you want** (for example, three copies of this web server) and Kubernetes keeps working until reality matches.\n\nThe repo notes open with containers: a container image is an immutable template, a container is a running instance, and containers share the host kernel instead of booting a guest OS like a virtual machine." },
+        { "t": "image", "src": "KUBERNETES/assets/container_vs_vms.png", "alt": "Containers compared with virtual machines", "caption": "Containers share the host kernel; virtual machines each carry a guest operating system." },
+        { "t": "callout", "tone": "note", "title": "How to read this lesson", "text": "Sections marked *repo* follow the repository notes. Sections marked *supplement* add background the repo does not cover." }
+      ]
+    },
+    {
+      "id": "why", "kind": "why", "title": "What problems it solves", "level": "beginner", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "Docker builds and runs containers on one machine. A real application has APIs, workers, caches and several replicas spread over many machines. Someone must schedule, scale, update, connect and recover all of that. The repo summarises it as a table of problem to Kubernetes concept:" },
+        { "t": "compare", "title": "Problem and the Kubernetes answer", "columns": ["Problem", "Kubernetes concept"], "rows": [
+          { "label": "A Pod disappears", "cells": ["Instances die or nodes fail", "Controllers create replacement Pods"] },
+          { "label": "Need more instances", "cells": ["Traffic grows", "Deployments and replica counts"] },
+          { "label": "Pod IPs change", "cells": ["Clients cannot track them", "Services give a stable endpoint"] },
+          { "label": "Controlled releases", "cells": ["Roll out without downtime", "Deployments and rollout history"] },
+          { "label": "Data outlives a Pod", "cells": ["Container disks are temporary", "Volumes, PVs, PVCs, StorageClasses"] }
+        ] },
+        { "t": "callout", "tone": "warn", "title": "Not magic", "text": "The repo is explicit: Kubernetes does not automatically make an application highly available, secure or backed up. That depends on topology, application design, storage and operating practice." }
+      ]
+    },
+    {
+      "id": "mental-model", "kind": "concepts", "title": "The core vocabulary", "level": "beginner", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "- **Cluster:** the complete Kubernetes environment.\n- **Node:** a machine (physical or virtual) in the cluster.\n- **Pod:** the smallest deployable unit, with one or more containers.\n- **Deployment:** declares desired state for a stateless app and manages ReplicaSets.\n- **ReplicaSet:** keeps a desired number of matching Pods alive.\n- **Service:** a stable endpoint for Pods selected by labels." },
+        { "t": "image", "src": "KUBERNETES/assets/deployment_replicaset_pod_relationship.svg", "alt": "Deployment manages ReplicaSet which manages Pods", "caption": "Deployment -> ReplicaSet -> Pod: each layer is managed by the one above." }
+      ]
+    },
+    {
+      "id": "architecture", "kind": "concepts", "title": "Cluster architecture", "level": "intermediate", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "A cluster has a **control plane** (exposes the API and manages cluster state) and **worker nodes** (run your Pods). Click each box to see what it does." },
+        { "t": "diagram", "title": "Components of a cluster", "direction": "TB", "nodes": [
+          { "id": "user", "label": "kubectl / clients", "detail": "Any client of the API: kubectl, dashboards, CI tools, and the cluster's own components.", "group": "client" },
+          { "id": "api", "label": "kube-apiserver", "detail": "The front door. It authenticates, authorizes, validates and applies admission control, then reads and writes state.", "group": "control" },
+          { "id": "etcd", "label": "etcd", "detail": "Consistent key-value store holding all cluster state. Only the API server talks to it. Back it up.", "group": "control" },
+          { "id": "sched", "label": "kube-scheduler", "detail": "Watches for Pods with no node and picks a suitable node using requests, affinity, taints and tolerations.", "group": "control" },
+          { "id": "cm", "label": "controller-manager", "detail": "Runs the built-in controllers (Deployment, ReplicaSet, Node, Job and others) that reconcile state.", "group": "control" },
+          { "id": "kubelet", "label": "kubelet", "detail": "Node agent. Watches Pods bound to its node, asks the runtime to run containers, runs probes, reports status.", "group": "node" },
+          { "id": "rt", "label": "container runtime", "detail": "containerd or CRI-O. Pulls images and starts or stops containers on request via the CRI.", "group": "node" },
+          { "id": "kp", "label": "kube-proxy", "detail": "Programs node network rules so Service traffic reaches Pod endpoints. It is not an HTTP reverse proxy.", "group": "node" }
+        ], "edges": [["user", "api", "requests"], ["api", "etcd", "read/write"], ["sched", "api", "watch/bind"], ["cm", "api", "watch/update"], ["kubelet", "api", "watch/status"], ["kubelet", "rt", "CRI"], ["kp", "api", "watch Services"]], "caption": "Every component talks to the API server; none of them talk to each other directly." },
+        { "t": "image", "src": "KUBERNETES/assets/kubernetes_architecture_overview.svg", "alt": "Kubernetes cluster architecture overview", "caption": "The repo's architecture overview." },
+        { "t": "compare", "title": "Where each component lives", "columns": ["Control plane", "Worker node"], "rows": [
+          { "label": "Components", "cells": ["kube-apiserver, etcd, kube-scheduler, kube-controller-manager, cloud-controller-manager (optional)", "kubelet, container runtime, kube-proxy (commonly)"] },
+          { "label": "Job", "cells": ["Decide and record", "Run and report"] },
+          { "label": "Managed clouds", "cells": ["Operated by the provider (EKS, AKS, GKE)", "You or the provider manage the nodes"] }
+        ] }
+      ]
+    },
+    {
+      "id": "flow", "kind": "how", "title": "What happens when you create a Deployment", "level": "intermediate", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "This is the single most useful flow to memorise. Notice that **the scheduler never starts a container**; it only assigns a node." },
+        { "t": "stepper", "title": "kubectl apply of a Deployment", "diagram": {
+          "direction": "LR",
+          "nodes": [
+            { "id": "kubectl", "label": "kubectl", "detail": "Sends the manifest to the API server.", "group": "client" },
+            { "id": "api", "label": "API server", "detail": "Authenticates, authorizes, validates, stores.", "group": "control" },
+            { "id": "dc", "label": "Deployment ctrl", "detail": "Creates a ReplicaSet.", "group": "control" },
+            { "id": "rsc", "label": "ReplicaSet ctrl", "detail": "Creates Pod objects.", "group": "control" },
+            { "id": "sched", "label": "Scheduler", "detail": "Assigns each Pod to a node.", "group": "control" },
+            { "id": "kubelet", "label": "kubelet", "detail": "Runs the Pod via the runtime and reports status.", "group": "node" }
+          ],
+          "edges": [["kubectl", "api"], ["api", "dc"], ["dc", "rsc"], ["rsc", "sched"], ["sched", "kubelet"]]
+        }, "steps": [
+          { "title": "Request", "text": "kubectl sends the request to the API server.", "highlight": ["kubectl", "api"] },
+          { "title": "Store desired state", "text": "The API server authenticates, authorizes, validates and persists the Deployment.", "highlight": ["api"] },
+          { "title": "ReplicaSet", "text": "The Deployment controller notices the new Deployment and creates a ReplicaSet.", "highlight": ["dc"] },
+          { "title": "Pods", "text": "The ReplicaSet controller creates the Pod objects. They have no node yet.", "highlight": ["rsc"] },
+          { "title": "Scheduling", "text": "The scheduler assigns each unscheduled Pod to a suitable node.", "highlight": ["sched"] },
+          { "title": "Run", "text": "The kubelet on that node asks the container runtime to pull images and start containers, then reports status back through the API.", "highlight": ["kubelet"] }
+        ] }
+      ]
+    },
+    {
+      "id": "reconcile", "kind": "concepts", "title": "Reconciliation: why it self-heals", "level": "intermediate", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "Each controller repeats: **observe** actual state, **compare** it with the desired state stored in the API, **act** to close the gap. The repo's example: desired 3 replicas, actual 2 Pods, so a controller creates one more. Try it below by killing Pods and watching the loop repair them." },
+        { "t": "demo", "id": "reconcile-loop" },
+        { "t": "reveal", "prompt": "You delete one Pod that belongs to a 3-replica Deployment. Which components act, in order, before a new container is running?", "hint": "Think about which controller owns Pods and who must still place the new Pod.", "blocks": [
+          { "t": "md", "text": "The **ReplicaSet controller** sees 2 Pods but 3 desired and creates a new Pod object. The **scheduler** assigns it a node. The **kubelet** on that node starts the container. Nobody 'restarts' the old Pod: it is replaced by a new one with a new name and IP." }
+        ] }
+      ]
+    },
+    {
+      "id": "kubectl", "kind": "code", "title": "kubectl and a local cluster", "level": "beginner", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "`kubectl` is the command-line client for the API. The repo uses **kind** (Kubernetes in Docker) for a local lab; a container runtime must be running first. The supplied kind config defines one control-plane and two worker nodes." },
+        { "t": "code", "lang": "yaml", "file": "KUBERNETES/kind_cluster/kind-example-config.yaml", "caption": "The repo's multi-node kind configuration", "code": "kind: Cluster\napiVersion: kind.x-k8s.io/v1alpha4\nnodes:\n- role: control-plane\n- role: worker\n- role: worker" },
+        { "t": "code", "lang": "bash", "caption": "Create and inspect the cluster (from the KUBERNETES directory)", "code": "kind create cluster --name k8s-lab --config kind_cluster/kind-example-config.yaml\nkind get clusters\nkubectl cluster-info --context kind-k8s-lab\nkubectl get nodes -o wide\nkubectl get pods -A" },
+        { "t": "tabs", "tabs": [
+          { "label": "Inspect", "blocks": [
+            { "t": "code", "lang": "bash", "code": "kubectl get pods -o wide              # IPs and node placement\nkubectl describe pod <pod-name>       # events at the bottom\nkubectl get pod <pod-name> -o yaml    # full object incl. status\nkubectl logs <pod-name> -c <container> # multi-container Pods\nkubectl explain pod.spec.containers   # built-in API docs\nkubectl get events --sort-by=.metadata.creationTimestamp" }
+          ] },
+          { "label": "Imperative", "blocks": [
+            { "t": "code", "lang": "bash", "code": "kubectl run nginx-pod --image=nginx:1.27\nkubectl create deployment nginx --image=nginx:1.27\nkubectl scale deployment nginx --replicas=3\nkubectl delete deployment nginx" },
+            { "t": "md", "text": "Quick to type, hard to repeat. Good for learning and for generating templates." }
+          ] },
+          { "label": "Declarative", "blocks": [
+            { "t": "code", "lang": "bash", "code": "kubectl apply -f pod.yaml     # create or update to match the file\nkubectl diff -f pod.yaml      # preview the change\nkubectl delete -f pod.yaml" },
+            { "t": "md", "text": "The file is the source of truth, so it can live in Git and be reviewed." }
+          ] }
+        ] },
+        { "t": "callout", "tone": "warn", "title": "Check your context first", "text": "Run `kubectl config current-context` before you apply or delete. The same command hits whichever cluster the active context points to, including production." }
+      ]
+    },
+    {
+      "id": "yaml", "kind": "example", "title": "Anatomy of a manifest", "level": "beginner", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "Most manifests have four top-level fields: `apiVersion` (which API group/version defines the type), `kind` (the resource type), `metadata` (name, namespace, labels) and `spec` (the desired configuration). Kubernetes fills in `status` itself." },
+        { "t": "code", "lang": "yaml", "caption": "A minimal Pod from the repo notes", "code": "apiVersion: v1\nkind: Pod\nmetadata:\n  name: nginx\n  labels:\n    app: nginx\nspec:\n  containers:\n    - name: nginx\n      image: nginx:1.27" },
+        { "t": "code", "lang": "bash", "caption": "Generate a manifest without creating anything", "code": "kubectl run nginx-pod --image=nginx:1.27 --dry-run=client -o yaml\nkubectl create deployment nginx --image=nginx:1.27 --dry-run=client -o yaml" },
+        { "t": "reveal", "prompt": "Your YAML has a tab character in the indentation. What happens and why?", "hint": "Recall the YAML indentation rule in the repo.", "blocks": [
+          { "t": "md", "text": "YAML forbids tabs for indentation: use spaces. Indentation defines nesting, so a tab usually causes a parse error before Kubernetes even sees the object. Also remember YAML is case-sensitive, and strings that look like booleans or numbers (`\"1.0\"`, `\"true\"`) should be quoted." }
+        ] }
+      ]
+    },
+    {
+      "id": "mistakes", "kind": "mistakes", "title": "Common mistakes", "level": "intermediate", "origin": "supplement",
+      "blocks": [
+        { "t": "md", "text": "Most early confusion comes from mixing up who does what in the control plane, assuming `apply` means 'working', and running commands against the wrong cluster. The interactive list below covers each." }
+      ]
+    },
+    {
+      "id": "best-practices", "kind": "best-practices", "title": "Best practices", "level": "intermediate", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "- Use declarative manifests in Git for anything repeatable; use imperative commands to learn and to generate templates.\n- After every `apply`, verify: Pod Ready, Service endpoints, app reachable. Acceptance by the API is not success.\n- Pin image tags and, for kind, node image versions when reproducibility matters.\n- Confirm the active context before changing anything.\n- Remember `kubectl get all` is a convenience group, not every resource type." }
+      ]
+    },
+    {
+      "id": "advanced", "kind": "advanced", "title": "Going deeper", "level": "advanced", "origin": "repo",
+      "blocks": [
+        { "t": "expand", "title": "Pod phase versus the Status column", "blocks": [
+          { "t": "callout", "tone": "warn", "title": "Check the repo note", "text": "`Cloud-Learnings/10-kubernetes/architecture.md` says Pending means 'Scheduled but containers not yet started', Failed means 'at least one container exited non-zero', and draws CrashLoopBackOff as a phase. The official Pod lifecycle docs (checked 2026-11-30) say: Pending includes time spent *waiting to be scheduled* as well as image pulls; Failed means *all* containers terminated and at least one failed; and CrashLoopBackOff is only a kubectl Status display value, not a phase." },
+          { "t": "md", "text": "Phases are Pending, Running, Succeeded, Failed, Unknown. When you read `kubectl get pods`, the STATUS column mixes phase with container reasons such as `CrashLoopBackOff` or `ImagePullBackOff`. Use `kubectl describe pod` to see the container state (Waiting, Running, Terminated) and the reason." }
+        ] },
+        { "t": "expand", "title": "Container runtimes and Docker", "blocks": [
+          { "t": "md", "text": "Kubernetes removed its built-in dockershim in 1.24 (repo `notes.md`). Docker-built OCI images still run fine; a node simply does not need Docker Engine. Runtimes such as containerd and CRI-O implement the CRI." }
+        ] },
+        { "t": "expand", "title": "Cluster networking model (supplement from architecture.md)", "blocks": [
+          { "t": "md", "text": "Every Pod gets its own IP; Pods reach each other without NAT; nodes reach Pods without NAT. A CNI plugin (Calico, Cilium, Flannel, AWS VPC CNI...) implements this and is chosen at cluster creation. CoreDNS in `kube-system` provides names like `my-svc.default.svc.cluster.local`." }
+        ] }
+      ]
+    },
+    {
+      "id": "related", "kind": "related", "title": "Related topics", "level": "beginner", "origin": "supplement",
+      "blocks": [
+        { "t": "md", "text": "Next, *Pods, Deployments and Services* shows the objects you create on top of this architecture. Container fundamentals are covered in *Docker Fundamentals*, which this topic builds on." }
+      ]
+    }
+  ],
+  "mistakes": [
+    { "id": "m1", "title": "Thinking the scheduler starts containers", "wrong": "The scheduler launches the container on the node.", "why": "The scheduler only assigns an unscheduled Pod to a node by writing that decision through the API server.", "fix": "Remember the split: scheduler decides placement; kubelet plus the container runtime start containers." },
+    { "id": "m2", "title": "Believing kubectl apply success means the app works", "wrong": "apply returned 'created', so the app is running.", "why": "It only means the API server accepted and stored the object. Image pulls, scheduling and probes can still fail.", "fix": "Verify with kubectl get pods, describe, logs, and check Service endpoints." },
+    { "id": "m3", "title": "Treating kube-proxy as a reverse proxy", "wrong": "kube-proxy forwards every request like NGINX.", "why": "It programs node network rules (iptables or IPVS); the kernel forwards the packets. Some CNIs replace it entirely.", "fix": "Use Ingress or Gateway API with a controller for HTTP routing; see kube-proxy only as Service plumbing." },
+    { "id": "m4", "title": "Running commands against the wrong context", "wrong": "kubectl always talks to my local kind cluster.", "why": "It talks to whichever cluster the current context names; contexts persist between terminal sessions.", "fix": "Run kubectl config current-context before delete or apply." },
+    { "id": "m5", "title": "Assuming etcd stores your app data", "wrong": "Put application records in etcd.", "why": "etcd stores Kubernetes API objects only. It is critical to the control plane and must be protected and backed up.", "fix": "Use a real database (with persistent storage) for application data." }
+  ],
+  "quiz": [
+    { "id": "q1", "type": "mcq", "kind": "concept", "difficulty": 1, "prompt": "Which control-plane component is the only one that reads and writes etcd?", "options": ["kube-scheduler", "kube-apiserver", "kube-controller-manager", "kubelet"], "answer": 1, "explain": "All other components, and kubectl, go through the API server, which persists objects to etcd.", "wrong": { "0": "The scheduler watches and updates Pods through the API server.", "2": "Controllers also use the API server, not etcd directly.", "3": "The kubelet is a node agent that talks to the API server." }, "hint": "Which component is the front door for all requests?" },
+    { "id": "q2", "type": "tf", "kind": "concept", "difficulty": 1, "prompt": "The kube-scheduler starts the containers of a Pod on the chosen node.", "answer": false, "explain": "The scheduler only chooses the node. The kubelet and container runtime start the containers.", "hint": "Who runs on the worker node?" },
+    { "id": "q3", "type": "mcq", "kind": "concept", "difficulty": 1, "prompt": "What is the smallest deployable unit in Kubernetes?", "options": ["Container", "Deployment", "Pod", "Node"], "answer": 2, "explain": "A Pod wraps one or more containers sharing a network namespace and optional volumes.", "wrong": { "0": "Containers run inside Pods; Kubernetes does not deploy them alone.", "1": "A Deployment is a higher-level controller object that manages ReplicaSets.", "3": "A node is a machine that hosts Pods." }, "hint": "kubectl run creates one of these." },
+    { "id": "q4", "type": "multi", "kind": "concept", "difficulty": 2, "prompt": "Which components run on every worker node? Select all that apply.", "options": ["kubelet", "etcd", "A container runtime such as containerd", "kube-controller-manager", "kube-proxy (in most clusters)"], "answer": [0, 2, 4], "explain": "A worker runs the kubelet, a CRI runtime and, commonly, kube-proxy. etcd and the controller manager belong to the control plane.", "wrong": { "1": "etcd is a control-plane store.", "3": "The controller manager is part of the control plane." }, "hint": "Think of what is needed just to run and network Pods on one machine." },
+    { "id": "q5", "type": "mcq", "kind": "scenario", "difficulty": 2, "prompt": "A Deployment asks for 3 replicas. One node dies and takes a Pod with it. What does Kubernetes do?", "options": ["Nothing until an operator re-runs kubectl apply", "The kubelet on the dead node recreates the Pod", "The ReplicaSet controller creates a new Pod, and the scheduler places it on a healthy node", "The API server deletes the Deployment"], "answer": 2, "explain": "The ReplicaSet controller sees fewer Pods than desired and creates one; the scheduler places it on another node.", "wrong": { "0": "Self-healing is the point of controllers; no manual apply is needed.", "1": "The dead node's kubelet is not running, and replacement is a controller's job.", "3": "The API server never deletes objects on its own because of a node failure." }, "hint": "Which loop compares desired replicas with actual Pods?" },
+    { "id": "q6", "type": "mcq", "kind": "code", "difficulty": 2, "prompt": "What does this command do?", "code": { "lang": "bash", "code": "kubectl create deployment nginx --image=nginx:1.27 --dry-run=client -o yaml" }, "options": ["Creates the Deployment and prints it as YAML", "Prints the Deployment manifest without creating anything in the cluster", "Validates the manifest on the server and then creates it", "Deletes an existing Deployment named nginx"], "answer": 1, "explain": "--dry-run=client builds the object locally and -o yaml prints it, so it is a template generator.", "wrong": { "0": "With a client dry run nothing is sent to be stored.", "2": "That describes server-side dry run and still would not create it.", "3": "create never deletes." }, "hint": "What does dry run mean?" },
+    { "id": "q7", "type": "mcq", "kind": "debug", "difficulty": 2, "prompt": "This manifest is rejected with an error about an unknown field. What is the likely cause?", "code": { "lang": "yaml", "code": "apiVersion: v1\nkind: Pod\nmetadata:\n  name: web\nspec:\n  containers:\n    - name: web\n      image: nginx:1.27\n  Image: nginx" }, "options": ["Pods must use apiVersion apps/v1", "`Image` is not a valid field under spec (field names are case-sensitive and image belongs inside a container)", "metadata.name cannot be 'web'", "Containers must be written as a map, not a list"], "answer": 1, "explain": "Under spec, `Image` is not a valid field (fields are case-sensitive and image belongs under a container). Kubernetes rejects unknown fields.", "wrong": { "0": "A Pod is in the core group, so apiVersion: v1 is correct.", "2": "'web' is a valid name.", "3": "containers is a list of container objects, as written." }, "hint": "Look at the last line and where `image` already appears." },
+    { "id": "q8", "type": "short", "kind": "concept", "difficulty": 2, "prompt": "Name the repeated observe-compare-act cycle that controllers use to move actual state toward desired state.", "accept": ["reconcil", "control loop"], "modelAnswer": "A reconciliation loop (control loop).", "explain": "Controllers continuously compare observed state with desired state and act on the difference.", "hint": "The repo calls it a ___ loop." },
+    { "id": "q9", "type": "tf", "kind": "concept", "difficulty": 3, "prompt": "kube-proxy is required in every Kubernetes cluster because it forwards all Service traffic itself.", "answer": false, "explain": "kube-proxy only programs forwarding rules (iptables or IPVS) and some network implementations replace it, so it is neither the data path nor universal.", "hint": "Think of Cilium eBPF replacing it." },
+    { "id": "q10", "type": "mcq", "kind": "scenario", "difficulty": 3, "prompt": "A newly created Pod stays Pending and `kubectl describe pod` shows no node assigned. Which component's job has not happened yet?", "options": ["kube-proxy programming Service rules", "The kubelet pulling the image", "The scheduler assigning a node", "etcd electing a leader"], "answer": 2, "explain": "Without a node there is nothing for a kubelet to act on. The scheduler must bind the Pod first, and it may be unable to if no node fits the requests or taints.", "wrong": { "0": "kube-proxy relates to Services, not to placing a Pod.", "1": "The kubelet only acts after the Pod is assigned to its node.", "3": "A leader election problem would break the whole API, not just one Pod." }, "hint": "A Pod with no node cannot have its image pulled." }
+  ],
+  "exercises": [
+    {
+      "id": "e1", "title": "Trace a Deployment", "difficulty": 1, "kind": "concept",
+      "objective": "Name the component responsible for each step when a Deployment is created.",
+      "concepts": ["control plane", "controllers", "kubelet"],
+      "statement": "Without looking at the lesson, write the six steps from `kubectl apply -f deploy.yaml` to a running container, naming the component for each step. Which step does the scheduler own?",
+      "hints": ["Start at the API server.", "Two controllers are involved before any Pod exists.", "Placement and running are different jobs."],
+      "expected": "kubectl -> API server (validate, store) -> Deployment controller (ReplicaSet) -> ReplicaSet controller (Pods) -> scheduler (node) -> kubelet and runtime (containers).",
+      "checklist": ["I named all six steps", "I placed the scheduler between Pod creation and kubelet", "I said where state is stored"],
+      "solution": [ { "t": "md", "text": "1. kubectl sends the request.\n2. API server authenticates, authorizes, validates and stores it (etcd).\n3. Deployment controller creates a ReplicaSet.\n4. ReplicaSet controller creates Pods.\n5. Scheduler assigns each Pod a node (its only step).\n6. kubelet asks the runtime to start containers and reports status." } ],
+      "explanation": "Each component only reacts to objects in the API, which is why they never need to call each other.",
+      "extra": "Which step fails if no node has enough free memory for the Pod's requests?"
+    },
+    {
+      "id": "e2", "title": "Write and generate a manifest", "difficulty": 2, "kind": "implementation",
+      "objective": "Produce a valid Pod manifest and generate one with kubectl.",
+      "concepts": ["manifests", "dry-run", "labels"],
+      "statement": "Write a Pod manifest named `hello` with label `app: hello` running `nginx:1.27`. Then give the kubectl command that would generate a similar manifest without creating anything.",
+      "starter": { "lang": "yaml", "code": "apiVersion: \nkind: \nmetadata:\n  name: \nspec:\n  containers:\n" },
+      "hints": ["A Pod is in the core API group.", "Labels live under metadata.", "kubectl run has a dry-run mode."],
+      "expected": "A manifest with apiVersion v1, kind Pod, labels under metadata and one container; plus kubectl run ... --dry-run=client -o yaml.",
+      "checklist": ["apiVersion and kind are correct", "label is under metadata", "container has a name and image", "command uses --dry-run=client"],
+      "solution": [
+        { "t": "code", "lang": "yaml", "code": "apiVersion: v1\nkind: Pod\nmetadata:\n  name: hello\n  labels:\n    app: hello\nspec:\n  containers:\n    - name: hello\n      image: nginx:1.27" },
+        { "t": "code", "lang": "bash", "code": "kubectl run hello --image=nginx:1.27 --labels=app=hello --dry-run=client -o yaml" }
+      ],
+      "explanation": "Generating a template then editing it is faster than writing from scratch and avoids typos in field names.",
+      "extra": "Use `kubectl explain pod.spec.containers` to find two more fields you could set."
+    },
+    {
+      "id": "e3", "title": "Diagnose a Pending Pod", "difficulty": 3, "kind": "scenario",
+      "objective": "Use the architecture to reason about where a failure sits.",
+      "concepts": ["scheduler", "events", "troubleshooting"],
+      "statement": "A Pod has been Pending for ten minutes. `kubectl get pod -o wide` shows `<none>` in the NODE column. Another Pod, already running on a node, is stuck at `ImagePullBackOff`. For each Pod, which component is involved, what command shows why, and what are two possible causes?",
+      "hints": ["NODE `<none>` tells you whether placement has happened.", "Events appear at the bottom of describe.", "ImagePullBackOff means the kubelet already has the Pod."],
+      "expected": "Pod 1: scheduler cannot place it (resources, taints, selectors). Pod 2: kubelet/runtime cannot pull the image (wrong name or tag, registry auth, network).",
+      "checklist": ["I used NODE to separate scheduling from running", "I named kubectl describe and events", "I gave two causes per Pod"],
+      "solution": [
+        { "t": "code", "lang": "bash", "code": "kubectl describe pod <pending-pod>      # Events: look for FailedScheduling\nkubectl describe pod <pullbackoff-pod>  # Events: look for Failed to pull image\nkubectl get events --sort-by=.metadata.creationTimestamp" },
+        { "t": "md", "text": "- Pending, no node: insufficient CPU or memory for the requests, an untolerated taint, or a nodeSelector that matches nothing.\n- ImagePullBackOff: typo in image name or tag, private registry without credentials, or no network route to the registry." }
+      ],
+      "explanation": "The architecture tells you the first branch: no node means the scheduler step has not completed; a node means the kubelet and runtime stage.",
+      "extra": "What would you check if the Pod were Running but the Service had no endpoints?"
+    }
+  ],
+  "interview": [
+    {
+      "id": "i1", "level": 1, "type": "conceptual",
+      "question": "Describe the Kubernetes architecture and the role of each component.",
+      "hint": "Split into control plane and nodes.",
+      "answer": "A cluster has a **control plane** and **worker nodes**.\n\nControl plane: `kube-apiserver` (front door, authn/authz, validation, admission), `etcd` (consistent store of cluster state), `kube-scheduler` (assigns Pods to nodes), `kube-controller-manager` (runs reconcile loops), optionally `cloud-controller-manager`.\n\nNodes: `kubelet` (runs and reports Pods), a container runtime via CRI, and commonly `kube-proxy` (programs Service forwarding rules).",
+      "keyPoints": ["API server is the single entry point", "etcd holds state", "Scheduler places, kubelet runs", "Controllers reconcile desired vs actual"],
+      "commonWrong": [ { "answer": "The scheduler runs the containers.", "why": "It only picks the node; the kubelet and runtime run them." } ],
+      "followups": [ { "q": "Which component talks to etcd?", "a": "Only the API server." }, { "q": "What is different in managed Kubernetes?", "a": "The provider operates the control plane; you manage workloads (and sometimes nodes)." } ]
+    },
+    {
+      "id": "i2", "level": 2, "type": "conceptual",
+      "question": "What happens, end to end, when you run kubectl apply -f deployment.yaml?",
+      "hint": "Name every hop.",
+      "answer": "kubectl sends the object to the API server, which authenticates, authorizes, validates and stores it. The Deployment controller creates a ReplicaSet, the ReplicaSet controller creates Pods, the scheduler binds each Pod to a node, and the kubelet there asks the runtime to start containers and reports status through the API.",
+      "keyPoints": ["Admission and validation at the API server", "Two controllers before Pods exist", "Scheduler only binds", "kubelet reports status back"],
+      "commonWrong": [ { "answer": "kubectl connects directly to nodes.", "why": "kubectl only talks to the API server." } ],
+      "followups": [ { "q": "Where does the scheduler's decision get recorded?", "a": "As the Pod's assigned node, written through the API server to etcd." }, { "q": "What if the image cannot be pulled?", "a": "The Pod stays on its node in ImagePullBackOff; the kubelet retries with backoff." } ]
+    },
+    {
+      "id": "i3", "level": 2, "type": "conceptual",
+      "question": "What is a reconciliation loop and why is Kubernetes called declarative?",
+      "hint": "Think of a thermostat.",
+      "answer": "You store desired state; controllers observe actual state, compute the difference and act, forever. That is declarative: you describe the *what*, controllers own the *how*. It makes the system self-healing, for example replacing a deleted Pod to keep 3 replicas.",
+      "keyPoints": ["Observe, compare, act", "Desired state is stored in the API", "Level-triggered and repeated", "Gives self-healing"],
+      "commonWrong": [ { "answer": "Controllers run once when you create the object.", "why": "They run continuously and also react to later drift." } ],
+      "followups": [ { "q": "Imperative versus declarative in kubectl?", "a": "kubectl run/create/scale are imperative commands; kubectl apply -f is declarative." } ]
+    },
+    {
+      "id": "i4", "level": 3, "type": "scenario",
+      "question": "A Pod is Pending with no node. Walk through your investigation.",
+      "hint": "Start with describe and the Events section.",
+      "answer": "1. `kubectl get pod -o wide` confirms NODE is `<none>`, so scheduling has not happened.\n2. `kubectl describe pod` and look for `FailedScheduling` events.\n3. Typical causes: requests exceed free node capacity, untolerated taints, nodeSelector/affinity matching no node, unbound PVC.\n4. Compare with `kubectl describe node` (allocatable vs requested) and fix the manifest or add capacity.",
+      "keyPoints": ["Use NODE column to locate the stage", "Read scheduler events", "Check requests, taints, selectors", "Verify node capacity"],
+      "commonWrong": [ { "answer": "Restart the kubelet.", "why": "No kubelet has the Pod; the scheduler has not placed it." } ],
+      "followups": [ { "q": "What if it is scheduled but still Pending?", "a": "Likely image pull or init containers; read describe events." } ]
+    },
+    {
+      "id": "i5", "level": 1, "type": "conceptual",
+      "question": "What are the four top-level fields of a Kubernetes manifest?",
+      "hint": "apiVersion, kind, ...",
+      "answer": "`apiVersion`, `kind`, `metadata` and `spec`. Kubernetes also maintains `status` for observed state; you do not normally write it.",
+      "keyPoints": ["apiVersion selects the API group and version", "kind selects the type", "metadata holds name and labels", "spec is desired state"],
+      "commonWrong": [ { "answer": "status is where you set the desired replica count.", "why": "Desired state goes in spec; status is written by Kubernetes." } ],
+      "followups": []
+    }
+  ],
+  "flashcards": [
+    { "id": "f1", "kind": "concept", "front": "Which components make up the control plane?", "back": "kube-apiserver, etcd, kube-scheduler, kube-controller-manager, and optionally cloud-controller-manager." },
+    { "id": "f2", "kind": "concept", "front": "Which components run on a worker node?", "back": "kubelet, a CRI container runtime, and commonly kube-proxy." },
+    { "id": "f3", "kind": "definition", "front": "etcd", "back": "A consistent key-value store holding all Kubernetes API data. Only the API server talks to it; back it up." },
+    { "id": "f4", "kind": "concept", "front": "Scheduler versus kubelet?", "back": "The scheduler chooses a node for a Pod; the kubelet and runtime start its containers." },
+    { "id": "f5", "kind": "definition", "front": "Reconciliation loop", "back": "Observe actual state, compare with desired state, act to close the gap, repeat." },
+    { "id": "f6", "kind": "concept", "front": "Four top-level manifest fields?", "back": "apiVersion, kind, metadata, spec (status is filled in by Kubernetes)." },
+    { "id": "f7", "kind": "concept", "front": "Command to generate a manifest without creating it?", "back": "kubectl run/create ... --dry-run=client -o yaml" },
+    { "id": "f8", "kind": "concept", "front": "Why check the kubectl context?", "back": "Commands hit whichever cluster the current context names: kubectl config current-context." },
+    { "id": "f9", "kind": "concept", "front": "Is kube-proxy an HTTP reverse proxy?", "back": "No. It programs node rules for Service forwarding; some CNIs replace it." }
+  ]
+}

@@ -1,0 +1,1257 @@
+{
+ "id": "deep-learning-basics",
+ "summary": "How neurons, activations, loss, gradient descent and backpropagation train a neural network, and how convolution, pooling and flattening let a CNN classify images.",
+ "minutes": 45,
+ "tags": [
+  "neural networks",
+  "backpropagation",
+  "gradient descent",
+  "CNN",
+  "overfitting"
+ ],
+ "sources": [
+  {
+   "path": "ML_Learnings/README.md",
+   "note": "Artificial Neural Network (3105-3352) and Convolution Neural Network (3353-3722) sections"
+  },
+  {
+   "path": "ML_Learnings/Deep_Learning/Artificial_Neural_Network/Datasets/artificial_neural_network.py",
+   "note": "Keras ANN for Churn_Modelling.csv"
+  },
+  {
+   "path": "ML_Learnings/Deep_Learning/Convolution_Neural_Network/Datasets/convolutional_neural_network.py",
+   "note": "Keras CNN for cat versus dog images"
+  },
+  {
+   "path": "ML_Learnings/Deep_Learning/Convolution_Neural_Network/Convolution_neural_network.ipynb",
+   "note": "CNN notebook (data generators)"
+  },
+  {
+   "path": "ML_Learnings/Deep_Learning/Artificial_Neural_Network/Artificial_neuron.png",
+   "note": "Neuron diagram"
+  },
+  {
+   "path": "ML_Learnings/Deep_Learning/Convolution_Neural_Network/Max_pooling_process.png",
+   "note": "Max pooling worked example"
+  },
+  {
+   "path": "ML_Learnings/Deep_Learning/Convolution_Neural_Network/Complete_CNN.png",
+   "note": "Complete CNN pipeline diagram"
+  }
+ ],
+ "recap": {
+  "summary": "A neural network is layers of neurons, each computing a weighted sum of its inputs and passing it through an activation. Training measures error with a loss function and uses gradient descent, with gradients computed by backpropagation, to adjust the weights over many epochs of mini-batches. CNNs add convolution, pooling and flattening so images can be handled with far fewer weights.",
+  "keyPoints": [
+   "A neuron: weighted sum of inputs, then an activation function.",
+   "Activations add non-linearity; ReLU is the usual hidden-layer choice, sigmoid gives a probability for binary output, softmax for several classes.",
+   "Loss measures error: squared error for regression, cross-entropy for classification.",
+   "Gradient descent moves each weight a small step against its gradient; the step size is the learning rate.",
+   "Backpropagation applies the chain rule to get the gradient of the loss for every weight.",
+   "One epoch is one pass over the training set; batch size sets how many rows per weight update.",
+   "CNN pipeline: convolution (detect features), ReLU, pooling (shrink), flatten, fully connected layers.",
+   "Overfitting shows up as high training accuracy and low validation accuracy."
+  ],
+  "definitions": [
+   {
+    "term": "Epoch",
+    "meaning": "One full pass through the training data."
+   },
+   {
+    "term": "Batch size",
+    "meaning": "The number of training rows used for one weight update."
+   },
+   {
+    "term": "Backpropagation",
+    "meaning": "Computing the gradient of the loss with respect to every weight by applying the chain rule from the output back to the input."
+   },
+   {
+    "term": "Convolution (CNN)",
+    "meaning": "Sliding a small filter over an image and summing element-wise products to produce a feature map."
+   },
+   {
+    "term": "Overfitting",
+    "meaning": "Fitting the training data (including noise) so closely that performance on new data drops."
+   }
+  ]
+ },
+ "sections": [
+  {
+   "id": "intro",
+   "kind": "intro",
+   "title": "What is deep learning?",
+   "level": "beginner",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "A **neural network** is a function built from many simple units called neurons, arranged in layers. **Deep learning** means networks with several hidden layers. The repo works through two examples: an **ANN** that predicts whether a bank customer will leave (`Churn_Modelling.csv`, 10,000 rows) and a **CNN** that classifies images as cat or dog."
+    },
+    {
+     "t": "callout",
+     "tone": "note",
+     "title": "How to read this lesson",
+     "text": "*Repo* sections follow the notes, images and Keras scripts in `ML_Learnings/Deep_Learning`. *Supplement* adds background. Keras/TensorFlow code is shown but not executed here; every runnable snippet is plain Python so you can check the numbers. The repo's reinforcement-learning notes (UCB, Thompson sampling) are a different topic and are not covered here."
+    }
+   ]
+  },
+  {
+   "id": "why",
+   "kind": "why",
+   "title": "Why it matters",
+   "level": "beginner",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "- Images, speech and text are hard for hand-written rules and for classical models on raw pixels; networks learn their own features.\n- Understanding the training loop (loss, gradient, learning rate, epochs) is what lets you debug a network that does not learn.\n- The same building blocks reappear in generative AI and large language models, so this is the foundation for the next topic."
+    }
+   ]
+  },
+  {
+   "id": "neuron",
+   "kind": "concepts",
+   "title": "The neuron and activation functions",
+   "level": "beginner",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "image",
+     "src": "ML_Learnings/Deep_Learning/Artificial_Neural_Network/Artificial_neuron.png",
+     "alt": "Inputs X1 to Xm with weights w1 to wm entering a neuron that produces output y",
+     "caption": "Repo diagram of an artificial neuron."
+    },
+    {
+     "t": "md",
+     "text": "The repo's description: inputs `x1..xm` each have a **weight** (the importance of that signal). The neuron (1) computes the weighted sum `R = sum(xi * wi)`, (2) applies an activation `y = phi(R)`, and (3) passes `y` on. Real implementations also add a **bias** term `b` (supplement), so `R = sum(xi * wi) + b`.\n\nThe activation function is what lets a network learn curved relationships. Without it, stacked layers collapse into one linear function."
+    },
+    {
+     "t": "compare",
+     "title": "Activation functions in the repo",
+     "columns": [
+      "Threshold",
+      "Sigmoid",
+      "ReLU (rectifier)",
+      "Tanh"
+     ],
+     "rows": [
+      {
+       "label": "Formula",
+       "cells": [
+        "1 if z >= 0 else 0",
+        "1 / (1 + e^-z)",
+        "max(0, z)",
+        "(e^z - e^-z) / (e^z + e^-z)"
+       ]
+      },
+      {
+       "label": "Output range",
+       "cells": [
+        "0 or 1",
+        "between 0 and 1",
+        "0 to infinity",
+        "between -1 and 1"
+       ]
+      },
+      {
+       "label": "Typical use",
+       "cells": [
+        "Historical, yes/no",
+        "Output of a binary classifier",
+        "Hidden layers (repo uses it)",
+        "Hidden layers, centred outputs"
+       ]
+      },
+      {
+       "label": "Weakness",
+       "cells": [
+        "No useful gradient",
+        "Gradients vanish when saturated",
+        "Units can 'die' at 0",
+        "Also saturates"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "diagram",
+     "title": "Layers of the repo's churn ANN",
+     "direction": "LR",
+     "nodes": [
+      {
+       "id": "in",
+       "label": "Input (12)",
+       "detail": "12 features after encoding: 3 Geography one-hot columns, Gender and the other numeric columns (matches the 12 values in the README's single prediction).",
+       "group": "input"
+      },
+      {
+       "id": "h1",
+       "label": "Dense 6 ReLU",
+       "detail": "First hidden layer: 6 neurons with ReLU.",
+       "group": "hidden"
+      },
+      {
+       "id": "h2",
+       "label": "Dense 6 ReLU",
+       "detail": "Second hidden layer: 6 neurons with ReLU.",
+       "group": "hidden"
+      },
+      {
+       "id": "out",
+       "label": "Dense 1 Sigmoid",
+       "detail": "One neuron with sigmoid: the probability that the customer leaves.",
+       "group": "output"
+      }
+     ],
+     "edges": [
+      [
+       "in",
+       "h1",
+       "weights"
+      ],
+      [
+       "h1",
+       "h2",
+       "weights"
+      ],
+      [
+       "h2",
+       "out",
+       "weights"
+      ]
+     ],
+     "caption": "Matches Dense(units=6, relu) x 2 and Dense(units=1, sigmoid) in artificial_neural_network.py."
+    }
+   ]
+  },
+  {
+   "id": "forward",
+   "kind": "how",
+   "title": "Forward pass by hand",
+   "level": "beginner",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "A forward pass pushes inputs through the layers to get a prediction. Below, a tiny network has 2 inputs, 2 ReLU hidden neurons and 1 sigmoid output. The loss from the repo, `C = 1/2 (y_hat - y)^2`, is computed for a true label of 1, along with binary cross-entropy, which the repo's Keras code uses."
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "caption": "Forward pass and loss with fixed weights",
+     "code": "import math\n\ndef sigmoid(z):\n    return 1 / (1 + math.exp(-z))\n\ndef relu(z):\n    return max(0.0, z)\n\nx = [1, 2]\nh1 = relu(0.5 * x[0] - 0.25 * x[1] + 0.0)      # 0.5 - 0.5 = 0.0\nh2 = relu(0.3 * x[0] + 0.2 * x[1] + 0.1)       # 0.3 + 0.4 + 0.1 = 0.8\nz = 1.0 * h1 + 0.5 * h2 - 0.2                  # 0.2\ny_hat = sigmoid(z)\nprint(round(h1, 2), round(h2, 2), round(z, 2), round(y_hat, 4))   # 0.0 0.8 0.2 0.5498\n\ny = 1\nprint(round(0.5 * (y_hat - y) ** 2, 4))        # squared-error cost: 0.1013\nprint(round(-math.log(y_hat), 4))              # binary cross-entropy for y = 1: 0.5981"
+    },
+    {
+     "t": "reveal",
+     "prompt": "The output is 0.5498 but the true label is 1. If the repo's threshold of 0.5 is used, is the prediction right? Is the loss zero?",
+     "hint": "Separate the decision from the confidence.",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "The class is correct (0.5498 is above 0.5, so the prediction is 1), but the loss is not zero: the network is only 55% sure. Training keeps pushing the probability toward 1 to reduce the loss, even for rows that are already classified correctly."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "learning",
+   "kind": "how",
+   "title": "How a network learns: loss, gradient descent, backpropagation",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "The repo describes learning as a loop: feed the data, get `y_hat`, compute the cost `C = 1/2 (y_hat - y)^2`, update the weights based on the cost, and repeat until the cost is minimal. Trying every combination of weights (**brute force**) fails because of the **curse of dimensionality**: the number of combinations explodes. **Gradient descent** instead nudges each weight downhill."
+    },
+    {
+     "t": "stepper",
+     "title": "One training step",
+     "diagram": {
+      "direction": "LR",
+      "nodes": [
+       {
+        "id": "fwd",
+        "label": "Forward",
+        "detail": "Compute predictions from the current weights.",
+        "group": "step"
+       },
+       {
+        "id": "loss",
+        "label": "Loss",
+        "detail": "Measure how wrong the predictions are.",
+        "group": "step"
+       },
+       {
+        "id": "back",
+        "label": "Backprop",
+        "detail": "Chain rule gives the gradient of the loss for every weight.",
+        "group": "step"
+       },
+       {
+        "id": "upd",
+        "label": "Update",
+        "detail": "w = w - learning_rate x gradient.",
+        "group": "step"
+       }
+      ],
+      "edges": [
+       [
+        "fwd",
+        "loss"
+       ],
+       [
+        "loss",
+        "back"
+       ],
+       [
+        "back",
+        "upd"
+       ],
+       [
+        "upd",
+        "fwd",
+        "next batch"
+       ]
+      ]
+     },
+     "steps": [
+      {
+       "title": "Forward pass",
+       "text": "Inputs flow through the layers to produce y_hat.",
+       "highlight": [
+        "fwd"
+       ]
+      },
+      {
+       "title": "Compute the loss",
+       "text": "Compare y_hat with the true y: squared error for regression, cross-entropy for classification.",
+       "highlight": [
+        "loss"
+       ]
+      },
+      {
+       "title": "Backpropagate",
+       "text": "Work backwards from the output, using the chain rule, to find how much each weight contributed to the loss (the gradient).",
+       "highlight": [
+        "back"
+       ]
+      },
+      {
+       "title": "Update the weights",
+       "text": "Move each weight a small step against its gradient. The step size is the learning rate.",
+       "highlight": [
+        "upd"
+       ]
+      },
+      {
+       "title": "Repeat",
+       "text": "Do this for every batch, for many epochs.",
+       "highlight": [
+        "fwd",
+        "upd"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "caption": "Gradient descent minimising C(w) = (w - 3)^2, then a single sigmoid neuron learning the AND gate",
+     "code": "import math\n\n# 1) Gradient descent: dC/dw = 2 (w - 3)\nw, lr = 0.0, 0.1\nfor step in range(5):\n    w = w - lr * 2 * (w - 3)\n    print(step + 1, round(w, 4))      # 0.6, 1.08, 1.464, 1.7712, 2.017 -> heading to 3\n\n# 2) One neuron, sigmoid output, cross-entropy loss: gradient wrt each weight is (p - y) * x\ndef sigmoid(z):\n    return 1 / (1 + math.exp(-z))\n\ndata = [((0, 0), 0), ((0, 1), 0), ((1, 0), 0), ((1, 1), 1)]\nw1 = w2 = b = 0.0\nfor epoch in range(2000):\n    for (x1, x2), y in data:          # batch size 1: update after every row\n        g = sigmoid(w1 * x1 + w2 * x2 + b) - y\n        w1 -= 0.5 * g * x1\n        w2 -= 0.5 * g * x2\n        b -= 0.5 * g\nprint([round(sigmoid(w1 * x1 + w2 * x2 + b), 3) for (x1, x2), _ in data])   # [0.0, 0.005, 0.005, 0.993]"
+    },
+    {
+     "t": "callout",
+     "tone": "tip",
+     "title": "Batch, stochastic and mini-batch",
+     "text": "The repo contrasts **batch** gradient descent (use all rows for each update) with **stochastic** gradient descent (one row at a time). In practice most libraries use **mini-batches**: the repo's Keras call uses `batch_size=32`. With 7,500 training rows (10,000 rows, `test_size=0.25`), one epoch is ceil(7500 / 32) = 235 updates, so `epochs=100` means 23,500 updates."
+    }
+   ]
+  },
+  {
+   "id": "ann-code",
+   "kind": "code",
+   "title": "The repo's Keras ANN",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "code",
+     "lang": "python",
+     "run": false,
+     "file": "ML_Learnings/Deep_Learning/Artificial_Neural_Network/Datasets/artificial_neural_network.py",
+     "caption": "Model definition and training (needs TensorFlow and Churn_Modelling.csv, not executed here)",
+     "code": "ann = tf.keras.models.Sequential()\nann.add(tf.keras.layers.Dense(units=6, activation='relu'))\nann.add(tf.keras.layers.Dense(units=6, activation='relu'))\nann.add(tf.keras.layers.Dense(units=1, activation='sigmoid'))\n\nann.compile(optimizer = 'adam', loss = 'binary_crossentropy', metrics = ['accuracy'])\nann.fit(X_train, y_train, batch_size = 32, epochs = 100)"
+    },
+    {
+     "t": "md",
+     "text": "Reading it: `Sequential` stacks layers; `Dense(6, relu)` is a layer of 6 ReLU neurons; the last layer has one sigmoid neuron because the target is binary (Exited: 0 or 1); `adam` is the optimiser (a gradient-descent variant that adapts step sizes, supplement); `binary_crossentropy` is the loss. The scaler is fitted on training data only (`sc.fit_transform(X_train)`, `sc.transform(X_test)`), and a prediction is thresholded at 0.5, so the preprocessing rules from earlier topics apply here too.\n\nA Dense layer with `n_in` inputs and `n_out` neurons has `n_in * n_out + n_out` parameters (weights plus biases) (supplement):"
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "caption": "Parameter count of the repo's ANN (12 inputs)",
+     "code": "def dense_params(n_in, n_out):\n    return n_in * n_out + n_out\n\nlayers = [(12, 6), (6, 6), (6, 1)]\ncounts = [dense_params(i, o) for i, o in layers]\nprint(counts, sum(counts))    # [78, 42, 7] 127"
+    },
+    {
+     "t": "callout",
+     "tone": "warn",
+     "title": "Verified typo in the repo README (ANN encoding)",
+     "text": "The README's encoding step reads `from sklean.preprocessing import LabelEncoder`. There is no module `sklean`, so copying it raises ModuleNotFoundError. The correct name is `sklearn` (and the repo's script `artificial_neural_network.py` spells it correctly)."
+    }
+   ]
+  },
+  {
+   "id": "cnn",
+   "kind": "concepts",
+   "title": "Convolutional neural networks",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "A fully connected network on a 64 x 64 colour image would need 64 x 64 x 3 = 12,288 weights per neuron. A **CNN** exploits the fact that nearby pixels matter together and the same pattern can appear anywhere. The repo's four steps:\n\n1. **Convolution:** slide a small filter over the image, multiply and sum, to detect features (edges, textures). Followed by a **ReLU** layer.\n2. **Max pooling:** keep the largest value in each small window, shrinking the map.\n3. **Flattening:** turn the matrix into one column of numbers.\n4. **Full connection:** dense layers that classify from those features."
+    },
+    {
+     "t": "image",
+     "src": "ML_Learnings/Deep_Learning/Convolution_Neural_Network/Complete_CNN.png",
+     "alt": "Input image through convolution with ReLU, pooling, flattening and a fully connected network",
+     "caption": "Repo diagram of the complete CNN pipeline."
+    },
+    {
+     "t": "image",
+     "src": "ML_Learnings/Deep_Learning/Convolution_Neural_Network/Max_pooling_process.png",
+     "alt": "A 5 by 5 feature map max pooled with a 2 by 2 window into a 3 by 3 pooled feature map",
+     "caption": "Repo example: 2 x 2 max pooling of a 5 x 5 feature map gives [[1,1,0],[4,2,1],[0,2,1]] (the window runs off the edge at the border)."
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "caption": "Convolution with an edge filter, and the repo's max pooling example, in plain Python",
+     "code": "image = [[0, 0, 0, 0, 0],\n         [0, 1, 1, 1, 0],\n         [0, 1, 1, 1, 0],\n         [0, 1, 1, 1, 0],\n         [0, 0, 0, 0, 0]]\nkernel = [[1, 0, -1],\n          [1, 0, -1],\n          [1, 0, -1]]          # responds to a left-to-right brightness change\n\nfeature_map = [[sum(image[i + a][j + c] * kernel[a][c] for a in range(3) for c in range(3))\n                for j in range(3)] for i in range(3)]\nprint(feature_map)             # [[-2, 0, 2], [-3, 0, 3], [-2, 0, 2]]\n\nfm = [[0, 1, 0, 0, 0], [0, 1, 1, 1, 0], [1, 0, 1, 2, 1], [1, 4, 2, 1, 0], [0, 0, 1, 2, 1]]\npooled = [[max(fm[r][c] for r in range(i, min(i + 2, 5)) for c in range(j, min(j + 2, 5)))\n           for j in range(0, 5, 2)] for i in range(0, 5, 2)]\nprint(pooled)                  # [[1, 1, 0], [4, 2, 1], [0, 2, 1]]"
+    },
+    {
+     "t": "callout",
+     "tone": "note",
+     "title": "Pooling and invariance",
+     "text": "The README says max pooling lets the network detect an object 'in any rotation, position'. Pooling gives some tolerance to small shifts of a feature; it does not make a network rotation-invariant. Robustness to rotation comes mainly from the training data and augmentation (supplement)."
+    }
+   ]
+  },
+  {
+   "id": "cnn-code",
+   "kind": "example",
+   "title": "The repo's Keras CNN and its shapes",
+   "level": "advanced",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "code",
+     "lang": "python",
+     "run": false,
+     "file": "ML_Learnings/Deep_Learning/Convolution_Neural_Network/Datasets/convolutional_neural_network.py",
+     "caption": "Architecture as in the repo (needs TensorFlow and the cat/dog dataset, not executed here)",
+     "code": "cnn = tf.keras.models.Sequential()\ncnn.add(tf.keras.layers.Conv2D(filters=32, kernel_size=3, activation='relu', input_shape=[64, 64, 3]))\ncnn.add(tf.keras.layers.MaxPool2D(pool_size=2, strides=2))\ncnn.add(tf.keras.layers.Conv2D(filters=32, kernel_size=3, activation='relu'))\ncnn.add(tf.keras.layers.MaxPool2D(pool_size=2, strides=2))\ncnn.add(tf.keras.layers.Flatten())\ncnn.add(tf.keras.layers.Dense(units=128, activation='relu'))\ncnn.add(tf.keras.layers.Dense(units=1, activation='sigmoid'))\ncnn.compile(optimizer='adam', loss='binary_crossentropy', metrics=['accuracy'])"
+    },
+    {
+     "t": "md",
+     "text": "With the Keras defaults (no padding, stride 1) a convolution with kernel size k turns n x n into (n - k + 1) x (n - k + 1), and 2 x 2 pooling with stride 2 halves it (rounding down). Try to predict the sizes before opening the answer."
+    },
+    {
+     "t": "reveal",
+     "prompt": "Work out the shape after each layer for a 64 x 64 x 3 input, and how many numbers reach the Dense(128) layer.",
+     "hint": "64 -> 62 -> 31 -> 29 -> 14.",
+     "blocks": [
+      {
+       "t": "code",
+       "lang": "python",
+       "code": "def conv(n, k):\n    return n - k + 1\n\ndef pool(n):\n    return n // 2\n\nn = 64\nn = conv(n, 3); print('conv1', n, n, 32)       # 62 x 62 x 32\nn = pool(n); print('pool1', n, n, 32)         # 31 x 31 x 32\nn = conv(n, 3); print('conv2', n, n, 32)       # 29 x 29 x 32\nn = pool(n); print('pool2', n, n, 32)         # 14 x 14 x 32\nflat = n * n * 32\nprint('flatten', flat)                       # 6272\nparams = [3 * 3 * 3 * 32 + 32, 3 * 3 * 32 * 32 + 32, flat * 128 + 128, 128 * 1 + 1]\nprint(params, sum(params))                   # [896, 9248, 802944, 129] 813217"
+      }
+     ]
+    },
+    {
+     "t": "callout",
+     "tone": "warn",
+     "title": "Verified issues in the repo's CNN notes and code",
+     "text": "1) README and `Convolution_neural_network.ipynb` create the test set with `test_set = train_datagen.flow_from_directory(...)`, so the validation images are also sheared, zoomed and flipped; `test_datagen` (rescale only) is the generator that was defined for this. The script `convolutional_neural_network.py` uses `test_datagen` correctly.\n2) The prediction code checks `if result[0][0] == 1`. A sigmoid output is a probability strictly between 0 and 1, so exact equality with 1 is almost never true and the code would say 'Cat' for nearly every image. Use `> 0.5`. This is in both the README and the script.\n3) The README's 'simplified cross entropy' `H(p, q) = sum p(x) log q(x)` is missing a leading minus sign: it should be `-sum p(x) log q(x)`."
+    }
+   ]
+  },
+  {
+   "id": "softmax",
+   "kind": "concepts",
+   "title": "Softmax, cross-entropy and overfitting",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "A network's last layer produces raw numbers. **Softmax** `f_j(z) = e^(z_j) / sum_k e^(z_k)` turns them into probabilities that sum to 1 (the repo's CNN section). **Cross-entropy** loss is the negative log of the probability given to the true class, `L = -log(p_true)`; the repo says it suits classification better than squared error. Being confidently wrong is punished heavily: `-log(0.01)` is 4.6, `-log(0.9)` only 0.105."
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "caption": "Softmax (numerically stable) and cross-entropy",
+     "code": "import math\n\ndef softmax(z):\n    m = max(z)                              # subtract the max so exp() cannot overflow\n    e = [math.exp(v - m) for v in z]\n    s = sum(e)\n    return [v / s for v in e]\n\np = softmax([2.0, 1.0, 0.1])\nprint([round(v, 3) for v in p], round(sum(p), 6))   # [0.659, 0.242, 0.099] 1.0\nprint(round(-math.log(p[0]), 3))                    # 0.417: loss if class 0 is the true class\nprint(softmax([1000, 1001]))                        # still works for large scores"
+    },
+    {
+     "t": "md",
+     "text": "**Overfitting** (supplement): a network with many weights can memorise the training set. The sign is training accuracy far above validation accuracy. The repo's CNN already uses **image augmentation** (`shear_range`, `zoom_range`, `horizontal_flip`) on the training set, which creates varied copies of images. Other remedies: more data, a smaller network, dropout, weight penalties and early stopping."
+    },
+    {
+     "t": "compare",
+     "title": "Underfitting versus overfitting",
+     "columns": [
+      "Underfitting",
+      "Overfitting"
+     ],
+     "rows": [
+      {
+       "label": "Training accuracy",
+       "cells": [
+        "Low",
+        "Very high"
+       ]
+      },
+      {
+       "label": "Validation accuracy",
+       "cells": [
+        "Low",
+        "Much lower than training"
+       ]
+      },
+      {
+       "label": "Typical cause",
+       "cells": [
+        "Model too small, too few epochs, learning rate too low",
+        "Model too big, too many epochs, too little data"
+       ]
+      },
+      {
+       "label": "Remedy",
+       "cells": [
+        "Bigger model, train longer, better features",
+        "Augmentation, dropout, early stopping, more data"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "mistakes",
+   "kind": "mistakes",
+   "title": "Common mistakes",
+   "level": "intermediate",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Beginners often skip scaling, evaluate on augmented data, confuse epochs with batches, or read accuracy without checking validation data. The interactive list below covers each."
+    }
+   ]
+  },
+  {
+   "id": "best-practices",
+   "kind": "best-practices",
+   "title": "Best practices",
+   "level": "intermediate",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "- Scale inputs and fit the scaler on training data only.\n- Always hold out validation data and plot training versus validation loss each epoch.\n- Start small: overfit a tiny subset first to prove the code can learn, then scale up.\n- Match the output layer and loss to the task: sigmoid with binary cross-entropy, softmax with categorical cross-entropy, no activation with squared error for regression.\n- Fix random seeds when comparing runs, and change one thing at a time."
+    }
+   ]
+  },
+  {
+   "id": "advanced",
+   "kind": "advanced",
+   "title": "Going deeper",
+   "level": "advanced",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "expand",
+     "title": "Backpropagation is the chain rule",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "For one sigmoid neuron with cross-entropy loss, `dL/dw = (p - y) * x`, the expression used in the AND-gate code above. For deeper networks the gradient of each layer is the gradient from the layer after it multiplied by the local derivative, which is why activations whose derivatives are tiny (a saturated sigmoid has a derivative of at most 0.25) can make early layers learn very slowly (the vanishing gradient problem)."
+      }
+     ]
+    },
+    {
+     "t": "expand",
+     "title": "Learning rate: too small, too large",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "For `C(w) = (w - 3)^2`, a step is `w <- w - lr * 2 (w - 3)`, which multiplies the distance to 3 by `(1 - 2 lr)` each step. With `lr = 0.1` that factor is 0.8 and the distance shrinks; with `lr = 1.1` it is -1.2 so the iterate jumps over 3 and ends further away each time (0, 6.6, -1.32, 8.18, ...): divergence."
+      }
+     ]
+    },
+    {
+     "t": "expand",
+     "title": "Does SGD escape local minima?",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "The README presents stochastic gradient descent as the remedy for local minima. The noise from using one row or a small batch can help the iterate move out of shallow dips, but the main practical reasons for mini-batches are speed and memory. I have not verified claims about how often bad local minima occur in large networks, so treat the 'solves local minima' wording as a simplification."
+      }
+     ]
+    },
+    {
+     "t": "expand",
+     "title": "Why the CNN uses fewer weights",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "A 3 x 3 filter over 3 colour channels has 3 x 3 x 3 = 27 weights (plus a bias), reused at every position. The first convolution layer of the repo's CNN has 32 such filters: 896 parameters, versus 12,288 weights for one fully connected neuron on the whole image."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "related",
+   "kind": "related",
+   "title": "Related topics",
+   "level": "beginner",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Logistic regression (the classification topic) is a single sigmoid neuron. Generative AI builds on these ideas with much larger networks trained on text and images."
+    }
+   ]
+  }
+ ],
+ "mistakes": [
+  {
+   "id": "m1",
+   "title": "Not scaling the inputs",
+   "wrong": "Feed raw values (Balance in tens of thousands, Age in tens) into the network.",
+   "why": "Large-range features dominate the weighted sum and make gradient descent slow or unstable.",
+   "fix": "Standardise with a scaler fitted on training data only, as the repo does."
+  },
+  {
+   "id": "m2",
+   "title": "Confusing epochs, batches and steps",
+   "wrong": "batch_size=32 means 32 passes over the data.",
+   "why": "Batch size is rows per update; an epoch is one pass over all rows; epochs=100 is 100 passes.",
+   "fix": "Updates per epoch = ceil(rows / batch_size): 235 for 7,500 rows and batch 32."
+  },
+  {
+   "id": "m3",
+   "title": "Evaluating on augmented or training data",
+   "wrong": "Reuse the augmenting generator for the test set, or report training accuracy.",
+   "why": "Validation must reflect real unseen images; augmentation randomly distorts them, and training accuracy ignores overfitting.",
+   "fix": "Use a rescale-only generator for validation and watch validation accuracy."
+  },
+  {
+   "id": "m4",
+   "title": "Testing a probability for equality",
+   "wrong": "if result[0][0] == 1",
+   "why": "A sigmoid outputs a value in (0, 1); it is essentially never exactly 1.",
+   "fix": "Compare to a threshold such as 0.5 (or one tuned for your costs)."
+  },
+  {
+   "id": "m5",
+   "title": "Wrong output layer for the task",
+   "wrong": "Use ReLU on the output of a binary classifier.",
+   "why": "ReLU is unbounded and cannot be read as a probability.",
+   "fix": "Sigmoid for binary classification, softmax for several classes."
+  }
+ ],
+ "quiz": [
+  {
+   "id": "q1",
+   "type": "tf",
+   "kind": "concept",
+   "difficulty": 1,
+   "prompt": "A neuron computes a weighted sum of its inputs and then applies an activation function.",
+   "answer": true,
+   "explain": "That is the repo's two-step description: R = sum(x_i * w_i), then y = phi(R) (plus a bias in practice).",
+   "hint": "Recall the neuron diagram."
+  },
+  {
+   "id": "q2",
+   "type": "mcq",
+   "kind": "concept",
+   "difficulty": 1,
+   "prompt": "Why do hidden layers use a non-linear activation function?",
+   "options": [
+    "To make the numbers smaller",
+    "To let the network learn non-linear relationships; without it, many layers collapse into one linear function",
+    "To speed up reading the CSV file",
+    "To avoid needing a loss function"
+   ],
+   "answer": 1,
+   "explain": "A composition of linear functions is linear, so non-linearity is what gives depth any benefit.",
+   "wrong": {
+    "0": "Scaling does that; activations serve a different purpose.",
+    "2": "Activation functions do not affect data loading.",
+    "3": "Training still needs a loss to measure error."
+   },
+   "hint": "What happens when you stack linear functions?"
+  },
+  {
+   "id": "q3",
+   "type": "mcq",
+   "kind": "code",
+   "difficulty": 2,
+   "prompt": "What does this print (rounded to 2 decimals)?",
+   "code": {
+    "lang": "python",
+    "code": "import math\nsigmoid = lambda z: 1 / (1 + math.exp(-z))\nh2 = max(0.0, 0.3 * 1 + 0.2 * 2 + 0.1)\nz = 1.0 * 0.0 + 0.5 * h2 - 0.2\nprint(round(sigmoid(z), 2))"
+   },
+   "options": [
+    "0.20",
+    "0.80",
+    "0.55",
+    "1.00"
+   ],
+   "answer": 2,
+   "explain": "h2 = 0.8, so z = 0.5 x 0.8 - 0.2 = 0.2, and sigmoid(0.2) = 0.5498, which rounds to 0.55.",
+   "wrong": {
+    "0": "0.20 is z before the sigmoid.",
+    "1": "0.80 is the hidden activation h2.",
+    "3": "The sigmoid of 0.2 is far from 1."
+   },
+   "hint": "Compute z first, then apply the sigmoid."
+  },
+  {
+   "id": "q4",
+   "type": "mcq",
+   "kind": "debug",
+   "difficulty": 2,
+   "prompt": "This CNN setup (from the README) gives a misleading validation score. What is wrong?",
+   "code": {
+    "lang": "python",
+    "code": "train_datagen = ImageDataGenerator(rescale=1./255, shear_range=0.2,\n                                   zoom_range=0.2, horizontal_flip=True)\ntest_datagen = ImageDataGenerator(rescale=1./255)\n\ntest_set = train_datagen.flow_from_directory('Datasets/dataset/test_set/',\n                                             target_size=(64, 64), batch_size=32,\n                                             class_mode='binary')"
+   },
+   "options": [
+    "rescale should be 255",
+    "batch_size must be 1 for test data",
+    "The test set uses train_datagen, so validation images are randomly augmented",
+    "class_mode must be 'categorical'"
+   ],
+   "answer": 2,
+   "explain": "test_datagen was defined but not used. Validation images should only be rescaled, not sheared, zoomed or flipped.",
+   "wrong": {
+    "0": "rescale = 1/255 maps pixel values into [0, 1], which is correct.",
+    "1": "Any batch size works; it only affects speed and memory.",
+    "3": "A single sigmoid output uses 'binary'."
+   },
+   "hint": "Which generator is called on the last line?"
+  },
+  {
+   "id": "q5",
+   "type": "multi",
+   "kind": "concept",
+   "difficulty": 2,
+   "prompt": "The ANN trains on 7,500 rows with batch_size = 32 and epochs = 100. Select all true statements.",
+   "options": [
+    "One epoch is one pass over all 7,500 training rows",
+    "There are 235 weight updates per epoch",
+    "batch_size is the number of epochs",
+    "A smaller batch size gives more updates per epoch"
+   ],
+   "answer": [
+    0,
+    1,
+    3
+   ],
+   "explain": "ceil(7500 / 32) = 235 updates per epoch, and halving the batch size roughly doubles the updates.",
+   "wrong": {
+    "2": "epochs is a separate argument: the number of passes over the data."
+   },
+   "hint": "Divide the rows by the batch size and round up."
+  },
+  {
+   "id": "q6",
+   "type": "mcq",
+   "kind": "scenario",
+   "difficulty": 2,
+   "prompt": "Your CNN reaches 99% training accuracy but 78% validation accuracy. What is the most likely issue and a sensible first remedy?",
+   "options": [
+    "Underfitting: train for fewer epochs",
+    "Overfitting: add augmentation, dropout or more data",
+    "The learning rate is zero",
+    "The output layer should use ReLU"
+   ],
+   "answer": 1,
+   "explain": "A large training/validation gap is the signature of overfitting. Regularisation, augmentation, early stopping or more data reduce it.",
+   "wrong": {
+    "0": "Underfitting would give low training accuracy too.",
+    "2": "With a zero learning rate the weights would never improve.",
+    "3": "ReLU on a binary output would break the probability reading."
+   },
+   "hint": "Compare the two accuracies."
+  },
+  {
+   "id": "q7",
+   "type": "short",
+   "kind": "concept",
+   "difficulty": 2,
+   "prompt": "Which function turns a vector of raw scores into probabilities that sum to 1?",
+   "accept": [
+    "softmax"
+   ],
+   "modelAnswer": "Softmax: f_j(z) = e^(z_j) / sum_k e^(z_k).",
+   "explain": "Each score is exponentiated and divided by the sum of all exponentiated scores.",
+   "hint": "The repo introduces it in the CNN section."
+  },
+  {
+   "id": "q8",
+   "type": "mcq",
+   "kind": "concept",
+   "difficulty": 3,
+   "prompt": "How many trainable parameters does Dense(units=6) have when it receives 12 inputs?",
+   "options": [
+    "72",
+    "84",
+    "78",
+    "66"
+   ],
+   "answer": 2,
+   "explain": "Weights: 12 x 6 = 72, plus 6 biases = 78.",
+   "wrong": {
+    "0": "72 forgets the biases.",
+    "1": "84 adds 12 biases, but there is one bias per neuron.",
+    "3": "66 is not given by this formula."
+   },
+   "hint": "Do not forget the bias for each neuron."
+  },
+  {
+   "id": "q9",
+   "type": "tf",
+   "kind": "concept",
+   "difficulty": 3,
+   "prompt": "The simplified cross-entropy formula H(p, q) = sum p(x) log q(x) in the repo README is correct as written.",
+   "answer": false,
+   "explain": "Cross-entropy is -sum p(x) log q(x). Without the minus the value would be negative and minimising it would be wrong.",
+   "hint": "Is a loss allowed to be negative here?"
+  },
+  {
+   "id": "q10",
+   "type": "mcq",
+   "kind": "scenario",
+   "difficulty": 3,
+   "prompt": "For C(w) = (w - 3)^2 with update w = w - lr x 2(w - 3), starting at w = 0 with lr = 1.1, what happens?",
+   "options": [
+    "w converges smoothly to 3",
+    "w overshoots 3 and moves further away each step (diverges)",
+    "w stays at 0",
+    "w reaches 3 exactly after one step"
+   ],
+   "answer": 1,
+   "explain": "Each step multiplies the distance to 3 by (1 - 2 x 1.1) = -1.2, so the distance grows: w = 6.6, -1.32, 8.18, ...",
+   "wrong": {
+    "0": "That needs |1 - 2 lr| below 1, true for lr = 0.1 but not 1.1.",
+    "2": "The gradient at w = 0 is -6, so w moves.",
+    "3": "Exactly one step to 3 happens only at lr = 0.5."
+   },
+   "hint": "Compute the first two updates by hand."
+  },
+  {
+   "id": "q11",
+   "type": "mcq",
+   "kind": "concept",
+   "difficulty": 1,
+   "prompt": "Which CNN step keeps the largest value inside each small window to shrink the feature map?",
+   "options": [
+    "Flattening",
+    "Max pooling",
+    "Softmax",
+    "Backpropagation"
+   ],
+   "answer": 1,
+   "explain": "Max pooling slides a window over the map and keeps the maximum, reducing size.",
+   "wrong": {
+    "0": "Flattening reshapes the map into a vector without removing values.",
+    "2": "Softmax converts scores to probabilities.",
+    "3": "Backpropagation computes gradients during training."
+   },
+   "hint": "The repo example turns a 5 x 5 map into a 3 x 3 map."
+  }
+ ],
+ "exercises": [
+  {
+   "id": "e1",
+   "title": "One neuron by hand",
+   "difficulty": 1,
+   "kind": "concept",
+   "objective": "Compute a neuron's output with two different activations.",
+   "concepts": [
+    "weighted sum",
+    "ReLU",
+    "sigmoid"
+   ],
+   "statement": "A neuron has weights `[0.4, -0.6]`, bias `0.1` and inputs `[2, 1]`. Compute the weighted sum plus bias, then the output with ReLU and with sigmoid (3 decimals).",
+   "hints": [
+    "z = 0.4 x 2 + (-0.6) x 1 + 0.1.",
+    "ReLU(z) = max(0, z); sigmoid(z) = 1 / (1 + e^-z)."
+   ],
+   "expected": "z = 0.3, ReLU = 0.3, sigmoid = 0.574.",
+   "checklist": [
+    "I included the bias",
+    "ReLU keeps positive values",
+    "Sigmoid output is between 0 and 1"
+   ],
+   "solution": [
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "import math\nw, b, x = [0.4, -0.6], 0.1, [2, 1]\nz = sum(wi * xi for wi, xi in zip(w, x)) + b\nprint(round(z, 3), round(max(0, z), 3), round(1 / (1 + math.exp(-z)), 3))   # 0.3 0.3 0.574"
+    }
+   ],
+   "explanation": "0.8 - 0.6 + 0.1 = 0.3. ReLU passes positive values unchanged; the sigmoid squashes 0.3 to 0.574.",
+   "extra": "Change x to [0, 3]. What does ReLU output now, and what does that tell you about 'dying' ReLU units?"
+  },
+  {
+   "id": "e2",
+   "title": "Fit a line with gradient descent",
+   "difficulty": 2,
+   "kind": "implementation",
+   "objective": "Write the loop of gradient descent for two parameters.",
+   "concepts": [
+    "gradient descent",
+    "learning rate",
+    "MSE"
+   ],
+   "statement": "Fit `y = w x + b` to x = [0, 1, 2, 3], y = [1, 3, 5, 7] by minimising the mean squared error with gradient descent (learning rate 0.05, 2000 steps over all rows). The gradients are `dw = mean(2 (w x + b - y) x)` and `db = mean(2 (w x + b - y))`.",
+   "starter": {
+    "lang": "python",
+    "code": "xs = [0, 1, 2, 3]\nys = [1, 3, 5, 7]\nw, b, lr = 0.0, 0.0, 0.05\n\n# your loop here\n\nassert abs(w - 2) < 1e-3 and abs(b - 1) < 1e-3"
+   },
+   "hints": [
+    "Compute both gradients from the current w and b before updating either.",
+    "Update w and b with w -= lr * dw and b -= lr * db.",
+    "Use all four rows in each step (batch gradient descent)."
+   ],
+   "expected": "w close to 2 and b close to 1.",
+   "checklist": [
+    "Gradients use the current parameters",
+    "Both parameters update each step",
+    "The assertion passes"
+   ],
+   "solution": [
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "xs = [0, 1, 2, 3]\nys = [1, 3, 5, 7]\nw, b, lr = 0.0, 0.0, 0.05\nn = len(xs)\nfor _ in range(2000):\n    errors = [w * x + b - y for x, y in zip(xs, ys)]\n    dw = sum(2 * e * x for e, x in zip(errors, xs)) / n\n    db = sum(2 * e for e in errors) / n\n    w -= lr * dw\n    b -= lr * db\nprint(round(w, 4), round(b, 4))   # 2.0 1.0\nassert abs(w - 2) < 1e-3 and abs(b - 1) < 1e-3"
+    }
+   ],
+   "explanation": "The data lie exactly on y = 2x + 1; gradient descent walks the parameters to that point. This is batch gradient descent because every step uses all rows.",
+   "extra": "Switch to stochastic updates (one row at a time) and compare how many steps are needed."
+  },
+  {
+   "id": "e3",
+   "title": "Fix the cat/dog prediction check",
+   "difficulty": 2,
+   "kind": "debug",
+   "objective": "Replace an equality test on a probability with a threshold.",
+   "concepts": [
+    "sigmoid output",
+    "threshold"
+   ],
+   "statement": "The repo's prediction code does `if result[0][0] == 1: 'Dog' else: 'Cat'`. A trained model outputs `0.9997` for a clear dog photo. Show what the code prints, then fix it.",
+   "starter": {
+    "lang": "python",
+    "code": "result = [[0.9997]]\nif result[0][0] == 1:\n    prediction = 'Dog'\nelse:\n    prediction = 'Cat'\nprint(prediction)"
+   },
+   "hints": [
+    "Is 0.9997 equal to 1?",
+    "Compare with a threshold instead."
+   ],
+   "expected": "The original prints Cat; the fixed code prints Dog.",
+   "checklist": [
+    "I explained why == 1 fails",
+    "I used a threshold",
+    "The fixed code prints Dog"
+   ],
+   "solution": [
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "result = [[0.9997]]\nprint('Cat' if result[0][0] == 1 else 'Dog')   # original logic gives Cat\nprediction = 'Dog' if result[0][0] > 0.5 else 'Cat'\nprint(prediction)                              # Dog"
+    }
+   ],
+   "explanation": "A sigmoid output is a probability in (0, 1) and is practically never exactly 1, so the original always falls into the else branch.",
+   "extra": "Which threshold would you choose if mistaking a dog for a cat were much more costly than the reverse?"
+  },
+  {
+   "id": "e4",
+   "title": "Design and size a small CNN",
+   "difficulty": 3,
+   "kind": "design",
+   "objective": "Compute shapes and parameter counts for a CNN you design.",
+   "concepts": [
+    "convolution shape",
+    "pooling",
+    "parameters"
+   ],
+   "statement": "Design a CNN for 32 x 32 colour images with 3 classes: Conv2D(16 filters, 3 x 3), MaxPool 2 x 2, Conv2D(32 filters, 3 x 3), MaxPool 2 x 2, Flatten, Dense(64, relu), Dense(3, softmax). Assume no padding and stride 1. Compute the output shape after each layer and the total number of parameters, and say which output activation and loss you would use.",
+   "hints": [
+    "Convolution: n - k + 1. Pooling: n // 2.",
+    "Conv parameters: k x k x in_channels x filters + filters.",
+    "Dense parameters: inputs x units + units."
+   ],
+   "expected": "Shapes 30x30x16, 15x15x16, 13x13x32, 6x6x32, 1152; parameters 448, 4640, 73792, 195; total 79,075; softmax with categorical cross-entropy.",
+   "checklist": [
+    "Pooling floors odd sizes",
+    "Biases counted",
+    "Output layer matches 3 classes"
+   ],
+   "solution": [
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "n = 32\nn = n - 3 + 1; print(n, n, 16)       # 30 30 16\nn = n // 2; print(n, n, 16)           # 15 15 16\nn = n - 3 + 1; print(n, n, 32)       # 13 13 32\nn = n // 2; print(n, n, 32)           # 6 6 32\nflat = n * n * 32\nparams = [3 * 3 * 3 * 16 + 16, 3 * 3 * 16 * 32 + 32, flat * 64 + 64, 64 * 3 + 3]\nprint(flat, params, sum(params))      # 1152 [448, 4640, 73792, 195] 79075"
+    },
+    {
+     "t": "md",
+     "text": "Use a 3-neuron softmax output with categorical cross-entropy (or sparse categorical cross-entropy if labels are integers). Most of the parameters (73,792 of 79,075) sit in the first Dense layer, which is why flattening a large map is expensive."
+    }
+   ],
+   "explanation": "The convolution layers are cheap because filters are shared; the fully connected layer after flatten dominates the parameter count.",
+   "extra": "Add 'same' padding to the first convolution and recompute. Which numbers change?"
+  }
+ ],
+ "interview": [
+  {
+   "id": "i1",
+   "level": 1,
+   "type": "conceptual",
+   "question": "Explain how a neural network learns, in plain words.",
+   "hint": "Forward, loss, gradient, update.",
+   "answer": "The network makes a prediction (forward pass), a loss function measures how wrong it is, backpropagation computes how much each weight contributed to the loss (the gradient), and gradient descent nudges every weight a small step in the direction that lowers the loss. This repeats over many batches and epochs until the loss stops improving.",
+   "keyPoints": [
+    "Forward pass produces a prediction",
+    "Loss measures the error",
+    "Backprop computes gradients with the chain rule",
+    "Learning rate sets the step size"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Backpropagation is the algorithm that updates the weights.",
+     "why": "Backpropagation computes the gradients; the optimiser (gradient descent, Adam) applies the update."
+    }
+   ],
+   "followups": [
+    {
+     "q": "What happens if the learning rate is too large?",
+     "a": "Updates overshoot the minimum and the loss may oscillate or diverge."
+    },
+    {
+     "q": "Why not try all weight values?",
+     "a": "The number of combinations grows exponentially with the number of weights (the repo's curse of dimensionality)."
+    }
+   ]
+  },
+  {
+   "id": "i2",
+   "level": 1,
+   "type": "conceptual",
+   "question": "Why is ReLU the default hidden activation, and what are its downsides?",
+   "hint": "Compare with sigmoid gradients.",
+   "answer": "ReLU is cheap (max(0, z)) and has gradient 1 for positive inputs, so gradients do not shrink through many layers the way a saturated sigmoid's do (sigmoid derivative is at most 0.25). The downside is that a unit stuck with negative inputs outputs 0 and gets no gradient (a dead ReLU); variants like leaky ReLU address this.",
+   "keyPoints": [
+    "Cheap and simple",
+    "Avoids vanishing gradients for positive inputs",
+    "Dead units possible",
+    "Sigmoid and softmax belong at the output"
+   ],
+   "commonWrong": [
+    {
+     "answer": "ReLU is used because its output is a probability.",
+     "why": "ReLU is unbounded; probabilities come from sigmoid or softmax."
+    }
+   ],
+   "followups": [
+    {
+     "q": "Which activation for the output of a three-class classifier?",
+     "a": "Softmax with categorical cross-entropy."
+    }
+   ]
+  },
+  {
+   "id": "i3",
+   "level": 2,
+   "type": "conceptual",
+   "question": "Differentiate batch, stochastic and mini-batch gradient descent, and epochs.",
+   "hint": "How many rows per update?",
+   "answer": "Batch uses all rows per update (accurate but slow and memory-hungry), stochastic uses one row (fast but noisy), mini-batch uses a small group such as 32 (the usual compromise, as in the repo's Keras code). An epoch is one pass over all training rows; with 7,500 rows and batch size 32 it is 235 updates.",
+   "keyPoints": [
+    "Rows per update differs",
+    "Mini-batch balances noise and speed",
+    "Epoch = full pass",
+    "Updates per epoch = ceil(rows / batch size)"
+   ],
+   "commonWrong": [
+    {
+     "answer": "An epoch is one batch.",
+     "why": "An epoch is all the batches, one full pass over the training set."
+    }
+   ],
+   "followups": [
+    {
+     "q": "Does a bigger batch always train better?",
+     "a": "No. Larger batches give smoother gradients but fewer updates per epoch and can generalise worse; the best size depends on the problem."
+    }
+   ]
+  },
+  {
+   "id": "i4",
+   "level": 2,
+   "type": "conceptual",
+   "question": "Why use a CNN instead of a fully connected network on images?",
+   "hint": "Weight sharing and locality.",
+   "answer": "A CNN reuses the same small filters across the image, so it needs far fewer parameters and detects a pattern anywhere it appears. Convolution captures local structure, pooling reduces size and adds tolerance to small shifts, and the later dense layers combine features. In the repo's CNN the first conv layer has 896 parameters, whereas one dense neuron on a 64 x 64 x 3 image needs 12,288 weights.",
+   "keyPoints": [
+    "Weight sharing",
+    "Local patterns",
+    "Pooling reduces size",
+    "Fewer parameters, less overfitting"
+   ],
+   "commonWrong": [
+    {
+     "answer": "CNNs are rotation invariant.",
+     "why": "They are only somewhat tolerant of small shifts; rotation needs training data or augmentation."
+    }
+   ],
+   "followups": [
+    {
+     "q": "What does flattening do?",
+     "a": "Reshapes the pooled maps into one vector so dense layers can use them."
+    }
+   ]
+  },
+  {
+   "id": "i5",
+   "level": 3,
+   "type": "scenario",
+   "question": "Your network's training loss falls but validation loss starts rising after epoch 12. What do you do?",
+   "hint": "Overfitting remedies.",
+   "answer": "That is overfitting from epoch 12. Use early stopping at the validation minimum, add regularisation (dropout, weight decay), augment data (as the repo does for images), reduce model size, or collect more data. Also check that validation data is clean (not augmented) and that no leakage exists between sets.",
+   "keyPoints": [
+    "Identify the overfitting point",
+    "Early stopping",
+    "Regularisation and augmentation",
+    "Check validation data integrity"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Train for more epochs to fix it.",
+     "why": "More epochs deepen the overfitting."
+    }
+   ],
+   "followups": [
+    {
+     "q": "Why might validation accuracy be misleadingly high?",
+     "a": "If validation images were augmented or overlap with training data, or if there is leakage in preprocessing."
+    },
+    {
+     "q": "How would you diagnose a network that does not learn at all?",
+     "a": "Overfit a tiny subset first; check learning rate, scaling, labels and loss function match the output layer."
+    }
+   ]
+  },
+  {
+   "id": "i6",
+   "level": 3,
+   "type": "coding",
+   "question": "Implement a numerically stable softmax and explain why it is needed.",
+   "hint": "Subtract the maximum.",
+   "answer": "```python\nimport math\n\ndef softmax(z):\n    m = max(z)\n    e = [math.exp(v - m) for v in z]\n    s = sum(e)\n    return [v / s for v in e]\n```\nSubtracting the maximum does not change the result (the factor e^-m cancels) but keeps every exponent <= 0, so exp cannot overflow for large scores such as 1000.",
+   "keyPoints": [
+    "Subtract max before exp",
+    "Result unchanged mathematically",
+    "Avoids overflow",
+    "Outputs sum to 1"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Call math.exp directly on the raw scores.",
+     "why": "exp(1000) overflows."
+    }
+   ],
+   "followups": [
+    {
+     "q": "How does softmax relate to sigmoid?",
+     "a": "For two classes, softmax over (z, 0) equals the sigmoid of z."
+    }
+   ]
+  }
+ ],
+ "flashcards": [
+  {
+   "id": "f1",
+   "kind": "concept",
+   "front": "What does a neuron compute?",
+   "back": "A weighted sum of its inputs (plus a bias), passed through an activation function."
+  },
+  {
+   "id": "f2",
+   "kind": "concept",
+   "front": "Why non-linear activations?",
+   "back": "Without them, stacked layers collapse into a single linear function."
+  },
+  {
+   "id": "f3",
+   "kind": "concept",
+   "front": "Output layer and loss for binary classification",
+   "back": "One sigmoid neuron with binary cross-entropy (as in the repo's ANN)."
+  },
+  {
+   "id": "f4",
+   "kind": "definition",
+   "front": "Epoch",
+   "back": "One full pass through the training set."
+  },
+  {
+   "id": "f5",
+   "kind": "concept",
+   "front": "Updates per epoch",
+   "back": "ceil(training rows / batch size); for 7,500 rows and batch 32 that is 235."
+  },
+  {
+   "id": "f6",
+   "kind": "concept",
+   "front": "Gradient descent update",
+   "back": "w = w - learning_rate x dLoss/dw."
+  },
+  {
+   "id": "f7",
+   "kind": "definition",
+   "front": "Backpropagation",
+   "back": "Computing every weight's gradient with the chain rule, from the output back to the input."
+  },
+  {
+   "id": "f8",
+   "kind": "concept",
+   "front": "CNN pipeline order",
+   "back": "Convolution + ReLU, pooling, flattening, fully connected layers, output."
+  },
+  {
+   "id": "f9",
+   "kind": "concept",
+   "front": "Convolution output size (no padding, stride 1)",
+   "back": "n - k + 1 for an n x n input and k x k filter; 2 x 2 pooling with stride 2 gives n // 2."
+  },
+  {
+   "id": "f10",
+   "kind": "concept",
+   "front": "Softmax and cross-entropy",
+   "back": "Softmax: e^z_j / sum e^z_k. Cross-entropy loss: -log(probability of the true class)."
+  },
+  {
+   "id": "f11",
+   "kind": "concept",
+   "front": "Signs of overfitting",
+   "back": "Training accuracy high, validation accuracy much lower; validation loss rises while training loss falls."
+  }
+ ]
+}

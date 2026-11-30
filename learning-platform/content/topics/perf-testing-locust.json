@@ -1,0 +1,1255 @@
+{
+ "id": "perf-testing-locust",
+ "summary": "How to design and run load tests with Locust: users, tasks and weights, wait times, custom load shapes, response validation, thresholds for CI, and distributed workers.",
+ "minutes": 45,
+ "tags": [
+  "locust",
+  "load testing",
+  "performance",
+  "percentiles",
+  "distributed"
+ ],
+ "sources": [
+  {
+   "path": "Optimization_Learnings/README.md",
+   "note": "Learning path, example index, quick start, safety note"
+  },
+  {
+   "path": "Optimization_Learnings/docs/01-foundations/01-performance-testing-fundamentals.md",
+   "note": "Metrics, test types, workflow"
+  },
+  {
+   "path": "Optimization_Learnings/docs/03-locust/01-locust-fundamentals.md",
+   "note": "Core concepts, pitfalls"
+  },
+  {
+   "path": "Optimization_Learnings/docs/03-locust/02-installing-and-running-locust.md",
+   "note": "Install, first test, web UI, headless"
+  },
+  {
+   "path": "Optimization_Learnings/docs/03-locust/03-testing-http-methods.md",
+   "note": "GET, POST, PUT, DELETE, response validation"
+  },
+  {
+   "path": "Optimization_Learnings/docs/03-locust/04-organizing-tasks.md",
+   "note": "Weights, TaskSet, SequentialTaskSet, nesting"
+  },
+  {
+   "path": "Optimization_Learnings/docs/03-locust/05-load-models-and-custom-shapes.md",
+   "note": "LoadTestShape, constant, step, spike"
+  },
+  {
+   "path": "Optimization_Learnings/docs/03-locust/06-advanced-patterns.md",
+   "note": "Pacing, lifecycle, correlation, tags, user classes"
+  },
+  {
+   "path": "Optimization_Learnings/docs/03-locust/07-automation-and-distributed-scaling.md",
+   "note": "Thresholds, CLI args, FastHttpUser, config, distributed, CI"
+  },
+  {
+   "path": "Optimization_Learnings/locust_tests/locust_005/locustfile.py",
+   "note": "Response validation"
+  },
+  {
+   "path": "Optimization_Learnings/locust_tests/locust_010/locustfile.py",
+   "note": "Grouped task sets"
+  },
+  {
+   "path": "Optimization_Learnings/locust_tests/locust_015/locustfile.py",
+   "note": "Step load shape"
+  },
+  {
+   "path": "Optimization_Learnings/locust_tests/locust_016/locustfile.py",
+   "note": "Spike load shape"
+  },
+  {
+   "path": "Optimization_Learnings/locust_tests/locust_019/locustfile.py",
+   "note": "Correlation"
+  },
+  {
+   "path": "Optimization_Learnings/locust_tests/locust_021/locustfile.py",
+   "note": "Multiple user classes"
+  },
+  {
+   "path": "Optimization_Learnings/locust_tests/locust_022/locustfile.py",
+   "note": "Automated thresholds"
+  }
+ ],
+ "recap": {
+  "summary": "Locust describes simulated users in Python. Each HttpUser runs weighted tasks with wait times, and its requests are measured. A good test has success criteria, a realistic workload model (constant, step, spike), validation of responses, and thresholds that fail the run automatically.",
+  "keyPoints": [
+   "A User is a greenlet running tasks; HttpUser adds a measured HTTP client.",
+   "Task weights are relative probabilities for random selection, not an order; use SequentialTaskSet for fixed order.",
+   "Users, task rate and request rate are three different things: 10 users do not mean 10 RPS.",
+   "A LoadTestShape.tick() returns (users, spawn_rate) about once per second and None to stop; the shape overrides the UI/CLI users, spawn rate and duration.",
+   "Group dynamic URLs with name= and validate content with catch_response=True.",
+   "Use percentiles (p95, p99), not just averages.",
+   "Thresholds in the quitting event can set environment.process_exit_code for CI gates.",
+   "In distributed mode the master coordinates and workers generate load; monitor the generators too."
+  ],
+  "definitions": [
+   {
+    "term": "Spawn rate",
+    "meaning": "How many users Locust starts (or stops) per second to reach the target user count."
+   },
+   {
+    "term": "Wait time",
+    "meaning": "The pause between a user's completed tasks, used to model think time (between, constant, constant_pacing, constant_throughput)."
+   },
+   {
+    "term": "Percentile (p95)",
+    "meaning": "The response time that 95% of measured requests were at or below."
+   },
+   {
+    "term": "Correlation",
+    "meaning": "Extracting a value from one response and using it in a later request."
+   },
+   {
+    "term": "Load shape",
+    "meaning": "A LoadTestShape subclass that controls user count and spawn rate over time."
+   },
+   {
+    "term": "Worker",
+    "meaning": "A Locust process that runs simulated users in distributed mode; the master coordinates and aggregates."
+   }
+  ]
+ },
+ "sections": [
+  {
+   "id": "intro",
+   "kind": "intro",
+   "title": "What is performance testing, and what is Locust?",
+   "level": "beginner",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Performance testing measures how a system behaves under a defined workload: does it meet its response-time, throughput, reliability and resource goals? It is not simply sending many requests. A useful test has a representative workload, measurable acceptance criteria, controlled test data and monitoring on both the load generator and the system under test.\n\n**Locust** is an open-source load-testing tool where scenarios are plain Python. Each simulated user runs tasks; Locust gives you a web UI, headless mode, live statistics and distributed load generation."
+    },
+    {
+     "t": "callout",
+     "tone": "warn",
+     "text": "Only load-test systems you own or have explicit permission to test. The repo's examples use public demo services (httpbin, JSONPlaceholder); keep user counts and spawn rates very low there.",
+     "title": "Safety first"
+    }
+   ]
+  },
+  {
+   "id": "why",
+   "kind": "why",
+   "title": "What to measure and which test to run",
+   "level": "beginner",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "The repo lists five measurements: **response time** (as percentiles), **throughput** (requests per second), **error rate**, **concurrency**, and **resource utilisation** on the system under test. An average hides slow outliers; a p95 of 800 ms means 95% of measured responses finished in 800 ms or less."
+    },
+    {
+     "t": "compare",
+     "title": "Types of performance test",
+     "columns": [
+      "Load",
+      "Stress",
+      "Spike",
+      "Soak"
+     ],
+     "rows": [
+      {
+       "label": "Question",
+       "cells": [
+        "Does it hold at expected and peak load?",
+        "Where is the limit and how does it fail?",
+        "Can it survive sudden jumps and recover?",
+        "Does it degrade or leak over hours?"
+       ]
+      },
+      {
+       "label": "Shape",
+       "cells": [
+        "Steady target",
+        "Rising until failure",
+        "Sharp up then down",
+        "Moderate and long"
+       ]
+      },
+      {
+       "label": "Locust fit",
+       "cells": [
+        "Constant-user shape",
+        "Step load",
+        "Spike load",
+        "Long --run-time"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "md",
+     "text": "The workflow: define the question, set measurable criteria (for example p95 and max error rate), model realistic journeys and wait times, prepare data, baseline with a small load, increase gradually, then change one thing and rerun the same test."
+    }
+   ]
+  },
+  {
+   "id": "concepts",
+   "kind": "concepts",
+   "title": "Core Locust concepts",
+   "level": "beginner",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "- **`User` / `HttpUser`:** a simulated user; `HttpUser` has `self.client`, an HTTP client whose requests are measured.\n- **Task:** a unit of behaviour, usually a method decorated with `@task`.\n- **Weight:** relative chance a random task is picked.\n- **Wait time:** think time between tasks.\n- **Spawn rate:** users started per second.\n\nUsers are **greenlets** (cooperative concurrency), not OS threads, so one machine can run many; the real limit depends on the scenario, response sizes, network and CPU."
+    },
+    {
+     "t": "diagram",
+     "title": "How a Locust run fits together",
+     "direction": "LR",
+     "nodes": [
+      {
+       "id": "file",
+       "label": "locustfile.py",
+       "detail": "Python file defining User classes, tasks, optional LoadTestShape and event listeners.",
+       "group": "code"
+      },
+      {
+       "id": "runner",
+       "label": "Locust runner",
+       "detail": "Spawns users at the spawn rate and collects statistics.",
+       "group": "engine"
+      },
+      {
+       "id": "user",
+       "label": "Simulated users",
+       "detail": "Each user is a greenlet that picks a task, runs it, waits, repeats.",
+       "group": "engine"
+      },
+      {
+       "id": "target",
+       "label": "System under test",
+       "detail": "The service you are measuring.",
+       "group": "target"
+      },
+      {
+       "id": "stats",
+       "label": "Stats and reports",
+       "detail": "Requests, failures, median, p95/p99, RPS; shown in the UI, HTML report or CSV.",
+       "group": "out"
+      }
+     ],
+     "edges": [
+      [
+       "file",
+       "runner",
+       "loaded by"
+      ],
+      [
+       "runner",
+       "user",
+       "spawn"
+      ],
+      [
+       "user",
+       "target",
+       "requests"
+      ],
+      [
+       "target",
+       "user",
+       "responses"
+      ],
+      [
+       "user",
+       "stats",
+       "timings"
+      ]
+     ]
+    },
+    {
+     "t": "image",
+     "src": "Optimization_Learnings/locust_tests/locust_001/img2.jpg",
+     "alt": "Locust statistics tab showing request counts, failures and response-time percentiles",
+     "caption": "The Statistics tab from the repo's first example."
+    }
+   ]
+  },
+  {
+   "id": "first",
+   "kind": "how",
+   "title": "Your first test and running it",
+   "level": "beginner",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "The repo's first test is one user class with one task. After each task the user waits one to three seconds."
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "from locust import HttpUser, between, task\n\n\nclass WebsiteUser(HttpUser):\n    wait_time = between(1, 3)\n\n    @task\n    def get_data(self):\n        self.client.get(\"/get\")",
+     "caption": "locust_001: the smallest useful locustfile",
+     "file": "Optimization_Learnings/locust_tests/locust_001/locustfile.py",
+     "run": false
+    },
+    {
+     "t": "tabs",
+     "tabs": [
+      {
+       "label": "Web UI",
+       "blocks": [
+        {
+         "t": "code",
+         "lang": "bash",
+         "code": "locust -f locust_tests/locust_001/locustfile.py \\\n  --host=https://httpbin.org",
+         "caption": "Then open http://localhost:8089 and enter e.g. 10 users, ramp-up 2 per second"
+        }
+       ]
+      },
+      {
+       "label": "Headless (CI)",
+       "blocks": [
+        {
+         "t": "code",
+         "lang": "bash",
+         "code": "locust -f locust_tests/locust_002/locustfile.py \\\n  --host=https://httpbin.org \\\n  --headless \\\n  --users=10 \\\n  --spawn-rate=2 \\\n  --run-time=1m \\\n  --html=report.html",
+         "caption": "Runs one minute and writes an HTML report; exits nonzero when requests fail"
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "t": "reveal",
+     "prompt": "You enter 10 users and a ramp-up of 2 per second. How long until all users are running, and does that mean 10 requests per second?",
+     "hint": "Two separate questions: ramp time and throughput.",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "Locust starts 2 users per second, so all 10 are running after about 5 seconds. Throughput is a different quantity: each user waits 1 to 3 seconds between tasks and each request takes time, so 10 users produce well under 10 RPS here (roughly 10 / (2 s wait + response time) for this file). Users, task rate and request rate are not interchangeable."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "tasks",
+   "kind": "concepts",
+   "title": "Organising tasks: weights, task sets and journeys",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Tasks on a user or a regular `TaskSet` are chosen **randomly**; weights set the ratio, not the order. In the repo's `locust_008` the weights `5:4:3:2` total 14, so `view_posts` runs about 5/14 of the time. A short run will not match the ratio exactly."
+    },
+    {
+     "t": "compare",
+     "title": "Task organisation options",
+     "columns": [
+      "@task(weight)",
+      "TaskSet",
+      "SequentialTaskSet",
+      "Nested TaskSets"
+     ],
+     "rows": [
+      {
+       "label": "Selection",
+       "cells": [
+        "Random by weight",
+        "Random inside the group",
+        "Fixed declaration order, then repeat",
+        "Parent picks a child, child may pick grandchildren"
+       ]
+      },
+      {
+       "label": "Use for",
+       "cells": [
+        "Independent actions",
+        "Related actions in a section",
+        "A repeatable journey",
+        "Hierarchical apps (posts, then comments)"
+       ]
+      },
+      {
+       "label": "Gotcha",
+       "cells": [
+        "Order is not predictable",
+        "Needs self.interrupt() to return to parent",
+        "@task(2) repeats a step twice in place; it is not a probability",
+        "Each level needs its own interrupt()"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "import random\n\nfrom locust import HttpUser, TaskSet, between, task\n\n\nclass ReadPosts(TaskSet):\n    @task(3)\n    def list_posts(self):\n        self.client.get(\"/posts\", name=\"/posts\")\n\n    @task(2)\n    def view_post(self):\n        post_id = random.randint(1, 100)\n        self.client.get(f\"/posts/{post_id}\", name=\"/posts/[id]\")\n\n    @task(1)\n    def leave_read_section(self):\n        self.interrupt()\n\n\nclass WritePosts(TaskSet):\n    @task(2)\n    def create_post(self):\n        self.client.post(\n            \"/posts\",\n            json={\n                \"title\": \"A Locust test post\",\n                \"body\": \"Created during a load test\",\n                \"userId\": random.randint(1, 10),\n            },\n        )\n\n    @task(1)\n    def delete_post(self):\n        post_id = random.randint(1, 100)\n        self.client.delete(f\"/posts/{post_id}\", name=\"/posts/[id]\")\n\n    @task(1)\n    def leave_write_section(self):\n        self.interrupt()\n\n\nclass WebsiteUser(HttpUser):\n    wait_time = between(1, 3)\n    tasks = {ReadPosts: 3, WritePosts: 1}",
+     "caption": "locust_010: grouped task sets with a weighted parent. Note leave_*_section calling interrupt()",
+     "file": "Optimization_Learnings/locust_tests/locust_010/locustfile.py",
+     "run": false
+    },
+    {
+     "t": "reveal",
+     "prompt": "In locust_010, WebsiteUser has tasks = {ReadPosts: 3, WritePosts: 1}. What happens if you delete the `leave_read_section` task?",
+     "hint": "Think about who returns control to the user.",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "`ReadPosts` would never call `interrupt()`, so once a user enters it, the user stays there forever and never selects `WritePosts` again. A `TaskSet` does not return to its parent automatically. The write share of traffic would drop toward zero over time, silently changing your workload mix."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "http",
+   "kind": "code",
+   "title": "HTTP methods, grouping and validation",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Three practices from the repo make statistics meaningful. Use `params=` to build query strings safely. Use `name=` to group dynamic URLs (otherwise every post id becomes its own row). Use `catch_response=True` to validate **content**, because a 200 status alone may not prove success."
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "import random\n\nfrom locust import HttpUser, between, task\n\n\nPOST_TITLES = (\n    \"The Silence Between Stars\",\n    \"Where the Wild Roads End\",\n    \"The Last Letter at Midnight\",\n)\n\nPOST_BODIES = (\n    \"An astronomer discovers a message hidden between distant stars.\",\n    \"Two strangers follow an abandoned road toward a town missing from every map.\",\n    \"A midnight letter reveals a family's long-buried secret.\",\n)\n\n\nclass WebsiteUser(HttpUser):\n    wait_time = between(1, 3)\n\n    @task\n    def create_post(self):\n        with self.client.post(\n            \"/posts\",\n            json={\n                \"title\": random.choice(POST_TITLES),\n                \"body\": random.choice(POST_BODIES),\n                \"userId\": random.randint(1, 10),\n            },\n            catch_response=True,\n        ) as response:\n            if response.status_code != 201:\n                response.failure(f\"Expected status 201, got {response.status_code}\")\n                return\n\n            try:\n                response_data = response.json()\n            except ValueError:\n                response.failure(\"Response body was not valid JSON\")\n                return\n\n            if \"id\" not in response_data:\n                response.failure(\"Response JSON did not contain an id\")\n            else:\n                response.success()",
+     "caption": "locust_005: validate status and body, and mark the request failed when wrong",
+     "file": "Optimization_Learnings/locust_tests/locust_005/locustfile.py",
+     "run": false
+    },
+    {
+     "t": "callout",
+     "tone": "note",
+     "text": "JSONPlaceholder simulates writes: POST, PUT and DELETE return success-looking responses but nothing is stored. That is why the examples are safe to repeat, and why they cannot prove a real create worked.",
+     "title": "Why the demos are safe"
+    },
+    {
+     "t": "expand",
+     "title": "Why is printing every response discouraged?",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "Console output becomes a load-generator bottleneck at volume. If your generator is slow, you measure the generator, not the server. Record failures through `response.failure(...)` instead of printing."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "shapes",
+   "kind": "how",
+   "title": "Load models and custom shapes",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Concurrent users, task throughput and request throughput are different goals. A **`LoadTestShape`** subclass controls concurrent users over time: Locust calls `tick()` about once per second and expects `(target_user_count, spawn_rate)`, or `None` to stop. When a locustfile has a shape, it overrides the user count, spawn rate and duration from the UI or CLI."
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "from locust import HttpUser, LoadTestShape, between, task\n\n\nclass WebsiteUser(HttpUser):\n    wait_time = between(1, 3)\n\n    @task\n    def list_posts(self):\n        self.client.get(\"/posts\")\n\n\nclass StepLoadShape(LoadTestShape):\n    step_duration = 30\n    users_per_step = 5\n    spawn_rate = 2\n    duration = 120\n\n    def tick(self):\n        run_time = self.get_run_time()\n\n        if run_time >= self.duration:\n            return None\n\n        step = int(run_time // self.step_duration) + 1\n        return step * self.users_per_step, self.spawn_rate",
+     "caption": "locust_015: step load, 5 more users every 30 seconds up to 20",
+     "file": "Optimization_Learnings/locust_tests/locust_015/locustfile.py",
+     "run": false
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "# A pure-Python model of the tick() logic in locust_015 (step) and locust_016 (spike).\n# It needs no Locust install; run_time is passed in instead of self.get_run_time().\n\ndef step_tick(run_time, step_duration=30, users_per_step=5, spawn_rate=2, duration=120):\n    if run_time >= duration:\n        return None\n    step = int(run_time // step_duration) + 1\n    return step * users_per_step, spawn_rate\n\n\nSPIKE_STAGES = (\n    {\"duration\": 30, \"users\": 5, \"spawn_rate\": 2},\n    {\"duration\": 45, \"users\": 30, \"spawn_rate\": 15},\n    {\"duration\": 75, \"users\": 5, \"spawn_rate\": 15},\n)\n\ndef spike_tick(run_time):\n    for stage in SPIKE_STAGES:\n        if run_time < stage[\"duration\"]:\n            return stage[\"users\"], stage[\"spawn_rate\"]\n    return None\n\n\nfor t in (0, 29, 30, 75, 119, 120):\n    print(\"step \", t, step_tick(t))\nfor t in (0, 29, 30, 44, 45, 74, 75):\n    print(\"spike\", t, spike_tick(t))",
+     "caption": "A standalone model of the tick() logic of locust_015 and locust_016, so you can run and check the stages (supplement)"
+    },
+    {
+     "t": "compare",
+     "title": "Choosing a workload model",
+     "columns": [
+      "Constant users",
+      "constant_throughput()",
+      "Step load",
+      "Spike load"
+     ],
+     "rows": [
+      {
+       "label": "Goal",
+       "cells": [
+        "Stable concurrency",
+        "Approximate task rate per user",
+        "Find where degradation begins",
+        "Sudden demand and recovery"
+       ]
+      },
+      {
+       "label": "Repo example",
+       "cells": [
+        "locust_013",
+        "locust_014",
+        "locust_015",
+        "locust_016"
+       ]
+      },
+      {
+       "label": "Caveat",
+       "cells": [
+        "Constant users is not constant RPS",
+        "Not a strict global limiter; cannot go faster than the task allows",
+        "Needs monitoring at each step",
+        "Check recovery, not just peak"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "expand",
+     "title": "Wait-time helpers",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "`between(a, b)` waits a random time. `constant(n)` waits n seconds after each task. `constant_pacing(n)` targets one iteration start every n seconds (a 300 ms task with pacing 2 waits about 1.7 s; a task longer than n waits 0). `constant_throughput(r)` targets r iterations per second per user. With one request per task, 5 users at `constant_throughput(1)` target about 5 RPS once ramped up."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "advanced",
+   "kind": "advanced",
+   "title": "Advanced patterns",
+   "level": "advanced",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "**Lifecycle:** `on_start()` runs once per user (login, allocate data); `on_stop()` cleans up. Each user has its own instance, so `self` state is per user; avoid shared mutable module globals.\n\n**Correlation:** extract a value from one response and use it later. Validate first, and return after `response.failure()` so you do not send a second request with bad data."
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "from locust import HttpUser, between, task\n\n\nclass WebsiteUser(HttpUser):\n    wait_time = between(1, 3)\n\n    @task\n    def view_post_author(self):\n        with self.client.get(\n            \"/posts/1\",\n            name=\"/posts/[id]\",\n            catch_response=True,\n        ) as response:\n            try:\n                user_id = response.json()[\"userId\"]\n            except (KeyError, ValueError):\n                response.failure(\"Post response did not contain a userId\")\n                return\n\n        self.client.get(f\"/users/{user_id}\", name=\"/users/[id]\")",
+     "caption": "locust_019: correlate userId from a post response into a user request",
+     "file": "Optimization_Learnings/locust_tests/locust_019/locustfile.py",
+     "run": false
+    },
+    {
+     "t": "md",
+     "text": "**Tags** let one file serve several suites: `--tags=read` runs tasks with any included tag; `--exclude-tags=write` skips writes, and excluded tags win. **User classes** model populations: `weight` is a relative share, `fixed_count` reserves an exact number and takes precedence."
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "import random\n\nfrom locust import HttpUser, between, constant, task\n\n\nclass BrowserUser(HttpUser):\n    weight = 3\n    wait_time = between(1, 3)\n\n    @task\n    def browse_posts(self):\n        post_id = random.randint(1, 100)\n        self.client.get(f\"/posts/{post_id}\", name=\"/posts/[id]\")\n\n\nclass AuthorUser(HttpUser):\n    weight = 1\n    wait_time = between(2, 5)\n\n    @task\n    def create_post(self):\n        self.client.post(\n            \"/posts\",\n            json={\"title\": \"New post\", \"body\": \"Example\", \"userId\": 1},\n        )\n\n\nclass MonitorUser(HttpUser):\n    fixed_count = 1\n    wait_time = constant(10)\n\n    @task\n    def check_service(self):\n        self.client.get(\"/posts/1\", name=\"/posts/[id]\")",
+     "caption": "locust_021: weighted populations plus one fixed monitor user",
+     "file": "Optimization_Learnings/locust_tests/locust_021/locustfile.py",
+     "run": false
+    }
+   ]
+  },
+  {
+   "id": "automation",
+   "kind": "concepts",
+   "title": "Automation: thresholds, config and distributed runs",
+   "level": "advanced",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "A test that cannot fail automatically is a report, not a gate. Locust exits nonzero on request failures, but you can also fail on latency or failure ratio by setting `environment.process_exit_code` in a `quitting` listener."
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "import logging\n\nfrom locust import HttpUser, between, events, task\n\n\nMAX_FAILURE_RATIO = 0.01\nMAX_AVERAGE_RESPONSE_TIME = 1_000\nMAX_P95_RESPONSE_TIME = 2_000\n\n\n@events.quitting.add_listener\ndef enforce_performance_thresholds(environment, **_kwargs):\n    stats = environment.stats.total\n\n    if stats.fail_ratio > MAX_FAILURE_RATIO:\n        logging.error(\"Failure ratio exceeded 1%%\")\n        environment.process_exit_code = 1\n    elif stats.avg_response_time > MAX_AVERAGE_RESPONSE_TIME:\n        logging.error(\"Average response time exceeded 1000 ms\")\n        environment.process_exit_code = 1\n    elif stats.get_response_time_percentile(0.95) > MAX_P95_RESPONSE_TIME:\n        logging.error(\"p95 response time exceeded 2000 ms\")\n        environment.process_exit_code = 1\n    else:\n        environment.process_exit_code = 0\n\n\nclass WebsiteUser(HttpUser):\n    wait_time = between(1, 3)\n\n    @task\n    def list_posts(self):\n        self.client.get(\"/posts\")",
+     "caption": "locust_022: threshold gate for CI",
+     "file": "Optimization_Learnings/locust_tests/locust_022/locustfile.py",
+     "run": false
+    },
+    {
+     "t": "callout",
+     "tone": "warn",
+     "text": "The repo's locust_022 logs `\"Failure ratio exceeded 1%%\"` with no format arguments. Python's logging only applies `%` formatting when arguments are passed, so I ran this and it prints the literal text `Failure ratio exceeded 1%%` (two percent signs). It should be `1%`. Cosmetic only; the exit code is unaffected. Also note the final `else` sets exit code 0, which overrides Locust's default nonzero exit for a few failed requests that stay under the 1% threshold (that is the intended policy, but it is worth knowing).",
+     "title": "Verified detail in the repo"
+    },
+    {
+     "t": "diagram",
+     "title": "Distributed run",
+     "direction": "LR",
+     "nodes": [
+      {
+       "id": "m",
+       "label": "Master",
+       "detail": "Coordinates the test and aggregates stats; does not run simulated users.",
+       "group": "ctrl"
+      },
+      {
+       "id": "w1",
+       "label": "Worker 1",
+       "detail": "Runs a share of the users using the same locustfile.",
+       "group": "gen"
+      },
+      {
+       "id": "w2",
+       "label": "Worker 2",
+       "detail": "Runs another share; more workers add capacity.",
+       "group": "gen"
+      },
+      {
+       "id": "t",
+       "label": "Target service",
+       "detail": "Must be reachable from every worker.",
+       "group": "target"
+      }
+     ],
+     "edges": [
+      [
+       "m",
+       "w1",
+       "start/stop"
+      ],
+      [
+       "m",
+       "w2",
+       "start/stop"
+      ],
+      [
+       "w1",
+       "t"
+      ],
+      [
+       "w2",
+       "t"
+      ],
+      [
+       "w1",
+       "m",
+       "stats"
+      ],
+      [
+       "w2",
+       "m",
+       "stats"
+      ]
+     ]
+    },
+    {
+     "t": "code",
+     "lang": "bash",
+     "code": "locust -f locust_tests/locust_003/locustfile.py \\\n  --master --headless --expect-workers=2 \\\n  --users=100 --spawn-rate=10 --run-time=5m \\\n  --host=https://target.example.test\n\n# on each worker machine\nlocust -f locust_tests/locust_003/locustfile.py \\\n  --worker --master-host=MASTER_IP",
+     "caption": "Master and workers (from 07-automation-and-distributed-scaling.md; the host is a placeholder)"
+    },
+    {
+     "t": "expand",
+     "title": "Configuration precedence and FastHttpUser",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "Locust loads configuration files, then environment variables, then command-line arguments; later sources override earlier ones. The repo's `locust.conf.example` holds the repeated flags. `FastHttpUser` (geventhttpclient) usually uses less CPU than the requests-based `HttpUser`, so one generator can push more load; it does not make the target faster, and code relying on requests internals may need changes. Benchmark both with your real scenario."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "mistakes",
+   "kind": "mistakes",
+   "title": "Common mistakes",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Mistakes cluster around mixing up users with RPS, trusting averages, and measuring the load generator instead of the server. See the interactive list."
+    }
+   ]
+  },
+  {
+   "id": "best-practices",
+   "kind": "best-practices",
+   "title": "Best practices",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "- Define latency, throughput and failure goals first; take them from SLOs or a controlled baseline.\n- Start with one user to prove the scenario, then raise load gradually.\n- Model realistic task ratios, journeys, data and wait times.\n- Group dynamic URLs with `name=`; validate with `catch_response=True`.\n- Run the generator separately from the target and watch generator CPU and network.\n- Keep workload, environment and data stable when comparing runs; store parameters, code revision and server metrics with the report.\n- Use short smoke tests on frequent changes and longer load, stress and soak tests on a schedule."
+    }
+   ]
+  },
+  {
+   "id": "related",
+   "kind": "related",
+   "title": "Related topics",
+   "level": "beginner",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Load tests need an API to hit; see *REST API Design*. What to do with the numbers is covered next in *Measurement-First Optimization*, and async server behaviour under load in *Sanic Async APIs*."
+    }
+   ]
+  }
+ ],
+ "mistakes": [
+  {
+   "id": "m1",
+   "title": "Equating users with requests per second",
+   "wrong": "10 users means 10 RPS.",
+   "why": "Users wait between tasks, tasks can make several requests, and responses take time; RPS depends on all of these.",
+   "fix": "Choose the right model: constant_throughput or a shape for rates, and measure RPS in the stats."
+  },
+  {
+   "id": "m2",
+   "title": "Reading only the average",
+   "wrong": "Average 200 ms means users are happy.",
+   "why": "Averages hide slow outliers; a few slow requests can dominate user experience.",
+   "fix": "Track median, p95 and p99 and the error rate."
+  },
+  {
+   "id": "m3",
+   "title": "Using time.sleep() in tasks",
+   "wrong": "Add time.sleep(1) for think time.",
+   "why": "It blocks the greenlet's cooperative scheduler and bypasses Locust's wait-time model.",
+   "fix": "Set wait_time (between, constant, constant_pacing, constant_throughput)."
+  },
+  {
+   "id": "m4",
+   "title": "One stats row per ID",
+   "wrong": "Request /posts/1, /posts/2, ... with no name.",
+   "why": "Every URL becomes its own row, hiding the real endpoint statistics.",
+   "fix": "Pass name=\"/posts/[id]\"."
+  },
+  {
+   "id": "m5",
+   "title": "Blaming the server for a saturated generator",
+   "wrong": "Latency rose, so the server is slow.",
+   "why": "A generator out of CPU or network inflates measured times.",
+   "fix": "Monitor generator resources, move to distributed workers or FastHttpUser, and rerun."
+  }
+ ],
+ "quiz": [
+  {
+   "id": "q1",
+   "type": "tf",
+   "kind": "concept",
+   "difficulty": 1,
+   "prompt": "Locust simulated users are operating-system threads.",
+   "answer": false,
+   "explain": "They are greenlets (cooperative, concurrent), which is how one machine runs many users.",
+   "hint": "Think gevent."
+  },
+  {
+   "id": "q2",
+   "type": "mcq",
+   "kind": "concept",
+   "difficulty": 1,
+   "prompt": "What does a task weight control?",
+   "options": [
+    "The order tasks run in",
+    "How long the task waits",
+    "How many requests the task sends",
+    "How often a random task is selected relative to others"
+   ],
+   "answer": 3,
+   "explain": "Weights are relative selection frequencies; with 3:1, the first is chosen about three times as often.",
+   "wrong": {
+    "0": "Order is only fixed in a SequentialTaskSet.",
+    "1": "Waiting is controlled by wait_time.",
+    "2": "The number of requests is whatever the task code does."
+   },
+   "hint": "The repo says weights do not define task order."
+  },
+  {
+   "id": "q3",
+   "type": "mcq",
+   "kind": "concept",
+   "difficulty": 1,
+   "prompt": "A p95 response time of 800 ms means:",
+   "options": [
+    "The slowest request took 800 ms",
+    "Average latency was 800 ms",
+    "95% of requests finished in 800 ms or less",
+    "95% of requests failed"
+   ],
+   "answer": 2,
+   "explain": "A percentile is a cut point in the sorted response times.",
+   "wrong": {
+    "0": "That describes the maximum.",
+    "1": "That describes the mean.",
+    "3": "Percentile refers to latency, not failures."
+   },
+   "hint": "Sort the timings; where is the 95% mark?"
+  },
+  {
+   "id": "q4",
+   "type": "mcq",
+   "kind": "code",
+   "difficulty": 2,
+   "prompt": "Using the step shape from locust_015 (step_duration=30, users_per_step=5, duration=120), what does tick() return at run_time = 75?",
+   "code": {
+    "lang": "python",
+    "code": "def tick(run_time):\n    if run_time >= 120:\n        return None\n    step = int(run_time // 30) + 1\n    return step * 5, 2"
+   },
+   "options": [
+    "(15, 2)",
+    "(10, 2)",
+    "(20, 2)",
+    "None"
+   ],
+   "answer": 0,
+   "explain": "75 // 30 = 2, so step = 3 and users = 15.",
+   "wrong": {
+    "1": "That is the 30-59 second stage.",
+    "2": "That is the final stage, from 90 seconds.",
+    "3": "None is returned only at or after 120 seconds."
+   },
+   "hint": "Compute 75 // 30 first."
+  },
+  {
+   "id": "q5",
+   "type": "mcq",
+   "kind": "debug",
+   "difficulty": 2,
+   "prompt": "This TaskSet is part of a user with tasks = {ReadPosts: 3, WritePosts: 1}. After a while, no write traffic appears. What is the bug?",
+   "code": {
+    "lang": "python",
+    "code": "class ReadPosts(TaskSet):\n    @task(3)\n    def list_posts(self):\n        self.client.get('/posts')\n\n    @task(1)\n    def view_post(self):\n        self.client.get('/posts/1', name='/posts/[id]')"
+   },
+   "options": [
+    "The weights are too low",
+    "name= is not allowed in TaskSets",
+    "There is no task calling self.interrupt(), so users never leave ReadPosts",
+    "TaskSets cannot contain @task"
+   ],
+   "answer": 2,
+   "explain": "A TaskSet does not return to its parent automatically; add a task that calls self.interrupt().",
+   "wrong": {
+    "0": "Weights affect selection among tasks, not leaving the set.",
+    "1": "name= is valid in any client call.",
+    "3": "@task is exactly how TaskSets declare tasks."
+   },
+   "hint": "How does control go back to the user?"
+  },
+  {
+   "id": "q6",
+   "type": "multi",
+   "kind": "concept",
+   "difficulty": 2,
+   "prompt": "Which are true of a locustfile that contains a LoadTestShape? Select all that apply.",
+   "options": [
+    "tick() returning None stops the test",
+    "The shape's user count and spawn rate replace the UI/CLI values",
+    "tick() must return a single integer",
+    "tick() is called about once per second"
+   ],
+   "answer": [
+    0,
+    1,
+    3
+   ],
+   "explain": "tick() returns (users, spawn_rate) or None, runs about once per second, and the shape overrides the UI/CLI user count, spawn rate and duration.",
+   "wrong": {
+    "2": "It returns a (user_count, spawn_rate) tuple."
+   },
+   "hint": "Recall the return contract in the repo."
+  },
+  {
+   "id": "q7",
+   "type": "mcq",
+   "kind": "scenario",
+   "difficulty": 2,
+   "prompt": "You need 5 users each aiming for about 1 task per second, with one request per task. Which setup matches?",
+   "options": [
+    "wait_time = between(1, 1) with 5 users",
+    "wait_time = constant_pacing(5) with 1 user",
+    "time.sleep(1) in the task",
+    "wait_time = constant_throughput(1) with 5 users"
+   ],
+   "answer": 3,
+   "explain": "constant_throughput(1) targets one task iteration per second per user, so 5 users target about 5 RPS (not a strict limiter).",
+   "wrong": {
+    "0": "between(1, 1) waits one second after the task finishes, so the rate is below 1 per second once response time is added.",
+    "1": "Pacing of 5 s means one iteration every 5 seconds for a single user: 0.2 per second.",
+    "2": "sleep blocks the cooperative scheduler and bypasses wait_time."
+   },
+   "hint": "Which helper is defined in tasks per second?"
+  },
+  {
+   "id": "q8",
+   "type": "short",
+   "kind": "concept",
+   "difficulty": 2,
+   "prompt": "Which request argument groups dynamic URLs such as /posts/1 and /posts/2 into one statistics row?",
+   "accept": [
+    "name"
+   ],
+   "modelAnswer": "name (for example name=\"/posts/[id]\")",
+   "explain": "name overrides the label used in the statistics.",
+   "hint": "It is a keyword argument of self.client.get."
+  },
+  {
+   "id": "q9",
+   "type": "tf",
+   "kind": "concept",
+   "difficulty": 3,
+   "prompt": "In a distributed run, the master also runs simulated users to share the load.",
+   "answer": false,
+   "explain": "The master coordinates and aggregates statistics; workers generate the load.",
+   "hint": "Who produces the users?"
+  },
+  {
+   "type": "mcq",
+   "id": "q10",
+   "kind": "scenario",
+   "difficulty": 3,
+   "prompt": "In a SequentialTaskSet a step is declared with @task(2). What happens?",
+   "options": [
+    "It runs twice in a row at its position in the sequence",
+    "It is selected with twice the probability of other steps",
+    "It runs only on every second iteration",
+    "Locust raises an error"
+   ],
+   "answer": 0,
+   "explain": "The repo notes that in a SequentialTaskSet, @task(2) repeats that step twice at its declared position; it is not a selection probability.",
+   "wrong": {
+    "1": "That is the behaviour in a regular TaskSet.",
+    "2": "There is no every-other-iteration behaviour.",
+    "3": "The weight is valid there."
+   },
+   "hint": "Sequential means order is fixed."
+  }
+ ],
+ "exercises": [
+  {
+   "id": "e1",
+   "title": "Predict the traffic mix",
+   "difficulty": 1,
+   "kind": "concept",
+   "objective": "Turn weights into expected shares.",
+   "concepts": [
+    "weights"
+   ],
+   "statement": "locust_008 has tasks with weights 5, 4, 3 and 2. What fraction of task iterations does each get on average? If 1,400 iterations run, how many of each do you expect, and why might a 30-second run not match exactly?",
+   "hints": [
+    "Total weight is 14.",
+    "Selection is random."
+   ],
+   "expected": "5/14, 4/14, 3/14, 2/14 and counts 500, 400, 300, 200.",
+   "checklist": [
+    "Computed total weight",
+    "Computed counts",
+    "Explained randomness"
+   ],
+   "solution": [
+    {
+     "t": "md",
+     "text": "Fractions are 5/14 (about 35.7%), 4/14 (28.6%), 3/14 (21.4%) and 2/14 (14.3%). For 1,400 iterations: 500, 400, 300, 200. A short run has few samples and each pick is random, so counts vary around those values."
+    }
+   ],
+   "explanation": "Weights are probabilities proportional to the weight, not a schedule.",
+   "extra": "How many iterations would you need before the observed shares are reliably within 1 percentage point?"
+  },
+  {
+   "id": "e2",
+   "title": "Write a spike-with-recovery shape",
+   "difficulty": 2,
+   "kind": "implementation",
+   "objective": "Implement a staged shape and test its boundaries.",
+   "concepts": [
+    "LoadTestShape",
+    "stages"
+   ],
+   "statement": "Write a pure-Python function `tick(run_time)` for stages: 0-60 s at 10 users, 60-90 s at 50 users, 90-180 s at 10 users, then stop. Return (users, spawn_rate) with spawn rates of 2, 20 and 20. Add assertions at the boundaries 0, 59, 60, 89, 90, 179, 180.",
+   "starter": {
+    "lang": "python",
+    "code": "STAGES = (\n    # {\"duration\": ..., \"users\": ..., \"spawn_rate\": ...},\n)\n\ndef tick(run_time):\n    # your code here\n    pass"
+   },
+   "hints": [
+    "Durations are cumulative end times, as in locust_016.",
+    "Return None after the last stage."
+   ],
+   "expected": "All boundary assertions pass.",
+   "checklist": [
+    "Cumulative durations",
+    "None at the end",
+    "Tested boundaries"
+   ],
+   "solution": [
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "STAGES = (\n    {\"duration\": 60, \"users\": 10, \"spawn_rate\": 2},\n    {\"duration\": 90, \"users\": 50, \"spawn_rate\": 20},\n    {\"duration\": 180, \"users\": 10, \"spawn_rate\": 20},\n)\n\ndef tick(run_time):\n    for stage in STAGES:\n        if run_time < stage[\"duration\"]:\n            return stage[\"users\"], stage[\"spawn_rate\"]\n    return None\n\nassert tick(0) == (10, 2)\nassert tick(59) == (10, 2)\nassert tick(60) == (50, 20)\nassert tick(89) == (50, 20)\nassert tick(90) == (10, 20)\nassert tick(179) == (10, 20)\nassert tick(180) is None\nprint('ok')"
+    }
+   ],
+   "explanation": "The same cumulative-duration loop as locust_016. In real Locust you would put this in LoadTestShape.tick using self.get_run_time().",
+   "extra": "Add a ramp where users increase linearly during stage two."
+  },
+  {
+   "id": "e3",
+   "title": "Diagnose a flat result",
+   "difficulty": 2,
+   "kind": "scenario",
+   "objective": "Reason about a load generator bottleneck.",
+   "concepts": [
+    "generator limits",
+    "distributed"
+   ],
+   "statement": "You raise users from 200 to 800 but RPS stays flat at 1,000 and median latency doubles. Server CPU is 25%. Locust CPU is at 100%. What is happening and what are your next three actions?",
+   "hints": [
+    "Which machine is saturated?",
+    "What does the repo recommend when one generator is not enough?"
+   ],
+   "expected": "Generator bottleneck; add workers or use FastHttpUser; rerun.",
+   "checklist": [
+    "Identified generator saturation",
+    "Proposed a distributed run",
+    "Said how to verify"
+   ],
+   "solution": [
+    {
+     "t": "md",
+     "text": "The load generator is the bottleneck, not the server: CPU is maxed on the generator while the server is mostly idle, so measured latency includes generator queuing. Actions: (1) run a master with several workers (or `--processes`) so load generation scales; (2) try `FastHttpUser`, benchmarking with the real scenario; (3) rerun and confirm server CPU rises and RPS grows with users; monitor CPU and network on every generator."
+    }
+   ],
+   "explanation": "The repo warns against mistaking a generator bottleneck for a server bottleneck.",
+   "extra": "How would you check whether the network, rather than CPU, limits the generator?"
+  },
+  {
+   "id": "e4",
+   "title": "Add a p99 threshold",
+   "difficulty": 3,
+   "kind": "debug",
+   "objective": "Improve the repo's threshold listener.",
+   "concepts": [
+    "quitting event",
+    "exit code",
+    "percentiles"
+   ],
+   "statement": "Review locust_022. Propose three improvements: the log message bug, a p99 check against an SLO, and making the failure ratio check robust when no requests ran. Write the changed listener (it cannot run without Locust, so reason carefully).",
+   "hints": [
+    "Which call returns a percentile?",
+    "What is fail_ratio when num_requests is 0?",
+    "Look at the logged string."
+   ],
+   "expected": "A listener with correct logging, a p99 check and a zero-request guard.",
+   "checklist": [
+    "Fixed the %% literal",
+    "Used get_response_time_percentile(0.99)",
+    "Handled zero requests"
+   ],
+   "solution": [
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "import logging\n\nfrom locust import events\n\nMAX_FAILURE_RATIO = 0.01\nMAX_P99_RESPONSE_TIME = 3_000\n\n\n@events.quitting.add_listener\ndef enforce_performance_thresholds(environment, **_kwargs):\n    stats = environment.stats.total\n    if stats.num_requests == 0:\n        logging.error('No requests were made; failing the run')\n        environment.process_exit_code = 1\n    elif stats.fail_ratio > MAX_FAILURE_RATIO:\n        logging.error('Failure ratio exceeded 1%')\n        environment.process_exit_code = 1\n    elif stats.get_response_time_percentile(0.99) > MAX_P99_RESPONSE_TIME:\n        logging.error('p99 response time exceeded 3000 ms')\n        environment.process_exit_code = 1\n    else:\n        environment.process_exit_code = 0",
+     "caption": "Reasoned, not executed here: Locust is not installed in this lesson's checker",
+     "run": false
+    }
+   ],
+   "explanation": "The listener uses only attributes the repo's version already uses (fail_ratio, get_response_time_percentile). The 3,000 ms SLO is an arbitrary example; take yours from a real objective. Verify against your installed Locust version before relying on it.",
+   "extra": "Fail on any single endpoint exceeding its own p95, using environment.stats.entries."
+  }
+ ],
+ "interview": [
+  {
+   "id": "i1",
+   "level": 1,
+   "type": "conceptual",
+   "question": "What is the difference between load, stress, spike and soak testing?",
+   "hint": "Think about what each is trying to learn.",
+   "answer": "**Load** verifies behaviour at expected and peak load. **Stress** raises load until the system hits or passes capacity to see where and how it fails. **Spike** applies sudden jumps and drops to test elasticity and recovery. **Soak** runs for a long time to expose leaks and gradual degradation.",
+   "keyPoints": [
+    "Load: expected and peak",
+    "Stress: find the limit",
+    "Spike: sudden change and recovery",
+    "Soak: long duration"
+   ],
+   "commonWrong": [
+    {
+     "answer": "They are all the same test with different user counts.",
+     "why": "The shape over time and the question each answers differ."
+    }
+   ],
+   "followups": [
+    {
+     "q": "Which Locust constructs map to each?",
+     "a": "Constant shape for load, step load for stress, spike shape for spikes, and a long --run-time for soak."
+    },
+    {
+     "q": "What would you monitor besides Locust stats?",
+     "a": "Server CPU, memory, DB and cache metrics, and the generator's CPU and network."
+    }
+   ]
+  },
+  {
+   "id": "i2",
+   "level": 2,
+   "type": "conceptual",
+   "question": "Why is average response time a poor summary, and what do you report instead?",
+   "hint": "Outliers.",
+   "answer": "A mean can look fine while a minority of requests are very slow. Report the median plus p95 and p99, along with throughput and error rate. Gate on percentile objectives from your SLOs.",
+   "keyPoints": [
+    "Averages hide tails",
+    "Report median, p95, p99",
+    "Include error rate and RPS",
+    "Tie thresholds to SLOs"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Use the maximum.",
+     "why": "A single outlier dominates the max; percentiles are more stable."
+    }
+   ],
+   "followups": [
+    {
+     "q": "What does p95 = 800 ms mean?",
+     "a": "95% of measured responses took 800 ms or less."
+    }
+   ]
+  },
+  {
+   "id": "i3",
+   "level": 2,
+   "type": "coding",
+   "question": "Write a Locust user that logs in once, then browses with weighted tasks and validates responses.",
+   "hint": "on_start, @task weights, catch_response.",
+   "answer": "Use `on_start()` to authenticate and store the token in `self.client.headers`; give browse tasks higher weights than writes; use `name=` to group URLs and `catch_response=True` to validate content.\n\n```python\nclass ShopUser(HttpUser):\n    wait_time = between(1, 3)\n\n    def on_start(self):\n        r = self.client.post('/login', json={'user': 'demo', 'password': 'demo'})\n        self.client.headers['Authorization'] = 'Bearer ' + r.json()['token']\n\n    @task(5)\n    def browse(self):\n        with self.client.get('/items', name='/items', catch_response=True) as resp:\n            if resp.status_code != 200 or 'items' not in resp.text:\n                resp.failure('bad items response')\n```\nThe endpoints and token field are hypothetical; adapt them to your API and never hard-code real credentials.",
+   "keyPoints": [
+    "on_start for login",
+    "Token in client headers",
+    "Weights for traffic mix",
+    "name= grouping",
+    "catch_response validation"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Log in inside every task.",
+     "why": "It inflates login traffic and changes the workload mix."
+    }
+   ],
+   "followups": [
+    {
+     "q": "How do you keep secrets out of the file?",
+     "a": "Use custom arguments or protected environment variables, not literals."
+    }
+   ]
+  },
+  {
+   "id": "i4",
+   "level": 3,
+   "type": "scenario",
+   "question": "Your CI performance gate is flaky. How do you make it trustworthy?",
+   "hint": "Environment, workload, thresholds.",
+   "answer": "Run against an isolated, stable environment with fixed data, workload and duration; establish a baseline and set thresholds from SLOs or the baseline; gate on percentiles and error rate in a `quitting` listener that sets the exit code; use short smoke tests per commit and longer tests on a schedule; archive reports with parameters, revision and server metrics; check generator CPU so noise is not from the generator.",
+   "keyPoints": [
+    "Isolated stable environment",
+    "Baseline and SLO-derived thresholds",
+    "Percentile gates via exit code",
+    "Smoke versus scheduled tests",
+    "Archive context"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Loosen the threshold until it stops failing.",
+     "why": "That hides regressions; fix the noise sources first."
+    }
+   ],
+   "followups": [
+    {
+     "q": "What if the shared environment is noisy?",
+     "a": "Use a dedicated environment or compare against a same-run baseline."
+    },
+    {
+     "q": "How do you test the gate itself?",
+     "a": "Inject a known slowdown and confirm the exit code flips."
+    }
+   ]
+  },
+  {
+   "id": "i5",
+   "level": 3,
+   "type": "debugging",
+   "question": "Throughput plateaus as you add users but the server looks idle. What do you check?",
+   "hint": "Who is the bottleneck?",
+   "answer": "Check the load generator: CPU, network, gevent event-loop saturation, per-request logging, and heavy task code. Then move to distributed workers or `FastHttpUser`. Also check client-side limits (connection pool, ulimit), target-side rate limiting or autoscaling lag, and that wait_time is not the reason for the plateau.",
+   "keyPoints": [
+    "Generator CPU and network",
+    "Distributed workers or FastHttpUser",
+    "Client limits",
+    "Target-side throttling",
+    "Wait-time model"
+   ],
+   "commonWrong": [
+    {
+     "answer": "The server must be slow, add servers.",
+     "why": "CPU on the server is low, so more servers will not help."
+    }
+   ],
+   "followups": [
+    {
+     "q": "How do you confirm?",
+     "a": "Add a worker; if RPS rises with identical user count per worker, the generator was the limit."
+    }
+   ]
+  }
+ ],
+ "flashcards": [
+  {
+   "id": "f1",
+   "kind": "definition",
+   "front": "HttpUser",
+   "back": "A Locust user with an HTTP client (self.client) whose requests are measured."
+  },
+  {
+   "id": "f2",
+   "kind": "concept",
+   "front": "What do task weights mean?",
+   "back": "Relative selection probability among random tasks; not an order."
+  },
+  {
+   "id": "f3",
+   "kind": "concept",
+   "front": "What does tick() return?",
+   "back": "(target_user_count, spawn_rate), or None to stop. Called about once per second."
+  },
+  {
+   "id": "f4",
+   "kind": "concept",
+   "front": "Why name= on requests?",
+   "back": "Groups dynamic URLs (e.g. /posts/[id]) into one statistics row."
+  },
+  {
+   "id": "f5",
+   "kind": "concept",
+   "front": "When use catch_response=True?",
+   "back": "When success depends on content, so you can mark the request success or failure yourself."
+  },
+  {
+   "id": "f6",
+   "kind": "concept",
+   "front": "constant_pacing vs constant_throughput",
+   "back": "Pacing(n): one iteration start every n seconds. Throughput(r): r iterations per second per user."
+  },
+  {
+   "id": "f7",
+   "kind": "concept",
+   "front": "TaskSet exit rule",
+   "back": "A TaskSet returns to its parent only when a task calls self.interrupt()."
+  },
+  {
+   "id": "f8",
+   "kind": "concept",
+   "front": "How do you fail a CI run on latency?",
+   "back": "In a quitting listener, set environment.process_exit_code when percentiles or failure ratio exceed thresholds."
+  },
+  {
+   "id": "f9",
+   "kind": "concept",
+   "front": "Master vs worker",
+   "back": "Master coordinates and aggregates stats; workers run the simulated users."
+  }
+ ]
+}

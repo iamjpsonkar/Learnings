@@ -1,0 +1,1168 @@
+{
+  "id": "python-for-interviews",
+  "summary": "The Python features interviewers probe: mutability and hashing, comprehensions and generators, decorators, closures, context managers, exceptions, and threads versus processes.",
+  "minutes": 45,
+  "tags": [
+    "python",
+    "generators",
+    "decorators",
+    "closures",
+    "context managers",
+    "GIL",
+    "concurrency"
+  ],
+  "sources": [
+    {
+      "path": "Interview_PREP/README.md",
+      "note": "Python Programming section: syntax, comprehensions, generators, decorators, exceptions, context managers, closures, lambdas, concurrency"
+    },
+    {
+      "path": "Interview_PREP/InterviewLog.md",
+      "note": "Tuple/list/set, hashable dict keys, decorator with arguments"
+    }
+  ],
+  "recap": {
+    "summary": "Python interviews test whether you understand objects and mutability, lazy iteration with generators, functions as values (closures, decorators, lambdas), reliable cleanup (try/finally, context managers) and how the GIL shapes threads versus processes.",
+    "keyPoints": [
+      "Dict keys and set members must be hashable; lists, sets and dicts are not, tuples of hashables are.",
+      "A list comprehension builds everything now; a generator produces values on demand and can be consumed once.",
+      "@decorator above def f means f = decorator(f); use functools.wraps and return the wrapped result.",
+      "A decorator with arguments is a function that returns a decorator (three nested levels).",
+      "A closure remembers variables of its enclosing call; assigning to one needs nonlocal; lambdas in loops bind late.",
+      "try/except/else/finally and with-statements guarantee cleanup.",
+      "Threads help I/O-bound work; processes give CPU parallelism because the CPython GIL lets one thread run bytecode at a time.",
+      "ProcessPoolExecutor code needs an if __name__ == '__main__' guard on spawn platforms."
+    ],
+    "definitions": [
+      {
+        "term": "Hashable",
+        "meaning": "An object with a hash value that never changes during its life, so it can be a dict key or set member."
+      },
+      {
+        "term": "Generator",
+        "meaning": "An iterator that computes values lazily, written as a function with yield or as a generator expression."
+      },
+      {
+        "term": "Decorator",
+        "meaning": "A callable that takes a function and returns a replacement, applied with @ syntax."
+      },
+      {
+        "term": "Closure",
+        "meaning": "A function together with the variables of the scope in which it was defined."
+      },
+      {
+        "term": "GIL",
+        "meaning": "CPython's global interpreter lock: only one thread executes Python bytecode at a time in the standard build."
+      }
+    ]
+  },
+  "sections": [
+    {
+      "id": "intro",
+      "kind": "intro",
+      "title": "What 'advanced Python' means in an interview",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The repository's interview notes cover Python in two layers. The basics are variables, data types and operators. The **advanced** list is the one interviewers return to again and again: list comprehensions, generators, decorators (with and without arguments), exception handling, context managers, closures, lambdas, and concurrency versus parallelism.\n\nThe InterviewLog adds real questions from a past interview: *tuple vs list vs set*, *why a list cannot be a dictionary key*, and *write a decorator with an argument*."
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "text": "Sections marked *repo* follow `Interview_PREP/README.md` and `InterviewLog.md`. Sections marked *supplement* add background those notes do not cover. All code here runs on Python 3.9 or later; I ran every runnable block.",
+          "title": "How to read this lesson"
+        }
+      ]
+    },
+    {
+      "id": "why",
+      "kind": "why",
+      "title": "Why it matters",
+      "level": "beginner",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "- These features are how real Python code is organised: web frameworks register routes with decorators, file and database code uses `with`, and data pipelines stream with generators.\n- Each has a classic trap (a decorator that swallows the return value, a lambda in a loop, a generator that is empty the second time). Interviewers ask about the trap, not the syntax.\n- Knowing the GIL lets you answer the question *threads or processes?* for any workload."
+        }
+      ]
+    },
+    {
+      "id": "data-types",
+      "kind": "concepts",
+      "title": "Types, mutability and hashing",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Every value is an object. Some objects can change after creation (**mutable**: list, dict, set) and some cannot (**immutable**: int, str, tuple). A dictionary key or set member must be **hashable**: its hash must never change. That is why the InterviewLog says a list cannot be a key, while a tuple can."
+        },
+        {
+          "t": "compare",
+          "title": "tuple vs list vs set",
+          "columns": [
+            "tuple",
+            "list",
+            "set"
+          ],
+          "rows": [
+            {
+              "label": "Literal",
+              "cells": [
+                "(1, 2)",
+                "[1, 2]",
+                "{1, 2}"
+              ]
+            },
+            {
+              "label": "Mutable?",
+              "cells": [
+                "No",
+                "Yes",
+                "Yes (but members must be hashable)"
+              ]
+            },
+            {
+              "label": "Ordered?",
+              "cells": [
+                "Yes",
+                "Yes",
+                "No guaranteed order"
+              ]
+            },
+            {
+              "label": "Duplicates",
+              "cells": [
+                "Allowed",
+                "Allowed",
+                "Removed"
+              ]
+            },
+            {
+              "label": "As dict key / set member",
+              "cells": [
+                "Yes, if all items are hashable",
+                "No",
+                "No"
+              ]
+            },
+            {
+              "label": "Good for",
+              "cells": [
+                "Fixed records, coordinates, dict keys",
+                "Ordered collections that change",
+                "Fast membership tests and de-duplication"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "point = (3, 4)            # tuple: immutable\nnums = [1, 2, 3]          # list: mutable\nunique = {1, 2, 2, 3}     # set: duplicates removed\n\nprint(unique)             # {1, 2, 3}\nnums.append(4)\nprint(nums)               # [1, 2, 3, 4]\n\ntry:\n    point[0] = 10         # tuples cannot be changed\nexcept TypeError as exc:\n    print(\"TypeError:\", exc)\n\ngrid = {(0, 0): \"start\", (1, 2): \"goal\"}   # tuples are hashable, so they can be keys\nprint(grid[(1, 2)])\n\ntry:\n    {[1, 2]: \"no\"}        # lists are not hashable\nexcept TypeError as exc:\n    print(\"TypeError:\", exc)",
+          "caption": "Mutability and hashing in action"
+        }
+      ]
+    },
+    {
+      "id": "comp-gen",
+      "kind": "concepts",
+      "title": "Comprehensions and generators",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "A **list comprehension** builds a whole list immediately. A **generator** produces one value at a time when asked (`next()`), so it can represent a huge or endless sequence with almost no memory. Two ways to make one: a generator expression `( ... )`, or a function containing `yield`."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "squares = [x**2 for x in range(10)]            # list: all values built now\nevens = [x for x in range(10) if x % 2 == 0]   # with a filter\ngen = (x**2 for x in range(10))                # generator: values built on demand\n\nprint(squares[:3], evens)\nprint(next(gen), next(gen), next(gen))         # 0 1 4\n\ndef countdown(n):\n    while n > 0:\n        yield n                                # pauses here, resumes on the next next()\n        n -= 1\n\nit = countdown(3)\nprint(list(it))                                # [3, 2, 1]\nprint(list(it))                                # [] : a generator can be used only once",
+          "caption": "The repo's comprehension and generator expression, plus a yield function"
+        },
+        {
+          "t": "reveal",
+          "prompt": "A generator has produced 0 and 1 from `(x for x in range(2))`. What does a third `next(gen)` do, and what does `list(gen)` return afterwards?",
+          "hint": "Think about what 'exhausted' means.",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "The third `next(gen)` raises **StopIteration**: there are no values left. `list(gen)` afterwards returns `[]`, because a generator is a one-shot iterator. `for` loops catch StopIteration for you, which is how they know to stop."
+            }
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "tip",
+          "text": "Use a generator when you only loop once over a large or unbounded sequence (a big file, a stream). Use a list when you need indexing, `len()`, or several passes."
+        }
+      ]
+    },
+    {
+      "id": "decorators",
+      "kind": "how",
+      "title": "Decorators",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "A decorator wraps a function to add behaviour without editing it. The `@` line is shorthand: the function below it is passed to the decorator, and the name is rebound to whatever the decorator returns."
+        },
+        {
+          "t": "stepper",
+          "title": "What @trace_call does",
+          "diagram": {
+            "direction": "LR",
+            "nodes": [
+              {
+                "id": "def",
+                "label": "def add(...)",
+                "detail": "Python first creates the plain function object add.",
+                "group": "define"
+              },
+              {
+                "id": "dec",
+                "label": "trace_call(add)",
+                "detail": "The decorator is called once, with add as its argument.",
+                "group": "decorate"
+              },
+              {
+                "id": "inner",
+                "label": "inner (wrapper)",
+                "detail": "The decorator returns the inner function, which remembers func (a closure).",
+                "group": "decorate"
+              },
+              {
+                "id": "name",
+                "label": "add = inner",
+                "detail": "The name add now refers to the wrapper.",
+                "group": "use"
+              },
+              {
+                "id": "call",
+                "label": "add(2, 3)",
+                "detail": "Calling add runs inner, which prints and then calls the original function.",
+                "group": "use"
+              }
+            ],
+            "edges": [
+              [
+                "def",
+                "dec"
+              ],
+              [
+                "dec",
+                "inner"
+              ],
+              [
+                "inner",
+                "name"
+              ],
+              [
+                "name",
+                "call"
+              ]
+            ]
+          },
+          "steps": [
+            {
+              "title": "Define the function",
+              "text": "Python executes the `def add` block and creates the function object.",
+              "highlight": [
+                "def"
+              ]
+            },
+            {
+              "title": "Call the decorator",
+              "text": "Because of `@trace_call`, Python evaluates `trace_call(add)` right away, at definition time.",
+              "highlight": [
+                "dec"
+              ]
+            },
+            {
+              "title": "Receive the wrapper",
+              "text": "`trace_call` builds and returns `inner`. It keeps `func` alive through a closure.",
+              "highlight": [
+                "inner"
+              ]
+            },
+            {
+              "title": "Rebind the name",
+              "text": "The name `add` is now bound to `inner`, not to the original function.",
+              "highlight": [
+                "name"
+              ]
+            },
+            {
+              "title": "Use it",
+              "text": "`add(2, 3)` runs `inner(2, 3)`: it prints, then calls the original with the same arguments and returns its result.",
+              "highlight": [
+                "call",
+                "name"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "from functools import wraps\n\n\ndef trace_call(func):\n    @wraps(func)\n    def inner(*args, **kwargs):\n        print(f\"calling {func.__name__}\")\n        return func(*args, **kwargs)\n    return inner\n\n\n@trace_call                  # exactly the same as: add = trace_call(add)\ndef add(left, right):\n    \"\"\"Add two numbers.\"\"\"\n    return left + right\n\n\nprint(add(2, 3))             # prints \"calling add\", then 5\nprint(add.__name__, \"|\", add.__doc__)   # add | Add two numbers.",
+          "caption": "The repo's trace_call decorator, with a docstring added to show what @wraps preserves",
+          "file": "Interview_PREP/README.md"
+        },
+        {
+          "t": "md",
+          "text": "A decorator **with arguments** needs one more level: an outer function takes the arguments and returns the real decorator. `@repeat(3)` means `repeat(3)` is evaluated first, and its result decorates the function."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "from functools import wraps\n\n\ndef repeat(num_times):\n    def decorator(func):\n        @wraps(func)\n        def wrapper(*args, **kwargs):\n            result = None\n            for _ in range(num_times):\n                result = func(*args, **kwargs)\n            return result\n        return wrapper\n    return decorator\n\n\n@repeat(num_times=3)         # repeat(3) returns a decorator, which is applied to greet\ndef greet(name):\n    print(f\"Hello, {name}!\")\n    return name\n\n\ngreet(\"Alice\")               # prints three times\n\ndef greet2(name):\n    print(f\"Hi, {name}!\")\n\ngreet2 = repeat(2)(greet2)   # the manual form from the repo's InterviewLog\ngreet2(\"Bob\")",
+          "caption": "Decorator with an argument (the InterviewLog's repeat, with functools.wraps and a safe default for the result)",
+          "file": "Interview_PREP/InterviewLog.md"
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "text": "In `Interview_PREP/InterviewLog.md` the `repeat` example has no `functools.wraps`. I ran that version: the decorated function reports `__name__` as `wrapper` and loses its docstring. This matters in practice, for example Flask derives route endpoint names from `__name__`, so two undecorated-wrapper views collide. The README's own decorator examples do use `@wraps`; the fix is to do the same here.",
+          "title": "Verified weakness in the InterviewLog example"
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "def repeat(num_times):                      # the version in InterviewLog.md, no functools.wraps\n    def decorator_repeat(func):\n        def wrapper(*args, **kwargs):\n            for _ in range(num_times):\n                result = func(*args, **kwargs)\n            return result\n        return wrapper\n    return decorator_repeat\n\n@repeat(num_times=2)\ndef greet(name):\n    \"\"\"Greet someone.\"\"\"\n    return name\n\nprint(greet.__name__, greet.__doc__)        # wrapper None",
+          "caption": "The InterviewLog version without @wraps loses the function's identity"
+        },
+        {
+          "t": "reveal",
+          "prompt": "A decorator's wrapper calls `f(*a, **k)` after printing 'call', but has no `return` on that line. For `@log def add(a, b): return a + b`, what does `print(add(1, 2))` output?",
+          "hint": "Look at the last line of inner.",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "It prints `call` and then `None`. `inner` calls `f` but does not `return` its result, so every decorated function silently returns `None`. Write `return f(*a, **k)`."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "closures-lambdas",
+      "kind": "code",
+      "title": "Closures and lambdas",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "A **closure** is an inner function that remembers variables from the function that created it. The repo's `outer_function(10)` returns a function that adds 10. A **lambda** is a small anonymous function written as one expression; the repo shows `square = lambda x: x**2`."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "def outer_function(x):\n    def inner_function(y):\n        return x + y            # x is remembered from the enclosing call\n    return inner_function\n\nadd10 = outer_function(10)\nprint(add10(5))                 # 15\nprint(add10(add10(5)))          # 25\n\n# Late binding: the lambdas share one variable i, read when called.\nlate = [lambda: i for i in range(3)]\nprint([f() for f in late])      # [2, 2, 2]\n\n# Fix: bind the current value as a default argument.\nearly = [lambda i=i: i for i in range(3)]\nprint([f() for f in early])     # [0, 1, 2]\n\ndef counter():\n    count = 0\n    def inc():\n        nonlocal count          # without this, count += 1 raises UnboundLocalError\n        count += 1\n        return count\n    return inc\n\nc = counter()\nprint(c(), c(), c())            # 1 2 3",
+          "caption": "The repo's closure, plus the late-binding trap and nonlocal",
+          "file": "Interview_PREP/README.md"
+        },
+        {
+          "t": "expand",
+          "title": "Why the lambdas all return 2",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "The lambda does not copy `i`. It looks up `i` in the enclosing scope **when it is called**, by which time the loop has finished and `i` is 2. A default argument (`lambda i=i: i`) is evaluated when the lambda is created, so each one keeps its own value. The same behaviour affects closures created in any loop."
+            }
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "tip",
+          "text": "Assigning a lambda to a name (`square = lambda x: x**2`) works, but PEP 8 prefers a `def` there, because the function then has a real name in tracebacks. Lambdas shine as short inline arguments, such as `sorted(items, key=lambda p: p[1])`."
+        }
+      ]
+    },
+    {
+      "id": "exceptions-cm",
+      "kind": "example",
+      "title": "Exceptions and context managers",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "`try` runs code that might fail; `except` handles a specific error; `else` runs only when nothing failed; `finally` always runs. A **context manager** packages setup and cleanup for a `with` block: `with open(...) as file` closes the file even if the body raises."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import os\nimport tempfile\nfrom contextlib import contextmanager\n\n\ndef safe_div(a, b):\n    try:\n        result = a / b\n    except ZeroDivisionError:\n        print(\"cannot divide by zero\")\n        return None\n    else:                       # runs only if no exception happened\n        return result\n    finally:                    # always runs\n        print(\"division attempted\")\n\nprint(safe_div(10, 2))\nprint(safe_div(10, 0))\n\n\n@contextmanager\ndef opened(path, mode):\n    f = open(path, mode)\n    try:\n        yield f                 # the body of the with-block runs here\n    finally:\n        f.close()               # runs even if the body raised\n\npath = os.path.join(tempfile.mkdtemp(), \"example.txt\")\nwith opened(path, \"w\") as f:\n    f.write(\"hello\")\nwith open(path) as f:           # the repo's form: closes the file automatically\n    print(f.read())\nprint(f.closed)                 # True",
+          "caption": "try/except/else/finally and a custom context manager built with contextlib"
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "text": "The repo's `with open(\"example.txt\", \"r\")` example raises `FileNotFoundError` if the file is missing, since it is not wrapped in `try`. Catch specific exceptions (`FileNotFoundError`), not a bare `except:`, which also hides `KeyboardInterrupt`."
+        },
+        {
+          "t": "reveal",
+          "prompt": "What are the two methods a class needs to be used in a `with` statement?",
+          "hint": "Setup and cleanup.",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "`__enter__` (its return value is bound by `as`) and `__exit__(self, exc_type, exc, tb)`. If `__exit__` returns a truthy value the exception is suppressed; otherwise it propagates. `@contextmanager` builds both from one generator function."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "concurrency",
+      "kind": "concepts",
+      "title": "Concurrency, parallelism and the GIL",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The notes define the two ideas precisely. **Concurrency** is making progress on several tasks over overlapping periods; threads suit I/O-bound work, where a thread mostly waits. **Parallelism** is doing work at the same instant; processes bypass CPython's **GIL**, which lets only one thread run Python bytecode at a time, but cost serialization and start-up overhead."
+        },
+        {
+          "t": "compare",
+          "title": "Choosing a tool",
+          "columns": [
+            "Threads",
+            "Processes",
+            "asyncio"
+          ],
+          "rows": [
+            {
+              "label": "Best for",
+              "cells": [
+                "I/O-bound work (network, disk)",
+                "CPU-bound work",
+                "Many concurrent I/O tasks (thousands of sockets)"
+              ]
+            },
+            {
+              "label": "Runs Python in parallel?",
+              "cells": [
+                "No (GIL), except while waiting on I/O",
+                "Yes, one interpreter per process",
+                "No, a single thread with an event loop"
+              ]
+            },
+            {
+              "label": "Cost",
+              "cells": [
+                "Low; shared memory, needs locks",
+                "High; data is pickled between processes",
+                "Low, but code must use async/await"
+              ]
+            },
+            {
+              "label": "Standard API",
+              "cells": [
+                "ThreadPoolExecutor",
+                "ProcessPoolExecutor",
+                "asyncio"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import concurrent.futures\nimport time\n\n\ndef square(number):\n    return number * number\n\n\ndef slow_io(i):\n    time.sleep(0.2)             # stands in for a network or disk wait\n    return i\n\nwith concurrent.futures.ThreadPoolExecutor() as executor:\n    print(list(executor.map(square, range(5))))     # [0, 1, 4, 9, 16], order preserved\n\nstart = time.perf_counter()\nwith concurrent.futures.ThreadPoolExecutor(max_workers=5) as executor:\n    results = list(executor.map(slow_io, range(5)))\nelapsed = time.perf_counter() - start\nprint(results, \"finished in under 0.8s:\", elapsed < 0.8)   # 5 waits overlap: ~0.2s, not 1.0s\nassert elapsed < 0.8",
+          "caption": "The repo's thread pool, plus a timing check that I/O waits overlap"
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import concurrent.futures\n\n\ndef square(number):\n    return number * number\n\n\ndef cpu_heavy(n):\n    return sum(i * i for i in range(n))\n\n\nif __name__ == \"__main__\":           # required: spawn-based platforms re-import this file\n    with concurrent.futures.ProcessPoolExecutor() as executor:\n        print(list(executor.map(cpu_heavy, [10**6] * 4)))",
+          "caption": "A process pool needs the __main__ guard (not run here: the lesson runner executes snippets with python -c, where spawn cannot re-import the code)",
+          "run": false
+        },
+        {
+          "t": "expand",
+          "title": "The GIL in more detail",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "The GIL protects CPython's internal reference counts. It is released during blocking I/O and in many C extensions (for example NumPy operations), so threads can still overlap there. Pure-Python CPU loops in threads take turns and gain nothing. This describes the default CPython build; newer CPython releases offer an optional free-threaded build, so check the documentation of the interpreter you target."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mistakes",
+      "kind": "mistakes",
+      "title": "Common mistakes",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The recurring errors: decorators that drop the return value or the function's identity, reusing a consumed generator, closures in loops, and picking threads for CPU-bound work. See the interactive list."
+        }
+      ]
+    },
+    {
+      "id": "best-practices",
+      "kind": "best-practices",
+      "title": "Best practices",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "- Always use `functools.wraps` and `return func(*args, **kwargs)` in decorators.\n- Catch the narrowest exception you can handle; use `finally` or `with` for cleanup.\n- Prefer generators for single-pass pipelines; convert to a list only when you need one.\n- Do not use mutable default arguments (`def f(x, items=[])`); use `None` and create the list inside.\n- Measure before choosing threads, processes or asyncio.\n- Guard process-pool entry points with `if __name__ == \"__main__\":`."
+        }
+      ]
+    },
+    {
+      "id": "advanced",
+      "kind": "advanced",
+      "title": "Going deeper",
+      "level": "advanced",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "expand",
+          "title": "Generators as coroutines: send() and yield from",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "A generator can also receive values: `x = yield y` pauses and, on the next call, `gen.send(v)` makes the yield expression evaluate to `v`. `yield from other` delegates to a sub-generator. This machinery is what older asyncio code (and `async`/`await` today) is built on."
+            }
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "Memoisation with functools.lru_cache",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "`functools.lru_cache` is a decorator that stores results by argument. It is a ready-made example of a decorator with state, and a classic interview follow-up: *how would you write one?* A dict inside a closure keyed by the arguments, which must therefore be hashable."
+            }
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "Class-based decorators",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "Any callable can be a decorator. A class with `__init__(self, func)` and `__call__(self, *args, **kwargs)` can hold state (a call counter) as attributes instead of in a closure. Use `functools.update_wrapper(self, func)` to copy the metadata."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "related",
+      "kind": "related",
+      "title": "Related topics",
+      "level": "beginner",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Data structures such as the hash tables behind `dict` and `set` are covered in *Core Data Structures*. *Sanic: Async Routing and REST* builds on the async side of concurrency, and *Backend Interview Concepts* continues with the non-Python half of backend interviews."
+        }
+      ]
+    }
+  ],
+  "mistakes": [
+    {
+      "id": "m1",
+      "title": "A decorator that forgets to return",
+      "wrong": "Calling func(*args, **kwargs) inside the wrapper is enough.",
+      "why": "Without return, the wrapper returns None and the caller never sees the result.",
+      "fix": "Write return func(*args, **kwargs) and use functools.wraps."
+    },
+    {
+      "id": "m2",
+      "title": "Reusing a generator",
+      "wrong": "I can loop over the same generator twice.",
+      "why": "A generator is a one-shot iterator; the second loop sees nothing.",
+      "fix": "Recreate the generator, or build a list if you need several passes."
+    },
+    {
+      "id": "m3",
+      "title": "Closures and lambdas in a loop",
+      "wrong": "[lambda: i for i in range(3)] gives 0, 1, 2.",
+      "why": "All lambdas read the same variable i when called, so they return its final value.",
+      "fix": "Bind the value at creation: lambda i=i: i."
+    },
+    {
+      "id": "m4",
+      "title": "Threads for CPU-bound work",
+      "wrong": "More threads make a pure-Python number-crunching loop faster.",
+      "why": "With the GIL only one thread runs bytecode at a time, so CPU-bound threads just take turns.",
+      "fix": "Use ProcessPoolExecutor (or native code) for CPU-bound work; keep threads for I/O."
+    },
+    {
+      "id": "m5",
+      "title": "Mutable default arguments",
+      "wrong": "def add(x, items=[]) starts with a fresh list each call.",
+      "why": "The default is created once, when the function is defined, and shared by every call.",
+      "fix": "Use items=None and create the list inside the function."
+    }
+  ],
+  "quiz": [
+    {
+      "id": "q1",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "A list can be used as a dictionary key as long as it is not modified afterwards.",
+      "answer": false,
+      "explain": "Lists are unhashable regardless of what you do later, so using one as a key raises TypeError. Use a tuple instead.",
+      "hint": "Does Python check how you use the list, or what type it is?"
+    },
+    {
+      "id": "q2",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "What does the expression (x * x for x in range(10)) create?",
+      "options": [
+        "A list of ten squares",
+        "A tuple of ten squares",
+        "A generator object that produces squares on demand",
+        "A set of squares"
+      ],
+      "answer": 2,
+      "explain": "Parentheses around a comprehension make a generator expression, not a tuple. Values are computed lazily.",
+      "wrong": {
+        "0": "A list would need square brackets and would compute every value at once.",
+        "1": "There is no tuple comprehension in Python.",
+        "3": "A set comprehension uses curly braces."
+      },
+      "hint": "Look at the brackets and think about when values are computed."
+    },
+    {
+      "id": "q3",
+      "type": "mcq",
+      "kind": "code",
+      "difficulty": 2,
+      "prompt": "What does this print?",
+      "code": {
+        "lang": "python",
+        "code": "def make():\n    return [lambda: i for i in range(3)]\n\nprint([f() for f in make()])"
+      },
+      "options": [
+        "[0, 1, 2]",
+        "[2, 2, 2]",
+        "[0, 0, 0]",
+        "It raises an error"
+      ],
+      "answer": 1,
+      "explain": "The lambdas read i when called, after the loop has ended with i == 2.",
+      "wrong": {
+        "0": "That would need each lambda to capture its own value, e.g. lambda i=i: i.",
+        "2": "i is not reset to zero; it ends at 2.",
+        "3": "The code is valid; it only behaves surprisingly."
+      },
+      "hint": "When is i looked up: when the lambda is created or when it is called?"
+    },
+    {
+      "id": "q4",
+      "type": "mcq",
+      "kind": "debug",
+      "difficulty": 2,
+      "prompt": "This prints 'call' and then None instead of 3. What is the bug?",
+      "code": {
+        "lang": "python",
+        "code": "def log(func):\n    def inner(*args, **kwargs):\n        print('call')\n        func(*args, **kwargs)\n    return inner\n\n@log\ndef add(a, b):\n    return a + b\n\nprint(add(1, 2))"
+      },
+      "options": [
+        "@log must be placed after the def",
+        "inner must be defined outside log",
+        "*args and **kwargs cannot be forwarded",
+        "inner never returns the result of func, so the wrapper returns None"
+      ],
+      "answer": 3,
+      "explain": "The call to func happens, but its value is discarded. Use return func(*args, **kwargs).",
+      "wrong": {
+        "0": "The decorator line always goes directly above the def.",
+        "1": "Defining inner inside log is the normal closure pattern.",
+        "2": "Forwarding *args and **kwargs is exactly the correct way to pass everything on."
+      },
+      "hint": "Where does the value 3 go?"
+    },
+    {
+      "id": "q5",
+      "type": "multi",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "Which of these objects can be used as dictionary keys? Select all that apply.",
+      "options": [
+        "(1, 2)",
+        "[1, 2]",
+        "\"abc\"",
+        "{1, 2}",
+        "frozenset({1, 2})"
+      ],
+      "answer": [
+        0,
+        2,
+        4
+      ],
+      "explain": "Tuples of hashables, strings and frozensets are immutable and hashable. Lists and sets are mutable and unhashable.",
+      "wrong": {
+        "1": "Lists are mutable, so they are not hashable.",
+        "3": "A set is mutable; use frozenset for an immutable version."
+      },
+      "hint": "Which of them can change after creation?"
+    },
+    {
+      "id": "q6",
+      "type": "short",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "Which functools helper should you apply inside a decorator so the wrapped function keeps its __name__ and docstring?",
+      "accept": [
+        "wraps",
+        "functools.wraps"
+      ],
+      "modelAnswer": "functools.wraps (used as @wraps(func) on the wrapper).",
+      "explain": "wraps copies metadata such as __name__, __doc__ and __wrapped__ from the original function onto the wrapper.",
+      "hint": "The repo's decorators import it with from functools import ..."
+    },
+    {
+      "id": "q7",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 2,
+      "prompt": "A batch job resizes thousands of images with a pure-Python CPU-heavy function. It is slow in a ThreadPoolExecutor with 16 workers. What should you try first?",
+      "options": [
+        "Increase the thread count to 200",
+        "ProcessPoolExecutor, so work runs on several CPU cores",
+        "Wrap the function in a generator",
+        "Switch to asyncio with the same function"
+      ],
+      "answer": 1,
+      "explain": "CPU-bound pure-Python work is limited by the GIL in threads. Separate processes run in parallel on separate cores.",
+      "wrong": {
+        "0": "More threads still take turns holding the GIL.",
+        "2": "A generator changes how values are produced, not how many cores run.",
+        "3": "asyncio is for waiting on I/O, and one event loop runs on one thread."
+      },
+      "hint": "Which tool avoids the GIL?"
+    },
+    {
+      "id": "q8",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "The with statement closes the file even if an exception is raised inside the with block.",
+      "answer": true,
+      "explain": "The context manager's __exit__ runs on both normal and exceptional exit, so the file is closed either way.",
+      "hint": "Think of with as try/finally in one line."
+    },
+    {
+      "id": "q9",
+      "type": "mcq",
+      "kind": "code",
+      "difficulty": 3,
+      "prompt": "What happens when c() is called?",
+      "code": {
+        "lang": "python",
+        "code": "def counter():\n    count = 0\n    def inc():\n        count += 1\n        return count\n    return inc\n\nc = counter()\nc()"
+      },
+      "options": [
+        "It returns 1",
+        "It raises UnboundLocalError, because the assignment makes count local to inc",
+        "It returns 0",
+        "It raises TypeError"
+      ],
+      "answer": 1,
+      "explain": "Because inc assigns to count, Python treats count as a local variable of inc, which is read before it has a value. Declare nonlocal count.",
+      "wrong": {
+        "0": "That would be the result with nonlocal count.",
+        "2": "There is no path that returns 0.",
+        "3": "No operation here mixes incompatible types."
+      },
+      "hint": "What does an assignment inside a function do to the variable's scope?"
+    },
+    {
+      "id": "q10",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 3,
+      "prompt": "In the standard CPython build, what does the GIL imply for two threads running a pure-Python CPU-bound loop?",
+      "options": [
+        "They run in parallel on two cores",
+        "The interpreter raises an error",
+        "They take turns executing bytecode, so there is no speed-up",
+        "They run twice as fast because of time slicing"
+      ],
+      "answer": 2,
+      "explain": "Only one thread executes Python bytecode at a time. The threads interleave, so the total time is about the same, or slightly worse, as running them one after the other.",
+      "wrong": {
+        "0": "That is what the GIL prevents for pure-Python code.",
+        "1": "Nothing is raised; the code is simply not parallel.",
+        "3": "Interleaving does not add computing capacity."
+      },
+      "hint": "Think about what a lock around bytecode execution allows."
+    }
+  ],
+  "exercises": [
+    {
+      "id": "e1",
+      "title": "A Fibonacci generator",
+      "difficulty": 1,
+      "kind": "implementation",
+      "objective": "Write a generator function with yield and consume part of an endless sequence.",
+      "concepts": [
+        "generators",
+        "yield",
+        "itertools.islice"
+      ],
+      "statement": "Write `fib()` that yields the Fibonacci numbers 0, 1, 1, 2, 3, ... forever. Use `itertools.islice` to print the first 10 without building an infinite list.",
+      "starter": {
+        "lang": "python",
+        "code": "from itertools import islice\n\ndef fib():\n    # your code here\n    pass\n\nprint(list(islice(fib(), 10)))"
+      },
+      "hints": [
+        "Keep two variables, a and b.",
+        "Use `while True:` and yield inside it.",
+        "After yielding a, update with a, b = b, a + b."
+      ],
+      "expected": "[0, 1, 1, 2, 3, 5, 8, 13, 21, 34]",
+      "checklist": [
+        "fib is a generator (uses yield)",
+        "It never ends by itself",
+        "islice limits the output"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "from itertools import islice\n\ndef fib():\n    a, b = 0, 1\n    while True:\n        yield a\n        a, b = b, a + b\n\nresult = list(islice(fib(), 10))\nassert result == [0, 1, 1, 2, 3, 5, 8, 13, 21, 34]\nprint(result)"
+        }
+      ],
+      "explanation": "Each yield pauses the function with a and b preserved; the next request resumes after the yield. islice stops asking after ten values.",
+      "extra": "Make fib accept an optional limit and stop with return when reached."
+    },
+    {
+      "id": "e2",
+      "title": "Fix the broken timing decorator",
+      "difficulty": 2,
+      "kind": "debug",
+      "objective": "Find the faults in a decorator you did not write.",
+      "concepts": [
+        "decorators",
+        "functools.wraps",
+        "return values"
+      ],
+      "statement": "This `timed` decorator is meant to print how long a function took and keep the function's name and result. It has two faults. Find and fix them, then show that `slow_add.__name__ == 'slow_add'` and the result is returned.",
+      "starter": {
+        "lang": "python",
+        "code": "import time\n\ndef timed(func):\n    def wrapper(*args, **kwargs):\n        start = time.perf_counter()\n        func(*args, **kwargs)\n        print(f'{func.__name__} took {time.perf_counter() - start:.4f}s')\n    return wrapper\n\n@timed\ndef slow_add(a, b):\n    return a + b"
+      },
+      "hints": [
+        "What does print(slow_add(1, 2)) show today?",
+        "Check slow_add.__name__.",
+        "Two imports/lines are missing or wrong: one return, one decorator."
+      ],
+      "expected": "slow_add(1, 2) returns 3 and slow_add.__name__ is 'slow_add'.",
+      "checklist": [
+        "The wrapper returns the function result",
+        "functools.wraps is applied",
+        "I tested the return value and __name__"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import time\nfrom functools import wraps\n\ndef timed(func):\n    @wraps(func)\n    def wrapper(*args, **kwargs):\n        start = time.perf_counter()\n        try:\n            return func(*args, **kwargs)\n        finally:\n            print(f'{func.__name__} took {time.perf_counter() - start:.4f}s')\n    return wrapper\n\n@timed\ndef slow_add(a, b):\n    return a + b\n\nassert slow_add(1, 2) == 3\nassert slow_add.__name__ == 'slow_add'"
+        }
+      ],
+      "explanation": "The original discarded the return value and lost the metadata. Putting the print in `finally` also reports the time when the function raises.",
+      "extra": "Turn it into `timed(label)` that prefixes the message with a label."
+    },
+    {
+      "id": "e3",
+      "title": "Retry decorator and timer context manager",
+      "difficulty": 3,
+      "kind": "design",
+      "objective": "Combine parameterised decorators, closures and context managers in a realistic utility.",
+      "concepts": [
+        "parameterised decorators",
+        "exceptions",
+        "context managers"
+      ],
+      "statement": "Design `retry(times, exceptions)`, a decorator that calls the function up to `times` times, retrying only when one of `exceptions` is raised and re-raising the last error if all attempts fail. Then write a `timer()` context manager (using `contextlib.contextmanager`) that yields a dict and stores the elapsed seconds in `info['seconds']` on exit. Test with a function that fails twice and then succeeds.",
+      "starter": {
+        "lang": "python",
+        "code": "from contextlib import contextmanager\nimport time\nfrom functools import wraps\n\ndef retry(times, exceptions):\n    pass\n\n@contextmanager\ndef timer():\n    pass"
+      },
+      "hints": [
+        "retry needs three nested functions.",
+        "Loop with for attempt in range(times); re-raise on the last attempt.",
+        "In timer, record the start, yield the dict, set seconds in finally."
+      ],
+      "expected": "The flaky function succeeds on the third call; calls == 3; timer stores a non-negative number.",
+      "checklist": [
+        "Only the listed exceptions are retried",
+        "The last exception is re-raised after the final attempt",
+        "wraps is used",
+        "timer records time even if the block raises"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "from contextlib import contextmanager\nimport time\nfrom functools import wraps\n\ndef retry(times, exceptions):\n    def decorator(func):\n        @wraps(func)\n        def wrapper(*args, **kwargs):\n            for attempt in range(1, times + 1):\n                try:\n                    return func(*args, **kwargs)\n                except exceptions:\n                    if attempt == times:\n                        raise\n        return wrapper\n    return decorator\n\n@contextmanager\ndef timer():\n    info = {}\n    start = time.perf_counter()\n    try:\n        yield info\n    finally:\n        info['seconds'] = time.perf_counter() - start\n\ncalls = 0\n\n@retry(times=3, exceptions=(ConnectionError,))\ndef flaky():\n    global calls\n    calls += 1\n    if calls < 3:\n        raise ConnectionError('try again')\n    return 'ok'\n\nwith timer() as t:\n    assert flaky() == 'ok'\nassert calls == 3 and t['seconds'] >= 0\n\n@retry(times=2, exceptions=(ValueError,))\ndef always_bad():\n    raise ValueError('nope')\n\ntry:\n    always_bad()\nexcept ValueError as exc:\n    print('gave up:', exc)\nprint('ok')"
+        }
+      ],
+      "explanation": "The three levels are: retry(args) returns decorator(func) returns wrapper(call). Re-raising on the final attempt keeps the original traceback. A real version would also sleep with a back-off between attempts.",
+      "extra": "Add exponential back-off (sleep 0.1, 0.2, 0.4 ...) and make the sleep function injectable so tests do not wait."
+    }
+  ],
+  "interview": [
+    {
+      "id": "i1",
+      "level": 1,
+      "type": "conceptual",
+      "question": "What is the difference between a tuple, a list and a set? Why can't a list be a dictionary key?",
+      "hint": "Mutability and hashing.",
+      "answer": "A **list** is a mutable ordered sequence; a **tuple** is an immutable ordered sequence; a **set** is a mutable collection of unique, unordered items. Dictionary keys must be **hashable**: the hash must not change during the object's lifetime. A list can change, so Python refuses to hash it and raises `TypeError`. A tuple of hashable items can be a key, for example `{(0, 0): 'start'}`.",
+      "keyPoints": [
+        "Tuple immutable, list mutable",
+        "Set removes duplicates and has fast membership tests",
+        "Hashable means a stable hash",
+        "Use a tuple or frozenset where an immutable key is needed"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Lists cannot be keys because they are slow.",
+          "why": "The reason is mutability: a changed list would hash differently and the dict could not find the entry."
+        }
+      ],
+      "followups": [
+        {
+          "q": "Is every tuple hashable?",
+          "a": "No. A tuple containing a list, such as ([1], 2), is not hashable because hashing needs every item to be hashable."
+        },
+        {
+          "q": "What is the time complexity of x in a set versus a list?",
+          "a": "Average O(1) for a set (hash lookup) and O(n) for a list."
+        }
+      ]
+    },
+    {
+      "id": "i2",
+      "level": 1,
+      "type": "coding",
+      "question": "Write a decorator that repeats a function n times. Then show the equivalent without @ syntax.",
+      "hint": "A decorator with an argument has three levels.",
+      "answer": "```python\nfrom functools import wraps\n\ndef repeat(n):\n    def decorator(func):\n        @wraps(func)\n        def wrapper(*args, **kwargs):\n            result = None\n            for _ in range(n):\n                result = func(*args, **kwargs)\n            return result\n        return wrapper\n    return decorator\n\n@repeat(3)\ndef greet(name): ...\n\n# same as:\ngreet = repeat(3)(greet)\n```\n`repeat(3)` runs first and returns the decorator, which then wraps `greet`.",
+      "keyPoints": [
+        "Three nested functions",
+        "@repeat(3) means repeat(3)(greet)",
+        "Use functools.wraps",
+        "Return the wrapped function's result"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Writing @repeat without arguments and reading n from a global.",
+          "why": "A global makes the decorator non-reusable and hides the configuration."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What happens if you forget to return the inner function?",
+          "a": "The name is rebound to None, and calling the decorated function raises TypeError: 'NoneType' object is not callable."
+        },
+        {
+          "q": "What does functools.wraps do?",
+          "a": "It copies __name__, __doc__ and other metadata from the original function onto the wrapper."
+        }
+      ]
+    },
+    {
+      "id": "i3",
+      "level": 2,
+      "type": "conceptual",
+      "question": "What is the difference between a list comprehension and a generator expression, and when would you choose each?",
+      "hint": "When are values computed, and how many passes do you need?",
+      "answer": "A list comprehension computes all items immediately and stores them in memory, so you can index, take `len()` and iterate repeatedly. A generator expression computes each item when requested, uses constant memory, and can be consumed only once. Choose a generator for streaming over big or unbounded data (`sum(x*x for x in data)`), and a list when you need random access or several passes.",
+      "keyPoints": [
+        "Eager versus lazy evaluation",
+        "Generators use O(1) memory",
+        "Generators are exhausted after one pass",
+        "StopIteration signals the end"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Generators are always faster.",
+          "why": "They save memory, but per-item overhead can make them slower than a list for small data."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How do you write a generator as a function?",
+          "a": "Use yield inside the function body; calling the function returns a generator object without running the body."
+        },
+        {
+          "q": "What does yield from do?",
+          "a": "It delegates to another iterable, yielding each of its values in turn."
+        }
+      ]
+    },
+    {
+      "id": "i4",
+      "level": 2,
+      "type": "conceptual",
+      "question": "Explain the GIL. For a CPU-bound task, an I/O-bound task and a task with thousands of sockets, what would you use?",
+      "hint": "Concurrency is not parallelism.",
+      "answer": "The GIL is a lock in standard CPython that lets one thread execute Python bytecode at a time. It is released while a thread waits for I/O, so:\n\n- **I/O-bound:** threads (`ThreadPoolExecutor`) work well.\n- **CPU-bound pure Python:** processes (`ProcessPoolExecutor`) for real parallelism, accepting pickling and start-up cost.\n- **Thousands of connections:** `asyncio`, a single-threaded event loop with very low per-task cost.\n\nNative extensions such as NumPy often release the GIL, so threads can help with them too.",
+      "keyPoints": [
+        "One thread runs bytecode at a time",
+        "Released during blocking I/O",
+        "Processes for CPU parallelism",
+        "asyncio for many concurrent I/O tasks"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Threads in Python are useless.",
+          "why": "They are useful for I/O-bound work and for code that releases the GIL."
+        }
+      ],
+      "followups": [
+        {
+          "q": "Why does ProcessPoolExecutor need if __name__ == '__main__'?",
+          "a": "On spawn-based platforms each worker re-imports the main module; without the guard it would start new pools recursively."
+        },
+        {
+          "q": "What is the cost of using processes?",
+          "a": "Arguments and results are pickled and copied between processes, and each process has start-up and memory overhead."
+        }
+      ]
+    },
+    {
+      "id": "i5",
+      "level": 2,
+      "type": "debugging",
+      "question": "This returns [2, 2, 2]. Why, and how do you fix it? `fs = [lambda: i for i in range(3)]; print([f() for f in fs])`",
+      "hint": "Late binding.",
+      "answer": "Closures capture the **variable**, not its value. All three lambdas refer to the same `i`, which is 2 when they are finally called. Fix by binding at creation time with a default argument, `lambda i=i: i`, or with `functools.partial`, or by building the closures in a helper function that takes `i` as a parameter.",
+      "keyPoints": [
+        "Closures capture variables, not values",
+        "Lookup happens at call time",
+        "Default argument binds immediately",
+        "A factory function also creates a new scope"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Use a global counter to remember each value.",
+          "why": "That reintroduces shared state; the problem is the shared variable."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How would you change a closure's captured variable from the inner function?",
+          "a": "Declare it nonlocal in the inner function before assigning to it."
+        }
+      ]
+    },
+    {
+      "id": "i6",
+      "level": 3,
+      "type": "scenario",
+      "question": "After adding a logging decorator to two Flask view functions, the app fails at startup complaining about an existing endpoint. What happened and how do you fix it?",
+      "hint": "What name does Flask use for a view by default?",
+      "answer": "Flask registers each view under its function's `__name__` by default. Without `functools.wraps`, both decorated views are the same inner function named `wrapper`, so they get the same endpoint name and Flask reports that a view function is overwriting an existing endpoint. Applying `@wraps(func)` in the decorator gives each view its original name. (This is how Flask commonly behaves; confirm the exact message in your Flask version.)",
+      "keyPoints": [
+        "Flask derives endpoint names from __name__",
+        "Unwrapped decorators rename every view 'wrapper'",
+        "@wraps preserves the name and docstring",
+        "Alternatively pass endpoint= explicitly"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Rename the views manually.",
+          "why": "It works once but every future decorated view hits the same trap; fix the decorator."
+        }
+      ],
+      "followups": [
+        {
+          "q": "Where should a login-required decorator sit relative to @app.route?",
+          "a": "Below @app.route, so the route registers the already-wrapped function."
+        }
+      ]
+    }
+  ],
+  "flashcards": [
+    {
+      "id": "f1",
+      "kind": "definition",
+      "front": "Hashable",
+      "back": "An object whose hash never changes during its lifetime, so it can be a dict key or set member. Lists, sets and dicts are not."
+    },
+    {
+      "id": "f2",
+      "kind": "concept",
+      "front": "What does @dec above def f do?",
+      "back": "It is shorthand for f = dec(f) executed at definition time."
+    },
+    {
+      "id": "f3",
+      "kind": "concept",
+      "front": "Three levels of a decorator with arguments?",
+      "back": "outer(args) returns decorator(func) returns wrapper(*a, **k)."
+    },
+    {
+      "id": "f4",
+      "kind": "concept",
+      "front": "Why use functools.wraps?",
+      "back": "It keeps the original function's __name__ and __doc__ on the wrapper."
+    },
+    {
+      "id": "f5",
+      "kind": "concept",
+      "front": "List comprehension vs generator expression?",
+      "back": "List: eager, stored, reusable. Generator: lazy, constant memory, one pass."
+    },
+    {
+      "id": "f6",
+      "kind": "concept",
+      "front": "What does nonlocal do?",
+      "back": "Lets an inner function assign to a variable of the enclosing function instead of creating a local one."
+    },
+    {
+      "id": "f7",
+      "kind": "concept",
+      "front": "try / except / else / finally",
+      "back": "else runs only if no exception occurred; finally always runs."
+    },
+    {
+      "id": "f8",
+      "kind": "definition",
+      "front": "GIL",
+      "back": "A lock in standard CPython: one thread executes Python bytecode at a time. Released during blocking I/O."
+    },
+    {
+      "id": "f9",
+      "kind": "concept",
+      "front": "Threads, processes or asyncio?",
+      "back": "I/O-bound: threads. CPU-bound: processes. Many concurrent connections: asyncio."
+    },
+    {
+      "id": "f10",
+      "kind": "concept",
+      "front": "Why is lambda: i in a loop a trap?",
+      "back": "The lambda looks up i when called, so all see the final value. Use lambda i=i: i."
+    }
+  ]
+}

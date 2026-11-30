@@ -1,0 +1,333 @@
+{
+  "id": "sanic-async-apis",
+  "summary": "Understand async/await, then build Sanic routes: HTTP methods, handlers, class-based views, path parameters, versioning, virtual hosts, static files and streaming.",
+  "minutes": 40,
+  "tags": ["sanic", "asyncio", "async/await", "routing", "rest", "class-based views"],
+  "sources": [
+    { "path": "Sanic_Learnings/README.md", "note": "Routing, HTTP methods, method safety, RESTful design, CBVs, OPTIONS/HEAD, path params, versioning, virtual hosts, static and streaming" },
+    { "path": "Sanic_Learnings/code_async_def.py", "note": "async def / await example" },
+    { "path": "Sanic_Learnings/code_for_CBVs_endpoints.py", "note": "HTTPMethodView with attach and uri" },
+    { "path": "Sanic_Learnings/code_for_server.py", "note": "POST handler that echoes request head and body" }
+  ],
+  "recap": {
+    "summary": "Async code lets one thread serve many waiting requests by switching at await points. Sanic is an async web framework: a route is a URI path plus HTTP methods, bound to an async handler (function or HTTPMethodView class), with typed path parameters, blueprints, versioning and static serving.",
+    "keyPoints": [
+      "Calling an async def function returns a coroutine; it only runs when awaited or passed to asyncio.run.",
+      "await only yields control while waiting on I/O; blocking calls such as time.sleep freeze every request.",
+      "A Sanic route needs a URI path and HTTP methods; shorthands are @app.get, @app.post and so on.",
+      "Safe methods are GET, HEAD and OPTIONS; POST, PUT, PATCH and DELETE change state.",
+      "Sanic reads the body only for POST, PUT and PATCH unless you set ignore_body=False (for example on DELETE).",
+      "Path parameters identify the resource, query parameters filter/sort, the body carries everything else.",
+      "Typed path params (int, uuid, ymd, ...) are converted before the handler runs.",
+      "Stacked route decorators need explicit name= values in current Sanic or startup fails."
+    ],
+    "definitions": [
+      { "term": "Coroutine", "meaning": "The object returned by calling an async def function; it runs only when awaited or scheduled on an event loop." },
+      { "term": "Event loop", "meaning": "The scheduler that runs coroutines and resumes each one when the thing it awaited is ready." },
+      { "term": "Route", "meaning": "A rule that sends requests matching a URI path and HTTP method to a handler." },
+      { "term": "Blueprint", "meaning": "A group of routes with a shared URL prefix and options that is attached to the app." },
+      { "term": "Safe method", "meaning": "An HTTP method that only reads state: GET, HEAD, OPTIONS." }
+    ]
+  },
+  "sections": [
+    {
+      "id": "intro", "kind": "intro", "title": "What is Sanic?", "level": "intermediate", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "**Sanic** is a Python web framework built on `async`/`await`. The repo's `Sanic_Learnings/README.md` covers how to route HTTP requests: which methods a handler accepts, how to read data from the path, how to organise a REST API and how to serve static files.\n\nThe README calls Sanic a *frontline* server: it can face the internet directly, without a reverse proxy, though that is a design choice you should weigh." },
+        { "t": "callout", "tone": "note", "title": "How to read this lesson", "text": "Sections marked *repo* follow the repository notes. Sections marked *supplement* add background, such as how the event loop works. Where I tested the README code against Sanic 25.3.0, I say so; several snippets need small fixes." }
+      ]
+    },
+    {
+      "id": "async-basics", "kind": "concepts", "title": "async and await first", "level": "intermediate", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "A normal function runs to the end before the caller continues. An `async def` function can **pause** at an `await` and let other work run while it waits for something slow, like a database or network reply. All of that happens in one thread, managed by the **event loop**.\n\nCalling `async def f()` does not run it: it returns a **coroutine** object. You must `await` it (inside another async function) or run it with `asyncio.run(...)`." },
+        { "t": "callout", "tone": "warn", "title": "Check the repo code: code_async_def.py never runs the coroutine", "text": "`Sanic_Learnings/code_async_def.py` ends with a bare call, `slow_operation()`. Running it prints `RuntimeWarning: coroutine 'slow_operation' was never awaited` and the `>> 123` line is never printed. The call must be `asyncio.run(slow_operation())`." },
+        { "t": "code", "lang": "python", "caption": "The repo's example, corrected so it runs (sleep shortened to 0.1 s)", "file": "Sanic_Learnings/code_async_def.py", "code": "import asyncio\n\nasync def get_value():\n    await asyncio.sleep(0.1)\n    return 123\n\nasync def slow_operation():\n    value = await get_value()\n    print(\">>\", value)\n\nasyncio.run(slow_operation())  # prints: >> 123" },
+        { "t": "reveal", "prompt": "Three tasks each wait 0.2 s. How long does `await asyncio.gather(a, b, c)` take, compared with awaiting them one after another?", "hint": "While one task waits, the loop can run the others.", "blocks": [
+          { "t": "md", "text": "About 0.2 s with `gather` (the waits overlap), versus about 0.6 s one after another. This overlap of *waiting* is why async servers handle many connections: each request spends most of its time waiting for I/O." },
+          { "t": "code", "lang": "python", "code": "import asyncio, time\n\nasync def fetch(name, delay):\n    await asyncio.sleep(delay)\n    return f\"{name} done\"\n\nasync def main():\n    start = time.perf_counter()\n    results = await asyncio.gather(fetch(\"a\", 0.2), fetch(\"b\", 0.2), fetch(\"c\", 0.2))\n    elapsed = time.perf_counter() - start\n    print(results)\n    print(\"concurrent:\", elapsed < 0.5)\n\nasyncio.run(main())" }
+        ] }
+      ]
+    },
+    {
+      "id": "why", "kind": "why", "title": "Why async APIs?", "level": "intermediate", "origin": "supplement",
+      "blocks": [
+        { "t": "md", "text": "- **I/O-bound workloads:** API servers mostly wait on databases and other services. Async lets one process juggle thousands of waiting requests without a thread per request.\n- **Not magic:** CPU-heavy work, or a blocking call such as `time.sleep()` or a synchronous database driver inside a handler, blocks the event loop and stalls *every* request.\n- **Interviews:** expect questions on async vs threads, the event loop and why blocking calls are dangerous." }
+      ]
+    },
+    {
+      "id": "routes", "kind": "how", "title": "Routes, methods and handlers", "level": "beginner", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "The README defines a **route** as instructions that send incoming HTTP requests to a route handler. It has two parts: a URI path and HTTP methods. The handler is an `async def` that receives the `Request` and returns a response." },
+        { "t": "stepper", "title": "What happens to a request", "diagram": {
+          "direction": "LR",
+          "nodes": [
+            { "id": "client", "label": "Client", "detail": "Sends, for example, GET /characters/george.", "group": "client" },
+            { "id": "mw", "label": "Request middleware", "detail": "Runs first (@app.on_request). It can return a response and stop the request here.", "group": "pipeline" },
+            { "id": "router", "label": "Router", "detail": "Matches the path and method to a route, and converts typed path parameters.", "group": "pipeline" },
+            { "id": "handler", "label": "Handler", "detail": "Your async function. It returns a response object such as text() or json().", "group": "app" },
+            { "id": "resp", "label": "Response", "detail": "Sent back to the client; unmatched path gives 404, wrong method gives 405.", "group": "client" }
+          ],
+          "edges": [["client", "mw", "request"], ["mw", "router", "continue"], ["router", "handler", "match"], ["handler", "resp", "return"], ["resp", "client", "HTTP"]]
+        }, "steps": [
+          { "title": "Request arrives", "text": "The client sends a method and path.", "highlight": ["client"] },
+          { "title": "Middleware", "text": "Request middleware may inspect or even answer the request. The README uses this to hijack the CONNECT method.", "highlight": ["mw"] },
+          { "title": "Routing", "text": "The router finds the route by path and method. No path match gives 404; a path with the wrong method gives 405 (I observed this on Sanic 25.3.0).", "highlight": ["router"] },
+          { "title": "Handler runs", "text": "Your async handler runs and returns a response.", "highlight": ["handler", "resp"] }
+        ] },
+        { "t": "tabs", "tabs": [
+          { "label": "Shorthand", "blocks": [
+            { "t": "code", "lang": "python", "run": false, "code": "from sanic import Sanic\nfrom sanic.response import text\n\napp = Sanic(\"Demo\")\n\n@app.get(\"/my/stuff\")\nasync def stuff_handler(request):\n    return text(\"Hello\")" }
+          ] },
+          { "label": "route()", "blocks": [
+            { "t": "code", "lang": "python", "run": false, "code": "@app.route(\"/my/stuff\", methods=[\"GET\", \"HEAD\"])\nasync def stuff_handler(request):\n    return text(\"Hello\")" }
+          ] },
+          { "label": "add_route()", "blocks": [
+            { "t": "code", "lang": "python", "run": false, "code": "async def stuff_handler(request):\n    return text(\"Hello\")\n\napp.add_route(stuff_handler, \"/my/stuff\", methods=[\"GET\", \"HEAD\"])" }
+          ] }
+        ] },
+        { "t": "callout", "tone": "warn", "title": "Check the repo note: stacked routes fail on current Sanic", "text": "The README's \"Using Stacked Route\" example puts `@app.head(\"/my/stuff\")` above `@app.get(\"/my/stuff\")` on one function. On Sanic 25.3.0 this stops the server at startup with `Duplicate route names detected: ... You should rename one or more of them explicitly by using the name param`. Duplicate names have been rejected since Sanic 23.3 (per the error message's link). Fix: give each decorator a `name=`, or use `methods=[\"GET\", \"HEAD\"]` on one `@app.route`. The README's \"different responses for different HTTP methods\" example (stacked `@app.options` and `@app.post`) has the same problem." }
+      ]
+    },
+    {
+      "id": "method-safety", "kind": "concepts", "title": "Method safety and the request body", "level": "beginner", "origin": "repo",
+      "blocks": [
+        { "t": "image", "src": "Sanic_Learnings/Images/HTTP_methods.jpg", "alt": "Table of HTTP methods from the Sanic notes", "caption": "HTTP methods overview used in the repo notes" },
+        { "t": "compare", "title": "Safe vs unsafe methods (README)", "columns": ["Safe", "Unsafe"], "rows": [
+          { "label": "Methods", "cells": ["GET, HEAD, OPTIONS", "POST, PUT, PATCH, DELETE"] },
+          { "label": "Purpose", "cells": ["Ask the server for information", "Change state on the server"] },
+          { "label": "Body read by Sanic?", "cells": ["No, Sanic stops after the headers", "Yes for POST, PUT, PATCH; DELETE only with `ignore_body=False`"] },
+          { "label": "Rule of thumb", "cells": ["Never change data in a GET", "Use these when the user intends a change"] }
+        ] },
+        { "t": "code", "lang": "python", "run": false, "caption": "A DELETE that reads a body. The README snippet is missing `def`; this is the fixed form.", "code": "@app.delete(\"/\", ignore_body=False)\nasync def delete_something(request: Request):\n    await delete_something_using_request(request.body)" },
+        { "t": "callout", "tone": "warn", "title": "Check the repo note: syntax errors in the README", "text": "The README writes `async delete_something(request: Request):` (no `def`) and, in the path-parameter example, `print text(f\"Hello {name}\")`, which is Python 2 syntax. Both are SyntaxErrors in Python 3. Use `async def` and `return text(...)`. Also `from sanic import Blueprint, Request, HttpMethodView` fails on Sanic 25.3.0 (`cannot import name 'HttpMethodView'`); import `HTTPMethodView` from `sanic.views`, as the repo's `code_for_CBVs_endpoints.py` does." }
+      ]
+    },
+    {
+      "id": "cbv-rest", "kind": "example", "title": "RESTful routes with Blueprints and CBVs", "level": "intermediate", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "A **Blueprint** groups routes under a URL prefix. The README maps the REST verbs onto a profile resource: collection routes (`\"\"`) and single-item routes (`\"/<username>\"`)." },
+        { "t": "compare", "title": "REST routes from the README's profile example", "columns": ["Handler", "Meaning"], "rows": [
+          { "label": "GET /profile", "cells": ["`fetch_all_profiles`", "List all profiles"] },
+          { "label": "POST /profile", "cells": ["`create_new_profile`", "Create a profile"] },
+          { "label": "GET /profile/<username>", "cells": ["`fetch_single_profile`", "Read one"] },
+          { "label": "PUT /profile/<username>", "cells": ["`replace_profile`", "Replace the whole profile"] },
+          { "label": "PATCH /profile/<username>", "cells": ["`update_profile`", "Change part of it"] },
+          { "label": "DELETE /profile/<username>", "cells": ["`delete_profile`", "Remove it"] }
+        ] },
+        { "t": "md", "text": "Repeating `@bp.get`, `@bp.put`... for every path invites drift (the README cites the DRY principle). A **class-based view** (`HTTPMethodView`) puts all methods of one path in one class. The real file in the repo:" },
+        { "t": "code", "lang": "python", "run": false, "file": "Sanic_Learnings/code_for_CBVs_endpoints.py", "code": "from sanic import Sanic, Request\nfrom sanic.response import text\nfrom sanic.views import HTTPMethodView\n\napp = Sanic(\"CBVs\")\n\nclass SingleProfileView(HTTPMethodView, attach=app, uri=\"/<username>\"):\n  async def get(self,request: Request, username: str):\n    return text(\"I am get method\")\n\n  async def delete(self,request: Request, username: str):\n    return text(\"I am delete method\")\n\nif __name__ == '__main__':\n  app.run()" },
+        { "t": "callout", "tone": "note", "title": "I tested this", "text": "On Sanic 25.3.0 this class works: `GET /bob` returns the get text and `DELETE /bob` the delete text. A method the class does not define, such as POST, returns 405. A HEAD request also returns 405 with `Allow: DELETE, GET`, so a CBV needs its own `head` method (the README's `StuffHandler` delegates `head` to `get`). Note the README's CBV examples omit `self`; methods on a class must take `self`." },
+        { "t": "reveal", "prompt": "Why does the README say PUT vs PATCH are separate handlers (`replace_profile` and `update_profile`)?", "hint": "Think about what happens to fields you do not send.", "blocks": [
+          { "t": "md", "text": "PUT *replaces* the whole resource with what you send, so missing fields are cleared or defaulted. PATCH changes only the fields you send. PUT is also idempotent: sending it twice leaves the same final state." }
+        ] }
+      ]
+    },
+    {
+      "id": "path-params", "kind": "code", "title": "Path parameters, query parameters and body", "level": "intermediate", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "The README's rule of thumb:\n\n- **Path parameters:** describe *which resource* (`/characters/george`).\n- **Query parameters:** filter, search or sort (`/characters?count=10&name=george`).\n- **Request body:** everything else." },
+        { "t": "tabs", "tabs": [
+          { "label": "Typed params", "blocks": [
+            { "t": "code", "lang": "python", "run": false, "code": "@app.get(\"/characters/<name>\")\nasync def profile(request: Request, name: str):\n    return text(f\"Hello {name}\")\n\n@app.get(\"/messages/<message_id:int>\")\nasync def message_details(request: Request, message_id: int):\n    return text(f\"{type(message_id).__name__}\")   # int" },
+            { "t": "md", "text": "Sanic's built-in types per the README: `str`, `slug`, `int`, `float`, `alpha`, `path`, `ymd`, `uuid`. I verified that `<d:ymd>` hands the handler a `datetime.date`, that `/m/5` matches `<mid:int>` and that `/m/x` returns 404." }
+          ] },
+          { "label": "Choices", "blocks": [
+            { "t": "code", "lang": "python", "run": false, "code": "@app.get(\"/icecream/<flavor:vanilla|chocolate>\")\nasync def get_flavor(request: Request, flavor: str):\n    return text(f\"You chose {flavor}\")" },
+            { "t": "md", "text": "Tested: `/icecream/vanilla` returns 200, `/icecream/mint` returns 404, because the route does not match." }
+          ] },
+          { "label": "Regex", "blocks": [
+            { "t": "code", "lang": "python", "run": false, "code": "IP_ADDRESS_PATTERN = (\n    r\"(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\\.){3}\"\n    r\"(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\"\n)\n\n@app.get(f\"/<ip:{IP_ADDRESS_PATTERN}>\")\nasync def get_ip_details(request: Request, ip: str):\n    return text(f\"type={type(ip)} {ip=}\")" }
+          ] }
+        ] },
+        { "t": "md", "text": "Inside a handler, read query parameters with `request.args` (for example `request.args.get(\"count\")`; I am noting this from general Sanic knowledge, the repo notes only describe the concept) and the body with `request.body` or `request.json`." }
+      ]
+    },
+    {
+      "id": "options-head", "kind": "advanced", "title": "OPTIONS, HEAD and unusual methods", "level": "advanced", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "The README recommends supporting `OPTIONS` and `HEAD` on every endpoint where it makes sense, and shows a `before_server_start` listener that loops over `app.router.groups` and adds a handler for each route group that lacks OPTIONS. It also shows two ways to support `CONNECT`, which Sanic does not allow out of the box:" },
+        { "t": "compare", "title": "Two ways to handle CONNECT", "columns": ["Middleware hijack", "Extend ALLOWED_METHODS"], "rows": [
+          { "label": "How", "cells": ["`@app.on_request` returns a response when `request.method == \"CONNECT\"`", "Append \"CONNECT\" to `app.router.ALLOWED_METHODS`, then register a normal route"] },
+          { "label": "Why it works", "cells": ["Returning from middleware ends the lifecycle before the router can 404", "The router now accepts the method"] },
+          { "label": "Caution", "cells": ["Runs on every request", "Must be done right after `app = Sanic(...)`, before registering handlers"] }
+        ] },
+        { "t": "expand", "title": "Why API versioning and virtual hosts exist", "blocks": [
+          { "t": "md", "text": "**Versioning:** `Blueprint(\"characters\", version=1, url_prefix=\"/characters\")` serves `/v1/characters` (I verified the path). `Blueprint.group(bp1, bp2, bp3, version_prefix=\"/api/v\")` changes the prefix.\n\n**Virtual hosts:** one deployment can serve several domains. The README branches on `request.headers[\"host\"]` inside a handler to serve `alice.com` and `bob.com` differently." }
+        ] }
+      ]
+    },
+    {
+      "id": "static-streaming", "kind": "code", "title": "Static files and streaming", "level": "intermediate", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "`app.static(uri, path)` serves a file or a whole directory: `app.static(\"/static\", \"./assets\")` makes `./assets/css/styles.css` available at `/static/css/styles.css`. For big files, `response.file_stream(path)` sends the file in chunks instead of loading it into memory." },
+        { "t": "code", "lang": "python", "run": false, "caption": "From the README's video streaming walkthrough (the README omits the app and Request imports; added here)", "code": "from sanic import Sanic, Request, response\n\napp = Sanic(\"Streaming\")\n\n@app.route(\"/mp4\")\nasync def handler_file_stream(request: Request):\n    return await response.file_stream(\"/path/to/sample.mp4\")\n\napp.static(\"/index.html\", \"/path/to/index.html\")\n\n@app.route(\"/\")\ndef redirect(request: Request):\n    return response.redirect(\"/index.html\")" }
+      ]
+    },
+    {
+      "id": "mistakes", "kind": "mistakes", "title": "Common mistakes", "level": "intermediate", "origin": "supplement",
+      "blocks": [
+        { "t": "md", "text": "The usual traps are forgetting to await, blocking the event loop, expecting a body on DELETE, and copying older snippets that no longer start on current Sanic. See the interactive list below." }
+      ]
+    },
+    {
+      "id": "best-practices", "kind": "best-practices", "title": "Best practices", "level": "intermediate", "origin": "supplement",
+      "blocks": [
+        { "t": "md", "text": "- Never use GET for anything that changes state (README rule).\n- Use async libraries for I/O inside handlers; move blocking work to a thread with `asyncio.to_thread` or a task queue.\n- Group related routes in a Blueprint and version the group.\n- Return correct status codes: 404 for unknown resources, 405 for wrong methods, 201 for creation.\n- Give stacked or reused handlers explicit `name=` values.\n- Pin your Sanic version; snippets in old tutorials (including parts of this repo's notes) may not run on current releases." }
+      ]
+    },
+    {
+      "id": "deeper", "kind": "advanced", "title": "Going deeper", "level": "advanced", "origin": "supplement",
+      "blocks": [
+        { "t": "expand", "title": "Async is concurrency, not parallelism", "blocks": [
+          { "t": "md", "text": "One event loop runs on one thread, so two coroutines never execute Python code at the same instant; they interleave at `await`. To use several CPU cores, run several Sanic worker processes (`app.run(workers=N)` or the `--workers` CLI option) in front of a shared load balancer." }
+        ] },
+        { "t": "expand", "title": "Gather and task cancellation", "blocks": [
+          { "t": "md", "text": "`asyncio.gather` runs awaitables concurrently and returns results in the order you passed them. If one raises, the exception propagates to the awaiting code while the other awaitables are not cancelled automatically; use `asyncio.TaskGroup` (Python 3.11+) when you want structured cancellation." }
+        ] },
+        { "t": "expand", "title": "The request echo server", "blocks": [
+          { "t": "md", "text": "`Sanic_Learnings/code_for_server.py` concatenates `request.head + b\"\\n\\n\" + request.body` and prints it so you can see the raw HTTP message. Its recorded curl output shows `Content-Type: application/x-www-form-urlencoded`, because `curl -d` defaults to that type even when the data looks like JSON." }
+        ] }
+      ]
+    },
+    {
+      "id": "related", "kind": "related", "title": "Related topics", "level": "beginner", "origin": "supplement",
+      "blocks": [
+        { "t": "md", "text": "Start with *REST API Design* for the vocabulary used here (resources, verbs, status codes). *Flask CRUD with MVC* builds a similar API with a synchronous framework, and *Performance Testing with Locust* is how you measure what an async server can handle." }
+      ]
+    }
+  ],
+  "mistakes": [
+    { "id": "m1", "title": "Calling an async function without await", "wrong": "slow_operation() runs the function.", "why": "Calling an async def function only creates a coroutine object; Python warns 'coroutine was never awaited' and nothing runs.", "fix": "await it inside async code, or use asyncio.run(slow_operation()) at the top level." },
+    { "id": "m2", "title": "Blocking the event loop", "wrong": "time.sleep(1) inside an async handler just waits one second.", "why": "It blocks the whole thread, so no other request is served during that second.", "fix": "Use await asyncio.sleep(1) or an async library; offload blocking work with asyncio.to_thread." },
+    { "id": "m3", "title": "Expecting a DELETE body to be read", "wrong": "request.body always contains what the client sent.", "why": "Sanic only reads bodies for POST, PUT and PATCH by default and warns in the logs if a DELETE body is left unread.", "fix": "Declare @app.delete(..., ignore_body=False) when your API expects a body." },
+    { "id": "m4", "title": "Stacked route decorators without names", "wrong": "Stack @app.head and @app.get on one handler.", "why": "Current Sanic rejects duplicate route names derived from the function name and refuses to start.", "fix": "Pass name= to each decorator or use methods=[...] on a single @app.route." },
+    { "id": "m5", "title": "Using GET for state changes", "wrong": "GET /delete?id=5 is a convenient way to delete.", "why": "GET is safe by convention: crawlers, prefetchers and caches may call it freely.", "fix": "Use DELETE (or POST) for changes." }
+  ],
+  "quiz": [
+    { "id": "q1", "type": "tf", "kind": "concept", "difficulty": 1, "prompt": "Calling an `async def` function without `await` or `asyncio.run` executes its body immediately.", "answer": false, "explain": "It only returns a coroutine object. The body runs when the coroutine is awaited or scheduled on an event loop.", "hint": "What does Python warn about in code_async_def.py?" },
+    { "id": "q2", "type": "mcq", "kind": "concept", "difficulty": 1, "prompt": "Which HTTP methods does the repo README classify as safe?", "options": ["GET, HEAD, OPTIONS", "GET, POST, HEAD", "GET, PUT, OPTIONS", "HEAD, OPTIONS, DELETE"], "answer": 0, "explain": "Safe methods request information without changing state: GET, HEAD and OPTIONS.", "wrong": { "1": "POST creates or changes data, so it is unsafe.", "2": "PUT replaces a resource, so it is unsafe.", "3": "DELETE removes data, so it is unsafe." }, "hint": "Which methods only read?" },
+    { "id": "q3", "type": "mcq", "kind": "concept", "difficulty": 1, "prompt": "What are the two required parts of a Sanic route definition per the README?", "options": ["A handler name and a template", "A URI path and HTTP methods", "A blueprint and a version", "A port and a host"], "answer": 1, "explain": "A route is a URI path plus the HTTP methods it accepts, bound to a handler.", "wrong": { "0": "Templates are not part of routing.", "2": "Blueprints and versions are optional organisation features.", "3": "Port and host belong to running the server." }, "hint": "Think of @app.route(\"/my/stuff\", methods=[...])." },
+    { "id": "q4", "type": "mcq", "kind": "debug", "difficulty": 2, "prompt": "This file prints nothing and gives a RuntimeWarning. What is the fix?", "code": { "lang": "python", "code": "import asyncio\n\nasync def get_value():\n    await asyncio.sleep(1)\n    return 123\n\nasync def slow_operation():\n    value = await get_value()\n    print(\">>\", value)\n\nslow_operation()" }, "options": ["Replace asyncio.sleep with time.sleep", "Remove the await inside slow_operation", "Run the coroutine with asyncio.run(slow_operation())", "Make get_value a normal function that returns 123"], "answer": 2, "explain": "The top-level call only creates a coroutine. asyncio.run starts an event loop and runs it to completion.", "wrong": { "0": "time.sleep would block the loop and still not run the coroutine.", "1": "Without await, value would be a coroutine object, not 123.", "3": "That would avoid async altogether and hide the actual problem." }, "hint": "Who starts the event loop here?" },
+    { "id": "q5", "type": "multi", "kind": "concept", "difficulty": 2, "prompt": "Which statements about Sanic request bodies and methods are true (per the README)? Select all that apply.", "options": ["Sanic reads the body for POST, PUT and PATCH", "Sanic reads the DELETE body by default", "Setting ignore_body=False on a DELETE route makes Sanic read its body", "Sanic skips reading the body after the headers for safe methods like GET"], "answer": [0, 2, 3], "explain": "As a performance optimisation Sanic reads bodies only for POST, PUT and PATCH, and for DELETE only when ignore_body=False.", "wrong": { "1": "DELETE bodies are ignored unless you set ignore_body=False; otherwise Sanic logs a warning." }, "hint": "Which methods did the README single out?" },
+    { "id": "q6", "type": "mcq", "kind": "scenario", "difficulty": 2, "prompt": "Your API needs `/reports/2024-05-31` to give the handler a date object directly. Which route pattern is right?", "options": ["/reports/<d:int>", "/reports/<d:ymd>", "/reports/<d:date>", "/reports/<d:slug>"], "answer": 1, "explain": "The ymd type matches YYYY-MM-DD and passes a datetime.date to the handler.", "wrong": { "0": "int matches integers, not dashed dates.", "2": "date is not one of Sanic's built-in parameter types listed in the README.", "3": "slug would match the text but give the handler a string." }, "hint": "Year, month, day." },
+    { "id": "q7", "type": "short", "kind": "concept", "difficulty": 2, "prompt": "Which route-decorator argument must you add to a DELETE route if clients send a request body?", "accept": ["ignore_body=false", "ignore_body = false", "ignore_body"], "modelAnswer": "ignore_body=False", "explain": "It tells Sanic not to skip the DELETE message body, so request.body is populated.", "hint": "It is a keyword argument that starts with ignore_." },
+    { "id": "q8", "type": "tf", "kind": "concept", "difficulty": 2, "prompt": "Because Sanic is async, a `time.sleep(5)` inside a handler only delays that one request.", "answer": false, "explain": "time.sleep blocks the event loop's thread, so all requests handled by that worker are delayed. Use await asyncio.sleep(5).", "hint": "How many threads does the event loop use?" },
+    { "id": "q9", "type": "mcq", "kind": "debug", "difficulty": 3, "prompt": "On current Sanic (25.x) this app crashes at startup with 'Duplicate route names detected'. What is the right fix?", "code": { "lang": "python", "code": "@app.head(\"/my/stuff\")\n@app.get(\"/my/stuff\")\nasync def stuff_handler(request):\n    return text(\"Hello\")" }, "options": ["Add strict_slashes=True to both", "Swap the order of the two decorators", "Give each decorator an explicit name=, or use one @app.route with methods=[\"GET\", \"HEAD\"]", "Rename the handler to a longer name"], "answer": 2, "explain": "Both decorators derive the same route name from the function name. Explicit unique names (or a single route with several methods) avoid the clash.", "wrong": { "0": "strict_slashes concerns trailing slashes, not names.", "1": "Order does not change the derived names.", "3": "The name is derived per decorator from the same function; renaming the function keeps both names equal." }, "hint": "Read the words of the error message: what must be unique?" },
+    { "id": "q10", "type": "mcq", "kind": "scenario", "difficulty": 3, "prompt": "A handler calls a synchronous library that takes 2 seconds per call. Under load the whole API becomes unresponsive. What is the best remedy?", "options": ["Mark the handler async def; that makes the library non-blocking", "Run the call in a worker thread (asyncio.to_thread) or replace it with an async library", "Add more @app.get routes", "Switch the endpoint from GET to POST"], "answer": 1, "explain": "A blocking call freezes the event loop. Offloading it to a thread, or using an async client, lets other requests continue.", "wrong": { "0": "async def alone does not make blocking code non-blocking.", "2": "More routes do not change how the loop is blocked.", "3": "The HTTP method has no effect on blocking." }, "hint": "Which component is stuck while the library runs?" }
+  ],
+  "exercises": [
+    {
+      "id": "e1", "title": "Run and measure coroutines", "difficulty": 1, "kind": "implementation",
+      "objective": "Run coroutines correctly and see concurrency in action.",
+      "concepts": ["async def", "await", "asyncio.run", "gather"],
+      "statement": "Write `async def work(name, delay)` that sleeps `delay` seconds and returns `name`. Run three of them with delays 0.1, 0.2 and 0.3 so the whole run takes about 0.3 s, and print the results list.",
+      "starter": { "lang": "python", "code": "import asyncio, time\n\nasync def work(name, delay):\n    pass  # your code\n\nasync def main():\n    pass  # your code\n\nasyncio.run(main())" },
+      "hints": ["asyncio.sleep is the awaitable sleep.", "asyncio.gather takes several coroutines.", "Total time is the longest delay, not the sum."],
+      "expected": "Output like ['a', 'b', 'c'] and a total time around 0.3 s.",
+      "checklist": ["Uses await asyncio.sleep", "Uses asyncio.gather", "Starts with asyncio.run", "Results keep the input order"],
+      "solution": [
+        { "t": "code", "lang": "python", "code": "import asyncio, time\n\nasync def work(name, delay):\n    await asyncio.sleep(delay)\n    return name\n\nasync def main():\n    start = time.perf_counter()\n    results = await asyncio.gather(work('a', 0.1), work('b', 0.2), work('c', 0.3))\n    elapsed = time.perf_counter() - start\n    print(results)\n    print('under 0.5s:', elapsed < 0.5)\n\nasyncio.run(main())" }
+      ],
+      "explanation": "gather schedules all three coroutines at once, so their waits overlap, and returns results in argument order.",
+      "extra": "Replace asyncio.sleep with time.sleep and observe that the total becomes the sum."
+    },
+    {
+      "id": "e2", "title": "Design a profile API", "difficulty": 2, "kind": "design",
+      "objective": "Map REST verbs and paths onto Sanic handlers.",
+      "concepts": ["blueprints", "REST", "path parameters", "status codes"],
+      "statement": "Using the README's MemberProfiles example, write the Blueprint for `/profile` with the six handlers (list, create, read, replace, update, delete). Use typed path params where sensible, state what each handler returns on success, and choose the status codes.",
+      "hints": ["Collection routes use \"\"; item routes use \"/<username>\".", "Creation usually answers 201.", "Delete with nothing to return answers 204."],
+      "expected": "Six route definitions plus a status code table.",
+      "checklist": ["Blueprint has url_prefix=\"/profile\"", "Correct verb on each route", "Item routes take username", "201 for create, 204 for delete"],
+      "solution": [
+        { "t": "code", "lang": "python", "run": false, "code": "from sanic import Blueprint, Request\nfrom sanic.response import json, empty\n\nbp = Blueprint(\"MemberProfiles\", url_prefix=\"/profile\")\nPROFILES = {}\n\n@bp.get(\"\")\nasync def fetch_all_profiles(request: Request):\n    return json(list(PROFILES.values()))            # 200\n\n@bp.post(\"\")\nasync def create_new_profile(request: Request):\n    data = request.json\n    PROFILES[data[\"username\"]] = data\n    return json(data, status=201)                   # 201 Created\n\n@bp.get(\"/<username>\")\nasync def fetch_single_profile(request: Request, username: str):\n    if username not in PROFILES:\n        return json({\"error\": \"not found\"}, status=404)\n    return json(PROFILES[username])\n\n@bp.put(\"/<username>\")\nasync def replace_profile(request: Request, username: str):\n    PROFILES[username] = request.json\n    return json(PROFILES[username])\n\n@bp.patch(\"/<username>\")\nasync def update_profile(request: Request, username: str):\n    PROFILES.setdefault(username, {}).update(request.json)\n    return json(PROFILES[username])\n\n@bp.delete(\"/<username>\")\nasync def delete_profile(request: Request, username: str):\n    PROFILES.pop(username, None)\n    return empty()                                  # 204" }
+      ],
+      "explanation": "Verbs describe the action and the path describes the resource. PUT replaces, PATCH merges. The in-memory dict stands in for a real database.",
+      "extra": "Return 404 from PUT and PATCH when the profile does not exist, and 409 from POST on a duplicate username."
+    },
+    {
+      "id": "e3", "title": "Fix the README's broken snippets", "difficulty": 3, "kind": "debug",
+      "objective": "Spot and repair outdated or invalid code you did not write.",
+      "concepts": ["debugging", "route names", "async syntax", "HTTPMethodView"],
+      "statement": "The snippet below is assembled from the README. Find and fix every problem so that it starts on Sanic 25.x and `GET`, `HEAD` and `OPTIONS` on `/my/stuff` all answer.",
+      "starter": { "lang": "python", "run": false, "code": "from sanic import Sanic, Request, HttpMethodView\nfrom sanic.response import text, empty\n\napp = Sanic(\"Demo\")\n\n@app.options(\"/my/stuff\")\n@app.head(\"/my/stuff\")\n@app.get(\"/my/stuff\")\nasync def stuff_handler(request: Request):\n    if request.method == \"OPTIONS\":\n        return empty()\n    print text(\"Hello\")\n\n@app.delete(\"/my/stuff\", ignore_body=False)\nasync delete_stuff(request: Request):\n    return text(str(request.body))" },
+      "hints": ["Look at the import line first.", "Three decorators on one function share one derived name.", "Check every def and every return."],
+      "expected": "The module imports, starts, and answers the three methods.",
+      "checklist": ["HTTPMethodView import removed (unused) or imported from sanic.views", "Unique name= on stacked decorators", "async def on delete_stuff", "return text(...) instead of print text(...)"],
+      "solution": [
+        { "t": "code", "lang": "python", "run": false, "code": "from sanic import Sanic, Request\nfrom sanic.response import text, empty\n\napp = Sanic(\"Demo\")\n\n@app.options(\"/my/stuff\", name=\"stuff_options\")\n@app.head(\"/my/stuff\", name=\"stuff_head\")\n@app.get(\"/my/stuff\", name=\"stuff_get\")\nasync def stuff_handler(request: Request):\n    if request.method == \"OPTIONS\":\n        return empty()\n    return text(\"Hello\")\n\n@app.delete(\"/my/stuff\", ignore_body=False)\nasync def delete_stuff(request: Request):\n    return text(str(request.body))" }
+      ],
+      "explanation": "Four defects: a wrong import, duplicate derived route names, a missing def and a Python 2 print statement. Alternatively use one @app.route with methods=[\"GET\", \"HEAD\", \"OPTIONS\"].",
+      "extra": "Rewrite the handler as an HTTPMethodView with get, head and options methods."
+    }
+  ],
+  "interview": [
+    {
+      "id": "i1", "level": 1, "type": "conceptual",
+      "question": "What do async and await do, and why do async web frameworks use them?",
+      "hint": "Think about what a request spends its time doing.",
+      "answer": "`async def` defines a coroutine; `await` pauses it until an awaitable (a network call, a sleep) completes, handing control back to the **event loop** so other coroutines can run. Web requests spend most of their time waiting on I/O, so a single thread can serve many in-flight requests instead of blocking on each. Calling a coroutine function does not run it; you must await it or schedule it with `asyncio.run`.",
+      "keyPoints": ["await yields to the event loop", "Good for I/O-bound work", "A coroutine must be awaited to run", "One thread, interleaved execution"],
+      "commonWrong": [ { "answer": "async runs code in parallel on several cores.", "why": "It is concurrency on one thread; parallelism needs processes." } ],
+      "followups": [ { "q": "What happens if you call time.sleep() in an async handler?", "a": "It blocks the whole event loop; no other request on that worker is served until it returns." } ]
+    },
+    {
+      "id": "i2", "level": 1, "type": "conceptual",
+      "question": "Which HTTP methods are safe, and why does it matter for designing endpoints?",
+      "hint": "Think of crawlers and caches.",
+      "answer": "GET, HEAD and OPTIONS are safe: they read state. POST, PUT, PATCH and DELETE change state. Clients, caches, crawlers and browsers assume safe methods can be called freely, so a state-changing GET can be triggered by a link prefetch or a bot. If an endpoint changes something on the server, do not use GET.",
+      "keyPoints": ["Safe = read only", "GET/HEAD/OPTIONS are safe", "Unsafe methods change state", "Never mutate on GET"],
+      "commonWrong": [ { "answer": "PUT is safe because it is idempotent.", "why": "Idempotent and safe are different properties; PUT changes state." } ],
+      "followups": [ { "q": "Is DELETE idempotent?", "a": "Yes: deleting the same resource twice leaves the same final state, though the second call may return 404." } ]
+    },
+    {
+      "id": "i3", "level": 2, "type": "coding",
+      "question": "Write a Sanic endpoint GET /messages/<id> where id must be an integer, returning 404 if the message does not exist.",
+      "hint": "Use a typed path parameter.",
+      "answer": "```python\nfrom sanic import Sanic, Request\nfrom sanic.response import json\n\napp = Sanic(\"Messages\")\nMESSAGES = {1: \"hello\", 2: \"world\"}\n\n@app.get(\"/messages/<message_id:int>\")\nasync def message_details(request: Request, message_id: int):\n    if message_id not in MESSAGES:\n        return json({\"error\": \"message not found\"}, status=404)\n    return json({\"id\": message_id, \"body\": MESSAGES[message_id]})\n```\nA non-integer such as `/messages/abc` does not match the route, so the router itself returns 404.",
+      "keyPoints": ["Typed path parameter <message_id:int>", "Handler receives an int", "Explicit 404 for missing resource", "Router 404 for non-matching path"],
+      "commonWrong": [ { "answer": "Read the id from a query parameter.", "why": "Identity of the resource belongs in the path; query parameters filter or sort." } ],
+      "followups": [ { "q": "Where would filtering like ?limit=10 go?", "a": "In query parameters, read from request.args." } ]
+    },
+    {
+      "id": "i4", "level": 2, "type": "conceptual",
+      "question": "Why use class-based views and blueprints for a REST API instead of many separate route functions?",
+      "hint": "Think DRY and parity between routes.",
+      "answer": "A Blueprint groups related routes under one prefix and can be versioned or reused. A class-based view (`HTTPMethodView`) keeps get/put/patch/delete for one path together, so a change to the path or its parameters is made once and cannot drift between handlers. The trade-off is a little more indirection; each HTTP method not defined on the class returns 405 (so define `head`/`options` if you want them).",
+      "keyPoints": ["Blueprint = prefix and grouping", "CBV = one class per resource path", "DRY and parity", "Undefined methods give 405"],
+      "commonWrong": [ { "answer": "CBVs are faster than function handlers.", "why": "They are an organisation tool, not a performance feature." } ],
+      "followups": [ { "q": "How do you serve /v1/characters?", "a": "Blueprint(\"characters\", version=1, url_prefix=\"/characters\")." } ]
+    },
+    {
+      "id": "i5", "level": 3, "type": "debugging",
+      "question": "After deploying, a Sanic API becomes unresponsive under moderate load, though CPU is low. What do you suspect and how do you confirm?",
+      "hint": "What kind of call blocks an event loop while the CPU is idle?",
+      "answer": "Suspect a **blocking call inside an async handler**: a synchronous database driver, `requests`, `time.sleep`, or file I/O. The event loop is stuck waiting, so CPU stays low while latency grows. Confirm by reviewing handlers for non-awaited I/O, enabling asyncio debug mode (it logs slow callbacks), or timing the loop with a heartbeat task. Fix by using an async client, `asyncio.to_thread` for unavoidable blocking calls, or moving the work to a background queue.",
+      "keyPoints": ["Low CPU but high latency points to blocking I/O", "Find sync libraries in async code", "asyncio debug mode shows slow callbacks", "Use async clients or to_thread"],
+      "commonWrong": [ { "answer": "Add more workers and the problem is solved.", "why": "More workers hide the problem and still waste capacity; the blocking call remains." } ],
+      "followups": [ { "q": "Why does async not help CPU-bound work?", "a": "The CPU work holds the thread, so the loop cannot switch. Use processes or a job queue." } ]
+    },
+    {
+      "id": "i6", "level": 3, "type": "scenario",
+      "question": "You must serve a large video file and a static site from the same Sanic app. How do you do it, and would you put Sanic directly on the internet?",
+      "hint": "app.static and file_stream, then consider a reverse proxy.",
+      "answer": "Use `app.static(\"/static\", \"./assets\")` for the site and a handler returning `await response.file_stream(path)` for the video so it is sent in chunks. The README argues Sanic can be a frontline server. In production many teams still put a reverse proxy such as Nginx in front for TLS termination, buffering, rate limiting and caching static content; that is a design choice rather than a requirement.",
+      "keyPoints": ["app.static for directories or files", "file_stream sends in chunks", "Sanic can face the internet per the repo", "Reverse proxy adds TLS, caching and limits"],
+      "commonWrong": [ { "answer": "Read the file into memory and return it.", "why": "A large file would be held in memory for each request; stream it instead." } ],
+      "followups": [ { "q": "How do you serve different content per domain?", "a": "Inspect request.headers[\"host\"] in the handler, as the README's virtual host example does." } ]
+    }
+  ],
+  "flashcards": [
+    { "id": "f1", "kind": "concept", "front": "What does calling an async def function return?", "back": "A coroutine object. It runs only when awaited or run with asyncio.run." },
+    { "id": "f2", "kind": "concept", "front": "Why does time.sleep() hurt an async server?", "back": "It blocks the event loop thread, so every other request on the worker waits. Use await asyncio.sleep()." },
+    { "id": "f3", "kind": "definition", "front": "Event loop", "back": "The scheduler that runs coroutines and resumes each when the awaited I/O is ready." },
+    { "id": "f4", "kind": "concept", "front": "Sanic route = ?", "back": "A URI path plus HTTP methods, bound to a handler (function or HTTPMethodView)." },
+    { "id": "f5", "kind": "concept", "front": "Which methods are safe?", "back": "GET, HEAD, OPTIONS (read-only). POST, PUT, PATCH, DELETE change state." },
+    { "id": "f6", "kind": "concept", "front": "When does Sanic read the request body?", "back": "For POST, PUT and PATCH by default; for DELETE only with ignore_body=False." },
+    { "id": "f7", "kind": "concept", "front": "Sanic's built-in path parameter types", "back": "str, slug, int, float, alpha, path, ymd (gives datetime.date), uuid; also regex and choice like <x:a|b>." },
+    { "id": "f8", "kind": "concept", "front": "Where does each kind of data go?", "back": "Path params identify the resource, query params filter/sort, the body carries everything else." },
+    { "id": "f9", "kind": "concept", "front": "How to serve /v1/characters?", "back": "Blueprint(\"characters\", version=1, url_prefix=\"/characters\")." },
+    { "id": "f10", "kind": "concept", "front": "Stacked @app.get/@app.head on one function in Sanic 25?", "back": "Fails with 'Duplicate route names'. Add name= to each or use one @app.route with methods=[...]." }
+  ]
+}

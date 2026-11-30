@@ -1,0 +1,1223 @@
+{
+ "id": "optimization-strategies",
+ "summary": "The measurement-first optimization loop: set a budget, find the bottleneck, change one thing, verify with percentiles, and use system laws, batching, caching, indexing and overload control wisely.",
+ "minutes": 50,
+ "tags": [
+  "optimization",
+  "profiling",
+  "percentiles",
+  "amdahl",
+  "little's law",
+  "caching",
+  "backpressure"
+ ],
+ "sources": [
+  {
+   "path": "Optimization_Learnings/docs/01-foundations/02-measurement-first-optimization-strategy.md",
+   "note": "The optimization loop, lever order, measurement choice, budgets, decision record"
+  },
+  {
+   "path": "Optimization_Learnings/docs/02-optimization-strategies/01-backend-and-runtime-optimization.md",
+   "note": "Algorithms, benchmarking, batching, retries, off-critical-path work"
+  },
+  {
+   "path": "Optimization_Learnings/docs/02-optimization-strategies/02-database-and-caching-optimization.md",
+   "note": "Indexes, query problems, cache patterns and risks"
+  },
+  {
+   "path": "Optimization_Learnings/docs/02-optimization-strategies/04-observability-and-capacity-planning.md",
+   "note": "SLIs, saturation, capacity model, queueing and overload"
+  },
+  {
+   "path": "Optimization_Learnings/docs/04-complex-systems/01-optimization-landscape-and-system-laws.md",
+   "note": "Levers, Amdahl, Little, utilization, tail amplification"
+  },
+  {
+   "path": "Optimization_Learnings/docs/04-complex-systems/02-measurement-profiling-and-experimentation.md",
+   "note": "Profiling modes, benchmark scopes, coordinated omission, gates"
+  },
+  {
+   "path": "Optimization_Learnings/docs/04-complex-systems/04-concurrency-scheduling-and-backpressure.md",
+   "note": "Bounded resources and backpressure"
+  },
+  {
+   "path": "Optimization_Learnings/docs/04-complex-systems/07-relational-database-optimization.md",
+   "note": "Query, index, transaction and pool guidance"
+  },
+  {
+   "path": "Optimization_Learnings/docs/04-complex-systems/14-resilience-overload-and-tail-latency.md",
+   "note": "Overload order, deadlines, retry discipline, circuit breaking"
+  },
+  {
+   "path": "Optimization_Learnings/docs/04-complex-systems/15-observability-capacity-and-continuous-optimization.md",
+   "note": "Capacity formula and headroom"
+  },
+  {
+   "path": "Optimization_Learnings/docs/04-complex-systems/19-decision-matrix-and-optimization-playbooks.md",
+   "note": "Symptom matrix and playbooks"
+  },
+  {
+   "path": "Optimization_Learnings/optimization_examples/batching.py",
+   "note": "Runnable batching demo"
+  },
+  {
+   "path": "Optimization_Learnings/optimization_examples/ttl_cache.py",
+   "note": "Runnable TTL cache with injectable clock"
+  },
+  {
+   "path": "Optimization_Learnings/optimization_examples/sqlite_index.py",
+   "note": "Runnable query-plan comparison"
+  },
+  {
+   "path": "Optimization_Learnings/optimization_examples/algorithmic_complexity.py",
+   "note": "List versus set membership"
+  },
+  {
+   "path": "Optimization_Learnings/optimization_examples/benchmarking.py",
+   "note": "Repeatable microbenchmark structure"
+  }
+ ],
+ "recap": {
+  "summary": "Optimization is a loop: define an outcome and budget, measure a baseline, find the bottleneck with evidence, change one thing, verify with distributions, check trade-offs and guard against regression. Prefer removing work over making it faster, and use Amdahl's and Little's laws to sanity-check what is possible.",
+  "keyPoints": [
+   "Never optimize without a baseline and a bottleneck proof; a 2% component cannot give a 50% end-to-end gain.",
+   "Order of leverage: remove work, do it less often, make it cheaper, move it, parallelize, then scale.",
+   "Latency is a distribution: report p50, p95, p99, errors and the number of observations, not only the mean.",
+   "Amdahl: speedup = 1 / ((1 - P) + P / S); Little: concurrency = throughput x time in system.",
+   "A profiler says where time goes; a benchmark says which implementation is faster.",
+   "Bound every queue, pool and retry; unbounded concurrency turns spikes into memory growth and latency.",
+   "Caches need a key, staleness rule, invalidation owner, memory bound and failure behaviour.",
+   "Verify, then add a regression guard and a rollback plan."
+  ],
+  "definitions": [
+   {
+    "term": "Optimization budget",
+    "meaning": "A measurable constraint such as p95 latency, CPU per request or cost per transaction that defines 'good enough'."
+   },
+   {
+    "term": "Bottleneck",
+    "meaning": "The resource or step that limits overall throughput or latency."
+   },
+   {
+    "term": "Percentile",
+    "meaning": "The value below which a given share of observations fall; p99 is the response time that 99% of requests meet."
+   },
+   {
+    "term": "Backpressure",
+    "meaning": "Signalling or forcing producers to slow down when a consumer or dependency is at capacity."
+   },
+   {
+    "term": "Headroom",
+    "meaning": "Spare capacity kept for bursts, failures, deployments and scaling delay."
+   },
+   {
+    "term": "Coordinated omission",
+    "meaning": "A measurement bias where a load test that waits for each response sends less traffic when the system slows, hiding overload."
+   }
+  ]
+ },
+ "sections": [
+  {
+   "id": "intro",
+   "kind": "intro",
+   "title": "What does 'optimize' really mean?",
+   "level": "beginner",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "The repo defines optimization as improving a **measured outcome** without breaking correctness, reliability, security or maintainability. The fastest code change is not always the best system change.\n\nThe most important sentence in the notes is a warning: skipping measurement turns optimization into guesswork. Optimizing something that contributes 2% of total latency cannot give a 50% end-to-end reduction."
+    },
+    {
+     "t": "callout",
+     "tone": "note",
+     "text": "Sections marked *repo* follow `Optimization_Learnings`. *Supplement* sections add background such as how to read a percentile, or small calculators. Code blocks tagged with a file path are the repo's own runnable examples; the checker ran them.",
+     "title": "How to read this lesson"
+    }
+   ]
+  },
+  {
+   "id": "why",
+   "kind": "why",
+   "title": "Why measure first?",
+   "level": "beginner",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Three reasons the repo gives for putting measurement before change:\n\n- **Guessing misses the bottleneck.** The slow part is rarely the most visible function.\n- **Latency is a distribution.** An average can improve while the slowest requests get worse, so you need median, p95, p99, errors and throughput together.\n- **Fixes have costs.** Caches add staleness, concurrency adds contention, indexes add write cost. Without a baseline you cannot tell whether a change was worth it."
+    },
+    {
+     "t": "reveal",
+     "prompt": "A function takes 2% of request time. You make it 10x faster. What is the overall speedup?",
+     "hint": "Use Amdahl: 1 / ((1 - P) + P / S).",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "1 / (0.98 + 0.02 / 10) = 1 / 0.982 = 1.018, about 1.8% faster overall. Even making it instant caps the gain at 1 / 0.98 = 1.0204, a 2% time saving, which is why the repo says a 2% component cannot produce a 50% reduction."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "loop",
+   "kind": "how",
+   "title": "The optimization loop",
+   "level": "beginner",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Nine steps from the repo, in order. The loop is the whole method; everything else in this lesson is a tool for one of the steps."
+    },
+    {
+     "t": "stepper",
+     "title": "Measurement-first loop",
+     "diagram": {
+      "direction": "LR",
+      "nodes": [
+       {
+        "id": "goal",
+        "label": "Outcome + budget",
+        "detail": "Choose a user-visible target and a measurable budget such as p95 latency.",
+        "group": "plan"
+       },
+       {
+        "id": "base",
+        "label": "Baseline",
+        "detail": "Record workload, data, environment, revision and measurement method.",
+        "group": "plan"
+       },
+       {
+        "id": "find",
+        "label": "Find bottleneck",
+        "detail": "Profiles, traces, query plans, metrics and controlled experiments.",
+        "group": "measure"
+       },
+       {
+        "id": "change",
+        "label": "One change",
+        "detail": "A single, reversible, attributable hypothesis.",
+        "group": "act"
+       },
+       {
+        "id": "verify",
+        "label": "Verify",
+        "detail": "Rerun the same workload and compare distributions, not best runs.",
+        "group": "measure"
+       },
+       {
+        "id": "guard",
+        "label": "Guard",
+        "detail": "Check trade-offs, then add a benchmark, metric or budget to prevent regression.",
+        "group": "act"
+       }
+      ],
+      "edges": [
+       [
+        "goal",
+        "base"
+       ],
+       [
+        "base",
+        "find"
+       ],
+       [
+        "find",
+        "change"
+       ],
+       [
+        "change",
+        "verify"
+       ],
+       [
+        "verify",
+        "guard"
+       ],
+       [
+        "verify",
+        "find",
+        "not enough"
+       ]
+      ]
+     },
+     "steps": [
+      {
+       "title": "Define outcome and budget",
+       "text": "For example: API p95 under 300 ms at expected load. Without a budget you cannot know when to stop.",
+       "highlight": [
+        "goal"
+       ]
+      },
+      {
+       "title": "Measure a baseline",
+       "text": "Record the workload, data, environment and revision so later numbers are comparable.",
+       "highlight": [
+        "base"
+       ]
+      },
+      {
+       "title": "Find the bottleneck",
+       "text": "Use evidence: a CPU profile, a trace, a query plan. Do not guess from the code.",
+       "highlight": [
+        "find"
+       ]
+      },
+      {
+       "title": "Form one hypothesis and change one thing",
+       "text": "State what consumes time and why the change should help. One change keeps the result attributable and reversible.",
+       "highlight": [
+        "change"
+       ]
+      },
+      {
+       "title": "Verify and check trade-offs",
+       "text": "Rerun the same workload; compare p50, p95, p99 and error rate. Check correctness, resource use and failure behaviour.",
+       "highlight": [
+        "verify"
+       ]
+      },
+      {
+       "title": "Prevent regression",
+       "text": "Add a benchmark, load test, metric or budget so the gain does not silently disappear.",
+       "highlight": [
+        "guard"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "levers",
+   "kind": "concepts",
+   "title": "What to try first: the order of leverage",
+   "level": "beginner",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Prefer the cheapest, highest-leverage move. The repo's order:"
+    },
+    {
+     "t": "md",
+     "text": "| Move | Example | Main risk |\n|---|---|---|\n| 1. Remove work | Drop duplicate queries and unused requests | Product impact |\n| 2. Do it less often | Cache, coalesce, precompute | Staleness |\n| 3. Make it cheaper | Better algorithm, query plan, serialization | Complexity |\n| 4. Move it | Background job instead of in the request | Failure semantics change |\n| 5. Parallelize | Workers for independent I/O | Overloads dependencies |\n| 6. Scale | More or bigger instances | Hides waste, adds cost |"
+    },
+    {
+     "t": "callout",
+     "tone": "warn",
+     "text": "Adding hardware first can hide inefficient work and increase cost without fixing tail latency or contention.",
+     "title": "Why scale last"
+    }
+   ]
+  },
+  {
+   "id": "measure",
+   "kind": "concepts",
+   "title": "Choosing the right measurement",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Different questions need different tools. A **profiler** answers 'where is time spent?'; a **benchmark** answers 'which implementation is faster under this workload?'. Use `cProfile` for Python hot paths and `timeit` for controlled micro-benchmarks."
+    },
+    {
+     "t": "md",
+     "text": "| Question | Evidence |\n|---|---|\n| Where does one process spend CPU? | CPU profile |\n| Which allocations retain memory? | Heap or allocation profile |\n| Why is one request slow? | Distributed trace |\n| Which query operation is expensive? | Query plan and database metrics |\n| What do users experience? | Field latency and frontend metrics |\n| What happens under concurrency? | Load test plus server telemetry (see the Locust lesson) |\n| Did one implementation get faster? | Controlled benchmark |"
+    },
+    {
+     "t": "code",
+     "lang": "bash",
+     "code": "python -m cProfile -s cumulative your_program.py\npython -m timeit -s \"values = list(range(1000))\" \"sum(values)\"",
+     "caption": "From 02-measurement-first-optimization-strategy.md (your_program.py is a placeholder)"
+    },
+    {
+     "t": "expand",
+     "title": "Benchmark scopes and coordinated omission",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "Separate a **micro**benchmark (one operation, fast iteration), a **component** benchmark (realistic dependencies and data sizes) and an **end-to-end** test (queues, network, fan-out, clients). Control warm-up, caches, CPU frequency and background work, and compare distributions, not best runs.\n\nA closed test that waits for each response sends *less* traffic when the system slows, hiding overload. For externally driven services use an open or controlled-arrival workload and include queueing delay in the latency you report."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "laws",
+   "kind": "code",
+   "title": "The numbers: percentiles, Amdahl, Little and capacity",
+   "level": "intermediate",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "The repo states Amdahl's and Little's laws and a capacity formula. This runnable block turns them into functions so you can check your own estimates. It is a supplement, not repo code."
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "import math\n\ndef percentile(samples, p):\n    \"\"\"Nearest-rank percentile: the value at rank ceil(p/100 * n) of the sorted data.\"\"\"\n    ordered = sorted(samples)\n    rank = math.ceil(p / 100 * len(ordered))\n    return ordered[rank - 1]\n\ndef amdahl(p, s):\n    \"\"\"Overall speedup when fraction p of the work is made s times faster.\"\"\"\n    return 1 / ((1 - p) + p / s)\n\ndef little(throughput_per_s, avg_seconds):\n    \"\"\"Average number of requests in the system (concurrency).\"\"\"\n    return throughput_per_s * avg_seconds\n\ndef required_capacity(arrival_per_s, cost_per_op, target_utilization):\n    demand = arrival_per_s * cost_per_op\n    return demand / target_utilization\n\nlatencies_ms = [100] * 18 + [200, 2000]\nprint(\"mean\", sum(latencies_ms) / len(latencies_ms))      # 200.0\nprint(\"p50\", percentile(latencies_ms, 50))                # 100\nprint(\"p95\", percentile(latencies_ms, 95))                # 200\nprint(\"p99\", percentile(latencies_ms, 99))                # 2000\n\nprint(\"amdahl 50% x2   \", round(amdahl(0.5, 2), 3))       # 1.333\nprint(\"amdahl 90% x10  \", round(amdahl(0.9, 10), 3))      # 5.263\nprint(\"amdahl 2% x inf \", round(1 / (1 - 0.02), 4))       # 1.0204: at best a 2% time saving\n\nprint(\"little 2000 rps x 100 ms =\", little(2000, 0.100))  # 200.0 in flight\nprint(\"cores needed\", required_capacity(1200, 0.005, 0.6))  # 10.0\n\nprint(\"P(at least one slow of 100 calls, each 1% slow) =\", round(1 - 0.99 ** 100, 3))  # 0.634",
+     "caption": "Percentile, Amdahl, Little and capacity calculators"
+    },
+    {
+     "t": "reveal",
+     "prompt": "Why is the mean 200 ms while p99 is 2000 ms in the sample above?",
+     "hint": "Look at the single slow request among 20.",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "Eighteen requests took 100 ms, one took 200 ms and one took 2000 ms. The mean (200 ms) looks harmless, but the slowest request is ten times that. With only 20 observations p99 is effectively the maximum, which is why you should always state the number of observations, as the repo advises. An average can improve while the slowest requests get worse."
+      }
+     ]
+    },
+    {
+     "t": "reveal",
+     "prompt": "Using Amdahl, what is the best possible overall speedup if you make 80% of a request infinitely fast?",
+     "hint": "Set S to infinity.",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "1 / (1 - 0.8) = 5. The remaining 20% caps you at 5x no matter how fast the optimized part gets. And with P = 0.8 but S = 4 the result is 1 / (0.2 + 0.2) = 2.5."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "examples",
+   "kind": "example",
+   "title": "Repo examples: do less work, batch, cache",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Three runnable examples from `optimization_examples/` show the first levers. Each one checks correctness before it claims a win."
+    },
+    {
+     "t": "tabs",
+     "tabs": [
+      {
+       "label": "Algorithm",
+       "blocks": [
+        {
+         "t": "md",
+         "text": "Replace repeated list membership with a set. The repo's `algorithmic_complexity.py` first asserts both versions return the same result, then times them (on my machine the set version was several hundred times faster; exact timings vary)."
+        },
+        {
+         "t": "code",
+         "lang": "python",
+         "code": "def find_common_with_lists(left, right):\n    return [value for value in left if value in right]          # O(len(left) * len(right))\n\n\ndef find_common_with_set(left, right):\n    right_lookup = set(right)                                    # build once: O(len(right))\n    return [value for value in left if value in right_lookup]    # O(1) average per lookup\n\n\nleft, right = list(range(2000)), list(range(1000, 3000))\nassert find_common_with_set(left, right) == find_common_with_lists(left, right)   # verify equivalence first\nprint(len(find_common_with_set(left, right)), \"common values\")",
+         "caption": "Condensed from optimization_examples/algorithmic_complexity.py",
+         "file": "Optimization_Learnings/optimization_examples/algorithmic_complexity.py"
+        }
+       ]
+      },
+      {
+       "label": "Batching",
+       "blocks": [
+        {
+         "t": "md",
+         "text": "Batching amortises per-call cost at the price of waiting and bigger failure units. 103 items at batch size 20 is 6 calls. The repo's advice: flush on size **or** time so quiet traffic does not wait forever."
+        },
+        {
+         "t": "code",
+         "lang": "python",
+         "code": "\"\"\"Show how batching reduces the number of expensive boundary crossings.\"\"\"\n\nfrom __future__ import annotations\n\nfrom collections.abc import Iterable, Iterator\nfrom itertools import islice\nfrom typing import TypeVar\n\n\nItem = TypeVar(\"Item\")\n\n\ndef batched(values: Iterable[Item], size: int) -> Iterator[list[Item]]:\n    if size < 1:\n        raise ValueError(\"Batch size must be positive\")\n\n    iterator = iter(values)\n    while batch := list(islice(iterator, size)):\n        yield batch\n\n\ndef count_calls(item_count: int, batch_size: int) -> int:\n    return sum(1 for _ in batched(range(item_count), batch_size))\n\n\ndef demonstration() -> None:\n    items = list(range(103))\n    batches = list(batched(items, 20))\n\n    assert [item for batch in batches for item in batch] == items\n    assert len(batches) == 6\n    assert count_calls(103, 1) == 103\n    assert count_calls(103, 20) == 6\n\n    print(\"Items: 103\")\n    print(\"One-item calls: 103\")\n    print(\"Batched calls: 6\")\n\n\nif __name__ == \"__main__\":\n    demonstration()",
+         "caption": "The repo's batching demo",
+         "file": "Optimization_Learnings/optimization_examples/batching.py"
+        }
+       ]
+      },
+      {
+       "label": "Caching",
+       "blocks": [
+        {
+         "t": "md",
+         "text": "A TTL cache with an injectable clock makes expiry testable without sleeping."
+        },
+        {
+         "t": "code",
+         "lang": "python",
+         "code": "\"\"\"A small TTL cache with injectable time for deterministic testing.\"\"\"\n\nfrom __future__ import annotations\n\nfrom collections.abc import Callable\nfrom dataclasses import dataclass\nfrom time import monotonic\nfrom typing import Generic, TypeVar\n\n\nKey = TypeVar(\"Key\")\nValue = TypeVar(\"Value\")\n\n\n@dataclass\nclass CacheEntry(Generic[Value]):\n    value: Value\n    expires_at: float\n\n\nclass TTLCache(Generic[Key, Value]):\n    def __init__(\n        self,\n        ttl_seconds: float,\n        clock: Callable[[], float] = monotonic,\n    ) -> None:\n        self.ttl_seconds = ttl_seconds\n        self.clock = clock\n        self.entries: dict[Key, CacheEntry[Value]] = {}\n\n    def get_or_load(self, key: Key, loader: Callable[[], Value]) -> Value:\n        now = self.clock()\n        entry = self.entries.get(key)\n\n        if entry is not None and entry.expires_at > now:\n            return entry.value\n\n        value = loader()\n        self.entries[key] = CacheEntry(value, now + self.ttl_seconds)\n        return value\n\n    def invalidate(self, key: Key) -> None:\n        self.entries.pop(key, None)\n\n\ndef demonstration() -> None:\n    current_time = [0.0]\n    loads = [0]\n    cache: TTLCache[str, str] = TTLCache(5, lambda: current_time[0])\n\n    def load_user() -> str:\n        loads[0] += 1\n        return f\"user-version-{loads[0]}\"\n\n    assert cache.get_or_load(\"user:1\", load_user) == \"user-version-1\"\n    assert cache.get_or_load(\"user:1\", load_user) == \"user-version-1\"\n    assert loads[0] == 1\n\n    current_time[0] = 6.0\n    assert cache.get_or_load(\"user:1\", load_user) == \"user-version-2\"\n    assert loads[0] == 2\n\n    cache.invalidate(\"user:1\")\n    assert cache.get_or_load(\"user:1\", load_user) == \"user-version-3\"\n    print(\"TTL, cache hit, expiry, and invalidation checks passed\")\n\n\nif __name__ == \"__main__\":\n    demonstration()",
+         "caption": "The repo's TTLCache",
+         "file": "Optimization_Learnings/optimization_examples/ttl_cache.py"
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "t": "callout",
+     "tone": "warn",
+     "text": "The repo's caching guidance says memory must be bounded and eviction observable, but `TTLCache` only replaces an entry when the same key is requested again. I loaded 1,000 distinct keys, advanced the clock past the TTL, and all 1,000 expired entries were still in `cache.entries`. It is a teaching model; a production cache needs a size limit or periodic purge, and stampede protection.",
+     "title": "Verified limitation of ttl_cache.py"
+    },
+    {
+     "t": "reveal",
+     "prompt": "In ttl_cache, why does `get_or_load` compare `entry.expires_at > now` rather than `>=`?",
+     "hint": "What should happen at exactly the expiry instant?",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "With `>`, an entry is valid only while it is strictly before its expiry time, so at exactly `expires_at` it counts as expired and is reloaded. The injectable `clock` lets a test set the time to 6.0 for a 5-second TTL and prove this deterministically."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "database",
+   "kind": "concepts",
+   "title": "Databases and caches",
+   "level": "advanced",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "**Indexes** trade read speed for storage and write cost. The repo's `sqlite_index.py` prints the query plan before and after `CREATE INDEX`; the plan changes from a table `SCAN` to an index `SEARCH`. The repo says to treat the **plan as evidence**, not to guess from SQL text, and to measure write and storage cost too."
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "\"\"\"Compare an SQLite query plan before and after adding an index.\"\"\"\n\nfrom __future__ import annotations\n\nimport sqlite3\nfrom statistics import median\nfrom timeit import repeat\n\n\nROW_COUNT = 50_000\nTARGET_EMAIL = \"user-42000@example.test\"\n\n\ndef query_plan(connection: sqlite3.Connection) -> str:\n    row = connection.execute(\n        \"EXPLAIN QUERY PLAN SELECT * FROM users WHERE email = ?\",\n        (TARGET_EMAIL,),\n    ).fetchone()\n    assert row is not None\n    return str(row[3])\n\n\ndef query_users(connection: sqlite3.Connection) -> list[tuple[int, str]]:\n    return connection.execute(\n        \"SELECT id, email FROM users WHERE email = ?\",\n        (TARGET_EMAIL,),\n    ).fetchall()\n\n\ndef median_query_time(connection: sqlite3.Connection) -> float:\n    return median(repeat(lambda: query_users(connection), number=20, repeat=7))\n\n\ndef demonstration() -> None:\n    connection = sqlite3.connect(\":memory:\")\n    connection.execute(\"CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT)\")\n    connection.executemany(\n        \"INSERT INTO users (email) VALUES (?)\",\n        ((f\"user-{number}@example.test\",) for number in range(ROW_COUNT)),\n    )\n\n    before_plan = query_plan(connection)\n    before_time = median_query_time(connection)\n\n    connection.execute(\"CREATE INDEX users_email_idx ON users (email)\")\n    after_plan = query_plan(connection)\n    after_time = median_query_time(connection)\n\n    assert query_users(connection) == [(42_001, TARGET_EMAIL)]\n    assert \"SCAN\" in before_plan\n    assert \"INDEX\" in after_plan\n\n    print(f\"Before: {before_plan} ({before_time:.6f}s)\")\n    print(f\"After:  {after_plan} ({after_time:.6f}s)\")\n\n\nif __name__ == \"__main__\":\n    demonstration()",
+     "caption": "Plan before and after an index (timings vary by machine)",
+     "file": "Optimization_Learnings/optimization_examples/sqlite_index.py"
+    },
+    {
+     "t": "compare",
+     "title": "Cache patterns",
+     "columns": [
+      "Cache-aside",
+      "Read-through",
+      "Write-through",
+      "Write-behind"
+     ],
+     "rows": [
+      {
+       "label": "How",
+       "cells": [
+        "App reads cache, loads on miss, populates",
+        "Cache layer loads missing values",
+        "Update cache and store together",
+        "Buffer writes, persist later"
+       ]
+      },
+      {
+       "label": "Risk",
+       "cells": [
+        "Stale data, stampede",
+        "Cache layer coupling",
+        "Slower writes",
+        "Data loss and complexity"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "expand",
+     "title": "Cache risks to design for",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "**Stampede:** many callers rebuild an expired key; use request coalescing, locks, early refresh or jittered TTLs. **Hot keys:** replicate, shard or redesign. **Unbounded cardinality:** enforce size limits. **Negative-result storms:** cache safe not-found results briefly. A high hit ratio can hide terrible misses, so measure hit latency, miss latency, source load, evictions and memory together."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "overload",
+   "kind": "advanced",
+   "title": "Concurrency, retries and overload",
+   "level": "advanced",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Concurrency helps when work waits on independent I/O; it does not make CPU free and it can overload downstream systems. **Bound everything**: in-flight requests, pools, queue depth and age, fan-out, batch size and time. A bounded system can reject; an unbounded system lets memory or latency choose the limit.\n\n**Retries multiply load during incidents.** Retry only transient, safe operations with exponential backoff, jitter, limits, a total deadline and a budget, and at one responsible layer. The repo's example: extra attempts at several layers multiply one operation into dozens of calls."
+    },
+    {
+     "t": "compare",
+     "title": "Overload controls",
+     "columns": [
+      "Bounded queue",
+      "Deadline",
+      "Retry budget",
+      "Load shedding"
+     ],
+     "rows": [
+      {
+       "label": "Purpose",
+       "cells": [
+        "Stop memory growth and hidden latency",
+        "Stop work nobody is waiting for",
+        "Stop retry storms",
+        "Preserve useful work at reduced capacity"
+       ]
+      },
+      {
+       "label": "Where",
+       "cells": [
+        "Every producer/consumer boundary",
+        "Propagate remaining time on every hop",
+        "One layer, with a global cap",
+        "Early: before costly parsing or fan-out"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "expand",
+     "title": "Tail latency amplification",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "A request that waits for many parallel calls is limited by the slowest one. If each of 100 parallel calls is slow 1% of the time, the chance that at least one is slow is 1 - 0.99^100, about 63%. Reduce fan-out, set deadlines, and hedge only idempotent requests after a percentile-based delay under an extra-load budget."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "capacity",
+   "kind": "concepts",
+   "title": "Observability and capacity",
+   "level": "advanced",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "You cannot optimize what you cannot see. The repo recommends four signals: **metrics, traces, logs, profiles**, correlated by service, version, route and trace id, with bounded label cardinality (never raw user or request ids as labels). Start from user-visible SLIs: request rate, error rate, latency distribution, availability, queue age.\n\nFor capacity, the repo's model is:"
+    },
+    {
+     "t": "code",
+     "lang": "text",
+     "code": "demand            = arrival rate x resource cost per operation\nrequired capacity = demand / target utilization",
+     "caption": "From 15-observability-capacity-and-continuous-optimization.md"
+    },
+    {
+     "t": "md",
+     "text": "Example: 1,200 requests/s at 5 ms of CPU each is 6 CPU-seconds per second; at a 60% target utilization you need 10 cores. Headroom must cover bursts, autoscaling delay, deployments and failure-domain loss. Autoscaling reacts after a signal changes, so it does not replace capacity planning."
+    },
+    {
+     "t": "callout",
+     "tone": "tip",
+     "text": "High utilization is not automatically a problem. Saturation means demand is waiting because a resource cannot serve it immediately.",
+     "title": "Utilization versus saturation"
+    }
+   ]
+  },
+  {
+   "id": "mistakes",
+   "kind": "mistakes",
+   "title": "Common mistakes",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "The failure modes in the repo cluster around weak measurement and unbounded additions: caches, concurrency and indexes without limits. See the interactive list."
+    }
+   ]
+  },
+  {
+   "id": "best-practices",
+   "kind": "best-practices",
+   "title": "Best practices",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "- Write a **decision record** for material changes: problem, baseline, bottleneck evidence, change, expected and actual result, risks, regression guard and rollback.\n- Use the symptom matrix from the playbook: high p99 starts with traces, queues and saturation; slow DB starts with query stats and actual plans; retry storm starts with attempts per request.\n- Never trade away correctness, authorization or durability to win a benchmark.\n- Check cold, peak, overload and failure behaviour, and predict the next bottleneck.\n- Gate on layered checks (micro-benchmarks, endpoint budgets, load tests, canary SLOs) with tolerance bands and a named owner."
+    }
+   ]
+  },
+  {
+   "id": "related",
+   "kind": "related",
+   "title": "Related topics",
+   "level": "beginner",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Load tests from *Performance Testing with Locust* produce the measurements this loop consumes. See *Observability and SRE* for SLIs and SLOs, and *Scalability and Caching* for system-level caching and sharding."
+    }
+   ]
+  }
+ ],
+ "mistakes": [
+  {
+   "id": "m1",
+   "title": "Optimizing before measuring",
+   "wrong": "This function looks slow, so rewrite it.",
+   "why": "The hot spot is usually elsewhere; a 2% component cannot yield a 50% end-to-end improvement.",
+   "fix": "Profile or trace first and prove the bottleneck, then make one change."
+  },
+  {
+   "id": "m2",
+   "title": "Judging by the average or the fastest run",
+   "wrong": "Average latency dropped, so it is faster.",
+   "why": "Averages hide tails, and best-of-N runs hide variance; tails can get worse while the mean improves.",
+   "fix": "Compare p50, p95, p99, errors and the number of observations over repeated runs."
+  },
+  {
+   "id": "m3",
+   "title": "Unbounded caches and queues",
+   "wrong": "Add a cache or queue to absorb the load.",
+   "why": "Without limits, keys, memory or queue age grow until latency or memory fails the system.",
+   "fix": "Bound size and age, define invalidation ownership, and monitor evictions and queue age."
+  },
+  {
+   "id": "m4",
+   "title": "Retrying at every layer",
+   "wrong": "Every client, service and library retries three times.",
+   "why": "Attempts multiply across layers and consume the capacity needed for recovery.",
+   "fix": "Retry at one layer with backoff, jitter, a deadline and a budget."
+  },
+  {
+   "id": "m5",
+   "title": "Keeping an index or optimization without checking its cost",
+   "wrong": "An index made the read fast, so add indexes everywhere.",
+   "why": "Each index adds write, memory and storage cost and may not be used.",
+   "fix": "Check plans, write cost and usage, then remove redundant indexes after a workload cycle."
+  }
+ ],
+ "quiz": [
+  {
+   "id": "q1",
+   "type": "tf",
+   "kind": "concept",
+   "difficulty": 1,
+   "prompt": "Speeding up a component that accounts for 2% of end-to-end latency can deliver a 50% end-to-end latency reduction.",
+   "answer": false,
+   "explain": "Even making that component instant removes at most 2% of the time. This is Amdahl's law at work.",
+   "hint": "What is the maximum you can remove?"
+  },
+  {
+   "id": "q2",
+   "type": "mcq",
+   "kind": "concept",
+   "difficulty": 1,
+   "prompt": "According to the repo, what should you try first when reducing work?",
+   "options": [
+    "Add more servers",
+    "Rewrite in a faster language",
+    "Increase thread counts",
+    "Remove unnecessary work"
+   ],
+   "answer": 3,
+   "explain": "Removing work (unneeded requests, queries, parsing, recomputation) is the first and highest-leverage move; scaling resources comes last.",
+   "wrong": {
+    "0": "Scaling is the last step, after waste is reduced.",
+    "1": "That is a large, unmeasured cost with no evidence it targets the bottleneck.",
+    "2": "More concurrency can overload dependencies and does not remove work."
+   },
+   "hint": "The first item in the repo's ordered list."
+  },
+  {
+   "id": "q3",
+   "type": "mcq",
+   "kind": "concept",
+   "difficulty": 1,
+   "prompt": "Which tool answers 'where is time spent in this program?'",
+   "options": [
+    "A profiler",
+    "A microbenchmark",
+    "A load test",
+    "A cache hit ratio"
+   ],
+   "answer": 0,
+   "explain": "A profiler attributes time to code. A benchmark compares implementations.",
+   "wrong": {
+    "1": "A benchmark says which implementation is faster, not where time goes.",
+    "2": "A load test shows behaviour under concurrency.",
+    "3": "Hit ratio describes cache effectiveness."
+   },
+   "hint": "Think cProfile."
+  },
+  {
+   "id": "q4",
+   "type": "mcq",
+   "kind": "code",
+   "difficulty": 2,
+   "prompt": "Using nearest-rank percentiles on these 20 latencies (ms), what are the mean and p95?",
+   "code": {
+    "lang": "python",
+    "code": "latencies = [100] * 18 + [200, 2000]\nmean = sum(latencies) / len(latencies)\nordered = sorted(latencies)\nimport math\np95 = ordered[math.ceil(0.95 * len(ordered)) - 1]\nprint(mean, p95)"
+   },
+   "options": [
+    "200.0 and 2000",
+    "100.0 and 100",
+    "200.0 and 200",
+    "2000.0 and 200"
+   ],
+   "answer": 2,
+   "explain": "Sum is 1800 + 200 + 2000 = 4000, mean 200. Rank ceil(19) = 19, the 19th sorted value is 200.",
+   "wrong": {
+    "0": "The 20th value (2000) is the p99 rank, not p95.",
+    "1": "That is the median, not the mean and p95.",
+    "3": "The mean is 200, not 2000."
+   },
+   "hint": "ceil(0.95 * 20) = 19."
+  },
+  {
+   "id": "q5",
+   "type": "mcq",
+   "kind": "debug",
+   "difficulty": 2,
+   "prompt": "A teammate claims their change made an endpoint 'twice as fast', based on this measurement. What is wrong with the evidence?",
+   "code": {
+    "lang": "python",
+    "code": "import time\n\nt0 = time.perf_counter(); old_version(); old_t = time.perf_counter() - t0\nt0 = time.perf_counter(); new_version(); new_t = time.perf_counter() - t0\nprint(old_t / new_t)   # 2.1 -> 'twice as fast'"
+   },
+   "options": [
+    "Nothing, one run is enough",
+    "They should have used the average of two runs",
+    "They should only measure the slow path",
+    "A single run is not a distribution, and the workload, environment and warm state are not controlled"
+   ],
+   "answer": 3,
+   "explain": "The repo says to time repeated runs, compare distributions, control workload and environment, and separate warm and cold states.",
+   "wrong": {
+    "0": "Variance and warm-up can easily account for a 2x difference.",
+    "1": "Two runs are still not enough to estimate a distribution.",
+    "2": "Restricting to the slow path gives a biased picture."
+   },
+   "hint": "How many observations and how controlled?"
+  },
+  {
+   "id": "q6",
+   "type": "multi",
+   "kind": "concept",
+   "difficulty": 2,
+   "prompt": "Which belong in a good cache design according to the repo? Select all that apply.",
+   "options": [
+    "Defined acceptable staleness",
+    "Clear invalidation ownership",
+    "An unbounded map for simplicity",
+    "Defined behaviour if the cache or source is down"
+   ],
+   "answer": [
+    0,
+    1,
+    3
+   ],
+   "explain": "The repo lists key mapping, staleness, invalidation owner, bounded memory with observable eviction, and failure behaviour.",
+   "wrong": {
+    "2": "Memory must be bounded and eviction observable."
+   },
+   "hint": "Think about what can go wrong later."
+  },
+  {
+   "id": "q7",
+   "type": "mcq",
+   "kind": "scenario",
+   "difficulty": 2,
+   "prompt": "A service handles 2,000 requests per second with 100 ms average latency. By Little's law, how many requests are in flight on average?",
+   "options": [
+    "200",
+    "20",
+    "2,000",
+    "20,000"
+   ],
+   "answer": 0,
+   "explain": "Concurrency = throughput x time in system = 2,000 x 0.1 s = 200.",
+   "wrong": {
+    "1": "That divides instead of multiplies and misplaces the unit.",
+    "2": "That is the throughput, not the concurrency.",
+    "3": "That would require 10 s average latency."
+   },
+   "hint": "Convert 100 ms to seconds first."
+  },
+  {
+   "id": "q8",
+   "type": "short",
+   "kind": "concept",
+   "difficulty": 2,
+   "prompt": "1,200 requests/s each use 5 ms of CPU. At a 60% target utilization, how many CPU cores are required? (give the number)",
+   "accept": [
+    "10"
+   ],
+   "modelAnswer": "10 cores (1,200 x 0.005 = 6 core-seconds per second; 6 / 0.6 = 10).",
+   "explain": "The repo's formula is required capacity = demand / target utilization.",
+   "hint": "First compute demand in core-seconds per second."
+  },
+  {
+   "id": "q9",
+   "type": "tf",
+   "kind": "concept",
+   "difficulty": 3,
+   "prompt": "A closed-loop load test that waits for each response always reports overload accurately.",
+   "answer": false,
+   "explain": "It sends less traffic when the system slows (coordinated omission), hiding overload. Use open or controlled-arrival workloads and include queueing delay.",
+   "hint": "What happens to the arrival rate when responses are slow?"
+  },
+  {
+   "id": "q10",
+   "type": "mcq",
+   "kind": "scenario",
+   "difficulty": 3,
+   "prompt": "If 80% of a request's time can be accelerated by a factor of 4 (the rest cannot), what is the overall speedup by Amdahl's law?",
+   "options": [
+    "4.0",
+    "3.2",
+    "5.0",
+    "2.5"
+   ],
+   "answer": 3,
+   "explain": "1 / ((1 - 0.8) + 0.8 / 4) = 1 / (0.2 + 0.2) = 2.5.",
+   "wrong": {
+    "0": "That would need the entire request to be accelerated.",
+    "1": "That multiplies 0.8 by 4 and ignores the unaccelerated part.",
+    "2": "That is the ceiling for P = 0.8 (infinite S), not for S = 4."
+   },
+   "hint": "Add the unaccelerated and accelerated portions of time."
+  }
+ ],
+ "exercises": [
+  {
+   "id": "e1",
+   "title": "Put numbers on a claim",
+   "difficulty": 1,
+   "kind": "concept",
+   "objective": "Use Amdahl and Little to sanity-check statements.",
+   "concepts": [
+    "Amdahl",
+    "Little"
+   ],
+   "statement": "(a) A team will optimize a function that takes 10% of request time, making it 5x faster. What overall speedup do they get? (b) An API does 500 requests/s with 250 ms average latency. How many requests are in flight? (c) If your connection pool has 100 connections and each request holds one for 50 ms, what throughput can it sustain?",
+   "hints": [
+    "Amdahl: 1 / ((1 - P) + P / S).",
+    "Little: throughput x time.",
+    "Rearrange Little: throughput = concurrency / time."
+   ],
+   "expected": "(a) about 1.087, (b) 125, (c) 2,000 requests/s.",
+   "checklist": [
+    "Converted milliseconds to seconds",
+    "Used the right formula",
+    "Stated the result in sensible units"
+   ],
+   "solution": [
+    {
+     "t": "md",
+     "text": "(a) 1 / (0.9 + 0.1/5) = 1 / 0.92 = 1.087, about 8% faster overall. (b) 500 x 0.25 = 125. (c) 100 / 0.05 = 2,000 requests/s at most from this pool."
+    }
+   ],
+   "explanation": "A 5x speedup on 10% of the time yields under 9% overall, which is why you target the dominant contributor.",
+   "extra": "What is the maximum overall speedup if that function became instant?"
+  },
+  {
+   "id": "e2",
+   "title": "Write a trustworthy micro-benchmark",
+   "difficulty": 2,
+   "kind": "implementation",
+   "objective": "Follow the repo's benchmark structure: equivalence first, repeated runs, median.",
+   "concepts": [
+    "benchmarking",
+    "median"
+   ],
+   "statement": "Compare summing with a loop versus the built-in sum on 10,000 integers. Assert both give the same result, measure with `timeit.repeat`, report the median of 5 repeats, and do not time the data setup.",
+   "starter": {
+    "lang": "python",
+    "code": "from statistics import median\nfrom timeit import repeat\n\ndef sum_loop(values):\n    # your code here\n    pass\n\n# build data once, outside the timed region\n"
+   },
+   "hints": [
+    "Assert equality before timing.",
+    "Pass a lambda to repeat so setup is outside it.",
+    "Use number and repeat parameters."
+   ],
+   "expected": "Prints two medians; built-in sum is typically faster, but the exact ratio varies.",
+   "checklist": [
+    "Correctness asserted first",
+    "Setup excluded from timing",
+    "Median of several repeats"
+   ],
+   "solution": [
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "from statistics import median\nfrom timeit import repeat\n\ndef sum_loop(values):\n    total = 0\n    for v in values:\n        total += v\n    return total\n\nvalues = list(range(10_000))\nassert sum_loop(values) == sum(values)\n\nloop_t = median(repeat(lambda: sum_loop(values), number=100, repeat=5))\nbuiltin_t = median(repeat(lambda: sum(values), number=100, repeat=5))\nprint(f'loop    {loop_t:.6f}s')\nprint(f'builtin {builtin_t:.6f}s')"
+    }
+   ],
+   "explanation": "It mirrors benchmarking.py: verify equivalence, repeat, report a median, and keep setup out of the timed region. It supports only a claim about this micro-operation, not end-to-end impact.",
+   "extra": "Why might the ratio differ on another machine or Python version?"
+  },
+  {
+   "id": "e3",
+   "title": "Bound the cache",
+   "difficulty": 3,
+   "kind": "debug",
+   "objective": "Fix the unbounded growth found in ttl_cache.py.",
+   "concepts": [
+    "cache",
+    "eviction"
+   ],
+   "statement": "The repo's `TTLCache` never removes expired entries unless the same key is requested again. Add a `max_entries` limit with a simple rule: when full, first purge expired entries, then if still full drop the oldest-inserted entry. Show with an injected clock that the size never exceeds the limit.",
+   "starter": {
+    "lang": "python",
+    "code": "class BoundedTTLCache:\n    def __init__(self, ttl, max_entries, clock):\n        self.ttl, self.max_entries, self.clock = ttl, max_entries, clock\n        self.entries = {}   # key -> (value, expires_at)\n\n    def get_or_load(self, key, loader):\n        # your code here\n        pass"
+   },
+   "hints": [
+    "Python dicts keep insertion order.",
+    "Purge expired entries when you need space.",
+    "`next(iter(self.entries))` is the oldest-inserted key."
+   ],
+   "expected": "len(entries) never exceeds max_entries, and hits and expiry still behave.",
+   "checklist": [
+    "Purges expired entries first",
+    "Evicts one more if still full",
+    "Tested with the fake clock"
+   ],
+   "solution": [
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "class BoundedTTLCache:\n    def __init__(self, ttl, max_entries, clock):\n        self.ttl, self.max_entries, self.clock = ttl, max_entries, clock\n        self.entries = {}   # key -> (value, expires_at)\n\n    def get_or_load(self, key, loader):\n        now = self.clock()\n        hit = self.entries.get(key)\n        if hit is not None and hit[1] > now:\n            return hit[0]\n        value = loader()\n        self.entries.pop(key, None)\n        if len(self.entries) >= self.max_entries:\n            self.entries = {k: v for k, v in self.entries.items() if v[1] > now}\n        if len(self.entries) >= self.max_entries:\n            del self.entries[next(iter(self.entries))]\n        self.entries[key] = (value, now + self.ttl)\n        return value\n\nt = [0.0]\ncache = BoundedTTLCache(5, 3, lambda: t[0])\nfor i in range(10):\n    cache.get_or_load(i, lambda i=i: i)\n    assert len(cache.entries) <= 3\nt[0] = 100.0\ncache.get_or_load('x', lambda: 'x')\nassert len(cache.entries) == 1\nprint('ok')"
+    }
+   ],
+   "explanation": "Purging expired entries first keeps useful live entries; the fallback drops the oldest insertion (FIFO). A production cache would use LRU or a library and add stampede protection.",
+   "extra": "Add a counter for evictions so the bound is observable, as the repo recommends."
+  },
+  {
+   "id": "e4",
+   "title": "Diagnose a slow p99",
+   "difficulty": 3,
+   "kind": "scenario",
+   "objective": "Use the playbook rather than guessing.",
+   "concepts": [
+    "tail latency",
+    "playbook",
+    "retries"
+   ],
+   "statement": "After a release, p50 is unchanged at 80 ms but p99 jumped from 400 ms to 3 s. CPU is 45%. A downstream dependency shows rising latency and the number of attempts per original request rose from 1.0 to 2.7. Write the investigation order and your first three interventions.",
+   "hints": [
+    "Start with the symptom matrix row for high p99.",
+    "Retries add load to a slow dependency.",
+    "Think deadlines and budgets."
+   ],
+   "expected": "Traces and queues first; fix retry amplification, add deadlines, protect the dependency.",
+   "checklist": [
+    "Used evidence before changes",
+    "Addressed retry amplification",
+    "Predicted the next bottleneck"
+   ],
+   "solution": [
+    {
+     "t": "md",
+     "text": "1. Evidence: compare fast and slow traces by route and version; check queue age, saturation and attempts per request (2.7 is the strongest clue).\n2. Stop amplification: retry at one layer only, with backoff, jitter and a retry budget; honour server retry guidance.\n3. Add deadlines that propagate remaining time and cancel abandoned work; add a concurrency limit or circuit breaker for the slow dependency.\n4. Verify p50, p95, p99, errors and cost on the same workload; check the next bottleneck (the dependency itself) and add a regression gate on attempts per request."
+    }
+   ],
+   "explanation": "The overload playbook says stop retries and nonessential work from amplifying demand first; retries consume the capacity needed for recovery.",
+   "extra": "How would hedging help, and what would you require before enabling it?"
+  }
+ ],
+ "interview": [
+  {
+   "id": "i1",
+   "level": 1,
+   "type": "conceptual",
+   "question": "How do you approach optimizing a slow service?",
+   "hint": "Think loop, not tricks.",
+   "answer": "Define the user-visible target and a budget (e.g. p95), record a baseline workload and environment, find the bottleneck with a profile, trace or query plan, change one thing, rerun the same workload and compare distributions, check trade-offs (correctness, tail, cost, failure behaviour), then add a regression guard. Prefer removing work before making it faster, and scaling last.",
+   "keyPoints": [
+    "Budget and baseline first",
+    "Evidence for the bottleneck",
+    "One change at a time",
+    "Compare distributions",
+    "Regression guard"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Add a cache.",
+     "why": "Without evidence a cache may add staleness and complexity without touching the bottleneck."
+    }
+   ],
+   "followups": [
+    {
+     "q": "What if the first change gives no improvement?",
+     "a": "The hypothesis was wrong; revert and use the evidence again to pick a new one."
+    },
+    {
+     "q": "What goes in a decision record?",
+     "a": "Problem, baseline, evidence, change, expected and actual result, risks, guard and rollback."
+    }
+   ]
+  },
+  {
+   "id": "i2",
+   "level": 2,
+   "type": "conceptual",
+   "question": "Explain Amdahl's law and Little's law with examples of how you use them.",
+   "hint": "One caps speedup, one relates concurrency to latency.",
+   "answer": "**Amdahl:** speedup = 1 / ((1 - P) + P / S). If 80% of time is accelerated 4x the total speedup is 2.5x, and the ceiling is 5x even with infinite S, so target the dominant contributor. **Little:** concurrency = throughput x time in system. At 2,000 rps and 100 ms there are about 200 requests in flight, which sizes connection pools, memory and queue capacity.",
+   "keyPoints": [
+    "Amdahl formula and ceiling",
+    "Little formula with units",
+    "Sizing pools from Little",
+    "Profile the dominant part"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Doubling workers doubles throughput.",
+     "why": "Coordination, contention and serialization limit parallel speedup."
+    }
+   ],
+   "followups": [
+    {
+     "q": "What if the pool size is 50 at 100 ms each?",
+     "a": "Throughput is at most 50 / 0.1 = 500 requests/s."
+    },
+    {
+     "q": "Why do fast systems still queue?",
+     "a": "Latency rises nonlinearly near saturation; headroom absorbs burst variance."
+    }
+   ]
+  },
+  {
+   "id": "i3",
+   "level": 2,
+   "type": "scenario",
+   "question": "p99 latency doubled after a release but p50 is flat. What do you do?",
+   "hint": "Tails come from queues, fan-out and dependencies.",
+   "answer": "Compare slow versus fast traces by route, version, region and input size. Check saturation, queue age, lock contention, GC, hot partitions and attempts per request. Add deadlines and cancellation, remove serial or fan-out work, bound concurrency, and verify at p50, p95, p99, errors and cost.",
+   "keyPoints": [
+    "Traces before changes",
+    "Check retries and queues",
+    "Deadlines and cancellation",
+    "Validate tail and cost"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Increase the timeout.",
+     "why": "Longer timeouts keep abandoned work alive and worsen queues."
+    }
+   ],
+   "followups": [
+    {
+     "q": "What is tail amplification?",
+     "a": "A request waiting on many parallel calls is bounded by the slowest, so small per-call slow probabilities compound."
+    }
+   ]
+  },
+  {
+   "type": "coding",
+   "id": "i4",
+   "level": 2,
+   "question": "Write a benchmark comparing two implementations and explain why your method is trustworthy.",
+   "hint": "Equivalence, repetition, median, setup excluded.",
+   "answer": "```python\nfrom statistics import median\nfrom timeit import repeat\n\nassert f_new(data) == f_old(data)\nold = median(repeat(lambda: f_old(data), number=100, repeat=7))\nnew = median(repeat(lambda: f_new(data), number=100, repeat=7))\n```\nIt verifies equivalent output first, uses representative data built once outside the timed region, repeats enough to see variance, and reports a median. It supports a claim about the micro-operation only, not end-to-end impact.",
+   "keyPoints": [
+    "Equivalent output asserted",
+    "Representative input",
+    "Repeat and median",
+    "Setup excluded",
+    "No end-to-end claims"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Time one run and take the minimum.",
+     "why": "The minimum hides variance and is not representative."
+    }
+   ],
+   "followups": [
+    {
+     "q": "What else would you control?",
+     "a": "Warm-up, caches, CPU frequency, background work and run order."
+    }
+   ]
+  },
+  {
+   "id": "i5",
+   "level": 3,
+   "type": "scenario",
+   "question": "A downstream dependency is slow and your service is melting. Walk through overload control.",
+   "hint": "Stop amplification first.",
+   "answer": "Follow the overload order: know the safe envelope, detect the saturating resource, reject excess work early (before costly parsing or fan-out), protect the dependency with concurrency limits and circuit breakers, prefer important work with priorities and fairness, degrade optional features, and shed enough load to recover. Stop retries and nonessential background work first, enforce deadlines, and add capacity only without forwarding overload.",
+   "keyPoints": [
+    "Stop retries and background work",
+    "Reject early",
+    "Bulkheads and circuit breakers",
+    "Degrade optional features",
+    "Shed to recover"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Scale out the service immediately.",
+     "why": "More instances can forward more load to the slow dependency."
+    }
+   ],
+   "followups": [
+    {
+     "q": "What do you test beforehand?",
+     "a": "Overload, dependency slowness, retry storms, cold recovery and traffic restoration, verifying recovery time and useful throughput."
+    },
+    {
+     "q": "How big is a retry storm?",
+     "a": "Three attempts at each of three layers can reach 4 x 4 x 4 = 64 calls for one failing operation."
+    }
+   ]
+  }
+ ],
+ "flashcards": [
+  {
+   "id": "f1",
+   "kind": "concept",
+   "front": "The optimization loop (short form)?",
+   "back": "Outcome and budget, baseline, find bottleneck, one change, verify with distributions, check trade-offs, add a regression guard."
+  },
+  {
+   "id": "f2",
+   "kind": "concept",
+   "front": "Order of leverage?",
+   "back": "Remove work, do it less often, make it cheaper, move it, parallelize, scale."
+  },
+  {
+   "id": "f3",
+   "kind": "definition",
+   "front": "Amdahl's law",
+   "back": "speedup = 1 / ((1 - P) + P / S); the unaccelerated fraction caps the gain."
+  },
+  {
+   "id": "f4",
+   "kind": "definition",
+   "front": "Little's law",
+   "back": "concurrency = throughput x average time in system (2,000 rps x 0.1 s = 200)."
+  },
+  {
+   "id": "f5",
+   "kind": "concept",
+   "front": "Profiler vs benchmark?",
+   "back": "Profiler: where is time spent. Benchmark: which implementation is faster for this workload."
+  },
+  {
+   "id": "f6",
+   "kind": "concept",
+   "front": "Capacity formula?",
+   "back": "demand = arrival rate x cost per operation; required capacity = demand / target utilization."
+  },
+  {
+   "id": "f7",
+   "kind": "concept",
+   "front": "Why bound queues and pools?",
+   "back": "A bounded system can reject or defer; an unbounded one lets memory or latency pick the limit."
+  },
+  {
+   "id": "f8",
+   "kind": "concept",
+   "front": "Retry discipline?",
+   "back": "Only transient safe operations, backoff with jitter, attempt and time limits, a budget, one layer."
+  },
+  {
+   "id": "f9",
+   "kind": "definition",
+   "front": "Coordinated omission",
+   "back": "A closed-loop test sends less traffic when the system slows, hiding overload."
+  }
+ ]
+}

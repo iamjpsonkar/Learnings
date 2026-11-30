@@ -1,0 +1,1176 @@
+{
+ "id": "ml-preprocessing-regression",
+ "summary": "How to turn a raw table into model-ready numbers (missing values, encoding, split, scaling) and how linear, polynomial, SVR, tree and forest regressors predict a number.",
+ "minutes": 40,
+ "tags": [
+  "preprocessing",
+  "regression",
+  "scikit-learn",
+  "feature scaling",
+  "R-squared"
+ ],
+ "sources": [
+  {
+   "path": "ML_Learnings/README.md",
+   "note": "Data Preprocessing, Regression and Regression Model Selection sections (lines 1-950)"
+  },
+  {
+   "path": "ML_Learnings/Data_Preprocessing/Datasets/data_preprocessing_tools.py",
+   "note": "Imputer, one-hot and label encoding, split and scaler script"
+  },
+  {
+   "path": "ML_Learnings/Regression/Simple_Linear_Regression/Datasets/simple_linear_regression.py",
+   "note": "Simple linear regression script"
+  },
+  {
+   "path": "ML_Learnings/Regression/Polynomial_Regression/Datasets/polynomial_regression.py",
+   "note": "Polynomial regression script"
+  },
+  {
+   "path": "ML_Learnings/Regression/Model_Selection_Regression/Datasets/support_vector_regression.py",
+   "note": "Model comparison with R-squared"
+  }
+ ],
+ "recap": {
+  "summary": "Models only understand numbers, so raw data is cleaned (missing values), encoded (categories), split into train and test, and scaled using statistics learned from the training set only. Regression then predicts a continuous value; linear models are simple and interpretable, while polynomial, SVR, tree and forest models capture curves. R-squared and adjusted R-squared compare them.",
+  "keyPoints": [
+   "Fill missing values with the mean, median or most frequent value, or drop the rows.",
+   "One-hot encode categorical features; label-encode the target.",
+   "Split into train and test sets before fitting anything that learns from data.",
+   "Fit the scaler on training data, then only transform the test data.",
+   "Simple regression: y = b0 + b1 x; multiple regression adds more features; polynomial adds powers of x but is still linear in its coefficients.",
+   "SVR needs scaled X and y; decision trees and forests do not.",
+   "R-squared = 1 - SS_res / SS_tot; adjusted R-squared penalises useless extra features."
+  ],
+  "definitions": [
+   {
+    "term": "Feature scaling",
+    "meaning": "Rescaling numeric columns so no feature dominates only because its units are larger."
+   },
+   {
+    "term": "One-hot encoding",
+    "meaning": "Replacing a category column with one 0/1 column per category."
+   },
+   {
+    "term": "Data leakage",
+    "meaning": "Information from the test data influencing training, which makes test scores look better than real-world results."
+   },
+   {
+    "term": "R-squared",
+    "meaning": "The fraction of the target's variance explained by the model: 1 - SS_res / SS_tot."
+   },
+   {
+    "term": "Ensemble",
+    "meaning": "A model that combines the predictions of many smaller models, such as the trees in a random forest."
+   }
+  ]
+ },
+ "sections": [
+  {
+   "id": "intro",
+   "kind": "intro",
+   "title": "From raw table to prediction",
+   "level": "beginner",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Machine learning models do arithmetic, so they need clean numeric tables. The first half of the repository's `ML_Learnings/README.md` shows the standard preparation steps on a ten-row table of countries, ages, salaries and a Yes/No purchase flag. The second half shows **regression**: predicting a continuous number such as a salary."
+    },
+    {
+     "t": "md",
+     "text": "A typical recipe, as the repo writes it:\n\n1. Import numpy, matplotlib and pandas.\n2. Read the CSV and split it into features `X` and target `y`.\n3. Fill missing values.\n4. Encode categories.\n5. Split into training and test sets.\n6. Scale features.\n7. Train a model and predict."
+    },
+    {
+     "t": "callout",
+     "tone": "note",
+     "title": "How to read this lesson",
+     "text": "Sections marked *repo* follow the repository notes and scripts. Sections marked *supplement* add background the repo does not cover. The runnable snippets here use only plain Python so you can execute them anywhere; the scikit-learn blocks are copied from the repo and are not executed by this platform."
+    }
+   ]
+  },
+  {
+   "id": "why",
+   "kind": "why",
+   "title": "Why preprocessing matters",
+   "level": "beginner",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "- **Garbage in, garbage out:** a model cannot use the text `France` or a blank cell, and one huge-valued column can swamp the rest.\n- **Honest evaluation:** if test data leaks into training, you report a score that real users will never see.\n- **Interviews and real work:** most of a data scientist's time is spent on exactly these steps, and questions about leakage and scaling are routine.\n- **Choosing a model:** knowing which models need scaling (SVR, KNN) and which do not (trees) saves wasted effort."
+    }
+   ]
+  },
+  {
+   "id": "pipeline",
+   "kind": "concepts",
+   "title": "The preprocessing pipeline",
+   "level": "beginner",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "The order of steps matters. Anything that *learns a number from data* (a mean to fill blanks, a mean and standard deviation to scale) must learn it from the **training** rows only. Click each node to see why it sits where it does."
+    },
+    {
+     "t": "diagram",
+     "title": "Preprocessing pipeline",
+     "direction": "LR",
+     "nodes": [
+      {
+       "id": "raw",
+       "label": "Raw CSV",
+       "detail": "Mixed text and numbers with blanks, read with pandas read_csv.",
+       "group": "data"
+      },
+      {
+       "id": "xy",
+       "label": "Split X / y",
+       "detail": "iloc[:, :-1] are the features, iloc[:, -1] is the target.",
+       "group": "data"
+      },
+      {
+       "id": "impute",
+       "label": "Impute",
+       "detail": "Fill NaN with mean, median or most frequent value using SimpleImputer.",
+       "group": "clean"
+      },
+      {
+       "id": "encode",
+       "label": "Encode",
+       "detail": "OneHotEncoder for feature categories, LabelEncoder for the target.",
+       "group": "clean"
+      },
+      {
+       "id": "split",
+       "label": "Train / test split",
+       "detail": "train_test_split holds back rows that the model never sees while learning.",
+       "group": "split"
+      },
+      {
+       "id": "scale",
+       "label": "Scale",
+       "detail": "Fit the scaler on the training rows, then transform both sets.",
+       "group": "split"
+      },
+      {
+       "id": "fit",
+       "label": "Fit model",
+       "detail": "Learn parameters from the training set only.",
+       "group": "model"
+      },
+      {
+       "id": "eval",
+       "label": "Evaluate",
+       "detail": "Predict the test set and compare, for example with R-squared.",
+       "group": "model"
+      }
+     ],
+     "edges": [
+      [
+       "raw",
+       "xy"
+      ],
+      [
+       "xy",
+       "impute"
+      ],
+      [
+       "impute",
+       "encode"
+      ],
+      [
+       "encode",
+       "split"
+      ],
+      [
+       "split",
+       "scale"
+      ],
+      [
+       "scale",
+       "fit"
+      ],
+      [
+       "fit",
+       "eval"
+      ]
+     ],
+     "caption": "Order used in the repo. Section 'Mistakes' explains why imputing before the split is the one step that deserves care."
+    }
+   ]
+  },
+  {
+   "id": "how-prep",
+   "kind": "how",
+   "title": "Missing values, encoding, split and scaling",
+   "level": "beginner",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "stepper",
+     "title": "What each step does to the repo's Data.csv",
+     "steps": [
+      {
+       "title": "1. Find the blanks",
+       "text": "The table has two blanks: Germany's Salary (row 5) and Spain's Age (row 7)."
+      },
+      {
+       "title": "2. Impute",
+       "text": "SimpleImputer(strategy='mean') replaces the Salary blank with the mean of the 9 known salaries (63777.8) and the Age blank with the mean of the 9 known ages (38.8). Other strategies: median, most_frequent."
+      },
+      {
+       "title": "3. One-hot encode Country",
+       "text": "ColumnTransformer with OneHotEncoder turns Country into three 0/1 columns: France = 1 0 0, Germany = 0 1 0, Spain = 0 0 1 (alphabetical order). The remaining columns pass through."
+      },
+      {
+       "title": "4. Label-encode the target",
+       "text": "LabelEncoder maps No to 0 and Yes to 1. This is for the dependent variable y only."
+      },
+      {
+       "title": "5. Split",
+       "text": "train_test_split(X, y, test_size=0.2, random_state=1) keeps 8 rows for training and 2 for testing. random_state makes the shuffle repeatable."
+      },
+      {
+       "title": "6. Scale",
+       "text": "StandardScaler is fitted on the training Age and Salary columns and then applied to both train and test, so the test rows are scaled with the training mean and standard deviation."
+      }
+     ]
+    },
+    {
+     "t": "compare",
+     "title": "Two scaling methods",
+     "columns": [
+      "Standardisation",
+      "Min-max normalisation"
+     ],
+     "rows": [
+      {
+       "label": "Formula",
+       "cells": [
+        "(x - mean) / standard deviation",
+        "(x - min) / (max - min)"
+       ]
+      },
+      {
+       "label": "Resulting range",
+       "cells": [
+        "Centred on 0; most values fall roughly between -3 and +3 but there is no hard limit",
+        "Exactly 0 to 1 on the data it was fitted on"
+       ]
+      },
+      {
+       "label": "Sensitive to outliers?",
+       "cells": [
+        "Somewhat",
+        "Very (one extreme value squeezes the rest)"
+       ]
+      },
+      {
+       "label": "sklearn class",
+       "cells": [
+        "StandardScaler",
+        "MinMaxScaler (supplement; the repo uses StandardScaler)"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "callout",
+     "tone": "warn",
+     "title": "Verified error in the repo README (Feature Scaling)",
+     "text": "The note gives the normalisation formula as `(x - mean) / (max - min)` and says it scales to [0, 1]. That is *mean normalisation*, whose output lies roughly in [-1, 1]. For x = 10 in the column [10, 20, 30, 40] it gives (10 - 25) / 30 = -0.5. The [0, 1] formula is `(x - min) / (max - min)`, which gives 0. The runnable snippet below shows both."
+    }
+   ]
+  },
+  {
+   "id": "code-prep",
+   "kind": "code",
+   "title": "Preprocessing in code",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "This excerpt is from the repo script. It shows the leakage-safe way to scale: `fit_transform` on the training columns, plain `transform` on the test columns."
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "run": false,
+     "file": "ML_Learnings/Data_Preprocessing/Datasets/data_preprocessing_tools.py",
+     "caption": "Excerpt of data_preprocessing_tools.py (needs numpy, pandas, scikit-learn and Data.csv, so it is not executed here)",
+     "code": "from sklearn.impute import SimpleImputer\nimputer = SimpleImputer(missing_values=np.nan, strategy='mean')\nimputer.fit(X[:, 1:3])\nX[:, 1:3] = imputer.transform(X[:, 1:3])\n\nfrom sklearn.model_selection import train_test_split\nX_train, X_test, y_train, y_test = train_test_split(X, y, test_size = 0.2, random_state = 1)\n\nfrom sklearn.preprocessing import StandardScaler\nsc = StandardScaler()\nX_train[:, 3:] = sc.fit_transform(X_train[:, 3:])\nX_test[:, 3:] = sc.transform(X_test[:, 3:])"
+    },
+    {
+     "t": "md",
+     "text": "The same ideas in plain Python, so you can see the arithmetic. Run it and compare with the numbers in the stepper."
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "caption": "Mean imputation and both scaling formulas, no libraries",
+     "code": "salary = [72000, 48000, 54000, 61000, None, 58000, 52000, 79000, 83000, 67000]\nknown = [v for v in salary if v is not None]\nmean = sum(known) / len(known)\nprint(round(mean, 1))                      # 63777.8, as in the README\nfilled = [mean if v is None else v for v in salary]\n\ncol = [10, 20, 30, 40]\nmu = sum(col) / len(col)                    # 25.0\nstd = (sum((v - mu) ** 2 for v in col) / len(col)) ** 0.5   # population std, like StandardScaler\nlo, hi = min(col), max(col)\nfor x in col:\n    print(x, round((x - mu) / std, 3), round((x - lo) / (hi - lo), 3), round((x - mu) / (hi - lo), 3))\n# columns: x, standardised, min-max (0..1), the README's formula (-0.5..0.5)\n\ntest_value = 50                             # unseen row: reuse TRAIN statistics\nprint(round((test_value - mu) / std, 3))    # 2.236"
+    },
+    {
+     "t": "reveal",
+     "prompt": "In the last line we scaled the test value 50 with the training mean and standard deviation. Why not compute a fresh mean and standard deviation from the test data?",
+     "hint": "At prediction time in production, you receive one row at a time.",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "The model was trained on data scaled one specific way. A new row must be put on the *same* scale, and in production there is no test set to compute statistics from. Refitting on the test data would also let information about the test set leak into your evaluation."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "linear",
+   "kind": "concepts",
+   "title": "Simple and multiple linear regression",
+   "level": "beginner",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "**Simple linear regression** fits a straight line `y = b0 + b1 x`: `b0` is the intercept (prediction when x = 0) and `b1` is the slope (how much y changes per unit of x). The repo's example predicts Salary from Years of Experience with `LinearRegression().fit(X_train, y_train)`.\n\n**Multiple linear regression** has several inputs: `y = b0 + b1 x1 + b2 x2 + ... + bn xn`. The repo lists five assumptions: linearity, homoscedasticity (constant error spread), multivariate normality, independence of errors, and lack of multicollinearity (features should not be near-copies of each other)."
+    },
+    {
+     "t": "md",
+     "text": "Ordinary least squares picks the line that minimises the sum of squared residuals. For one feature the closed form is `b1 = Sxy / Sxx` and `b0 = mean(y) - b1 * mean(x)`."
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "caption": "Closed-form simple linear regression and R-squared in plain Python",
+     "code": "x = [1, 2, 3, 4, 5]\ny = [2, 4, 5, 4, 5]\nn = len(x)\nmx, my = sum(x) / n, sum(y) / n\nsxy = sum((a - mx) * (b - my) for a, b in zip(x, y))\nsxx = sum((a - mx) ** 2 for a in x)\nb1 = sxy / sxx\nb0 = my - b1 * mx\nprint(round(b0, 2), round(b1, 2))          # 2.2 0.6\n\npred = [b0 + b1 * a for a in x]\nss_res = sum((b - p) ** 2 for b, p in zip(y, pred))\nss_tot = sum((b - my) ** 2 for b in y)\nr2 = 1 - ss_res / ss_tot\nprint(round(ss_res, 2), round(ss_tot, 2), round(r2, 2))   # 2.4 6.0 0.6"
+    },
+    {
+     "t": "reveal",
+     "prompt": "Using the code above, what would the model predict for x = 6, and is that trustworthy if the training x values only ran from 1 to 5?",
+     "hint": "Plug 6 into y = 2.2 + 0.6x, then think about extrapolation.",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "y = 2.2 + 0.6 x 6 = 5.8. Predicting outside the range of the training data is **extrapolation**: the straight-line assumption is untested there, so treat the result with caution."
+      }
+     ]
+    },
+    {
+     "t": "callout",
+     "tone": "warn",
+     "title": "Verified typo in the repo README",
+     "text": "The README's plotting snippets for simple linear regression (lines 218 and 229) call `plt.ylable('Salary')`. matplotlib's function is `plt.ylabel`, so copying the README code raises an AttributeError. The repo's real script `simple_linear_regression.py` uses the correct `plt.ylabel`."
+    }
+   ]
+  },
+  {
+   "id": "nonlinear",
+   "kind": "concepts",
+   "title": "Polynomial, SVR, tree and forest regression",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "When a straight line does not fit, the repo tries four alternatives on the same 'Truth or Bluff' position-salary data and predicts the salary for level 6.5. Open each tab."
+    },
+    {
+     "t": "tabs",
+     "tabs": [
+      {
+       "label": "Polynomial",
+       "blocks": [
+        {
+         "t": "md",
+         "text": "Add powers of x with `PolynomialFeatures(degree=n)`, then fit an ordinary `LinearRegression` on those columns: `y = b0 + b1 x + b2 x^2 + ... + bn x^n`. The repo compares degree 2 and degree 4. It is still *linear in the coefficients*, which is why the same least-squares solver works. A very high degree can fit noise (overfitting)."
+        }
+       ]
+      },
+      {
+       "label": "SVR",
+       "blocks": [
+        {
+         "t": "md",
+         "text": "Support Vector Regression tolerates errors inside a margin and only penalises points outside it. The repo uses `SVR(kernel='rbf')` and **scales both X and y** with StandardScaler, then uses `inverse_transform` to turn the prediction back into salary units. Without scaling, the kernel distances are dominated by the large-valued column."
+        }
+       ]
+      },
+      {
+       "label": "Decision tree",
+       "blocks": [
+        {
+         "t": "md",
+         "text": "The tree splits the feature space into regions with if/else tests and predicts the **average of the training targets** in the region a new point lands in. The result is a step function, so a plot needs a fine grid (the repo uses `np.arange(min(X), max(X), 0.1)`) to look correct. No scaling is needed because splits compare one feature to a threshold."
+        }
+       ]
+      },
+      {
+       "label": "Random forest",
+       "blocks": [
+        {
+         "t": "md",
+         "text": "An **ensemble**: build N trees, each on a random sample of the data, predict with all of them and average the answers. The repo uses `RandomForestRegressor(n_estimators=10, random_state=0)`. Averaging reduces the variance of any single tree, giving a smoother, more stable prediction."
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "t": "compare",
+     "title": "Compare the regressors",
+     "columns": [
+      "Polynomial",
+      "SVR (rbf)",
+      "Decision tree",
+      "Random forest"
+     ],
+     "rows": [
+      {
+       "label": "Fits curves?",
+       "cells": [
+        "Yes (by degree)",
+        "Yes",
+        "Yes (steps)",
+        "Yes (smoother steps)"
+       ]
+      },
+      {
+       "label": "Needs feature scaling?",
+       "cells": [
+        "Usually helpful at high degree",
+        "Yes, X and y (repo)",
+        "No",
+        "No"
+       ]
+      },
+      {
+       "label": "Interpretable?",
+       "cells": [
+        "Moderate",
+        "Low",
+        "High (if shallow)",
+        "Low"
+       ]
+      },
+      {
+       "label": "Main risk",
+       "cells": [
+        "Overfits at high degree",
+        "Hyperparameters, scaling",
+        "Overfits",
+        "Slower, less transparent"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "r2",
+   "kind": "example",
+   "title": "Comparing models with R-squared",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "The repo's model-selection section fits all five regressors on the same split and prints `r2_score(y_test, y_pred)` for each. The formulas it gives:\n\n- `SS_res = sum (Yi - RYi)^2` (error of the model)\n- `SS_tot = sum (Yi - Yavg)^2` (error of always predicting the mean)\n- `R^2 = 1 - SS_res / SS_tot`\n- `Adjusted R^2 = 1 - (1 - R^2) (n - 1) / (n - p - 1)` with n samples and p features."
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "caption": "R-squared and adjusted R-squared by hand, for the earlier line (n = 5, p = 1)",
+     "code": "y = [2, 4, 5, 4, 5]\npred = [2.8, 3.4, 4.0, 4.6, 5.2]\nn, p = len(y), 1\nmean_y = sum(y) / n\nss_res = sum((a - b) ** 2 for a, b in zip(y, pred))\nss_tot = sum((a - mean_y) ** 2 for a in y)\nr2 = 1 - ss_res / ss_tot\nadj = 1 - (1 - r2) * (n - 1) / (n - p - 1)\nprint(round(r2, 4), round(adj, 4))   # 0.6 0.4667"
+    },
+    {
+     "t": "callout",
+     "tone": "warn",
+     "title": "Verified error in the repo README (Adjusted R-squared)",
+     "text": "The note says that adding a variable makes SS_res 'either going to increase or be the same', so R-squared will always increase. These contradict each other. On the training data, adding a feature to an ordinary least squares fit with an intercept makes SS_res *decrease or stay the same*, so R-squared never decreases. Adjusted R-squared fixes this by penalising p, so it can drop when a feature adds nothing."
+    },
+    {
+     "t": "reveal",
+     "prompt": "A model has R-squared 0.60 with n = 5 and p = 1. You add a useless feature and R-squared rises slightly to 0.61. Does adjusted R-squared rise too? Compute it with p = 2.",
+     "hint": "Use n - p - 1 = 2 in the denominator.",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "Adjusted = 1 - (1 - 0.61) x 4 / 2 = 1 - 0.39 x 2 = 0.22. It falls from 0.4667 to 0.22, correctly flagging that the extra feature did not earn its place."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "mistakes",
+   "kind": "mistakes",
+   "title": "Common mistakes",
+   "level": "intermediate",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Most beginner errors here are about *when* a statistic is computed: scaling before splitting, refitting on test data, or trusting a training score. The interactive list below covers each one."
+    }
+   ]
+  },
+  {
+   "id": "best-practices",
+   "kind": "best-practices",
+   "title": "Best practices",
+   "level": "intermediate",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "- Split first, then fit imputers, encoders and scalers on the training rows only. A scikit-learn `Pipeline` with a `ColumnTransformer` does this for you and also stops leakage during cross-validation.\n- Score on data the model has not seen, and report the test R-squared, not the training one.\n- Start with the simplest model; move to a curve or ensemble only when residuals show a pattern.\n- Plot the data and the residuals before trusting a number.\n- Fix `random_state` while experimenting so results are repeatable."
+    }
+   ]
+  },
+  {
+   "id": "advanced",
+   "kind": "advanced",
+   "title": "Going deeper",
+   "level": "advanced",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "expand",
+     "title": "Choosing features: the repo's five methods",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "The README lists five ways to build a multiple regression: **All-in**, **Backward elimination** (start with everything, repeatedly drop the predictor with the highest p-value above the significance level, e.g. 0.05), **Forward selection** (add the predictor with the lowest p-value below the level), **Bidirectional elimination**, and **Score comparison** (try all 2^N - 1 subsets and pick the best by a criterion). Score comparison is exhaustive and becomes impractical as N grows."
+      }
+     ]
+    },
+    {
+     "t": "expand",
+     "title": "The dummy variable trap",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "The three Country columns always sum to 1, which duplicates the intercept (perfect multicollinearity). With plain least squares this makes individual coefficients non-unique. The usual fix is to drop one category, for example `OneHotEncoder(drop='first')`. The repo keeps all three columns, which is fine for prediction with scikit-learn but not for interpreting coefficients."
+      }
+     ]
+    },
+    {
+     "t": "expand",
+     "title": "Bias, variance and overfitting",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "A straight line on curved data has high bias (underfits). A degree-10 polynomial through 11 points has near-zero training error but wild behaviour between points: high variance (overfits). Because the repo's 'Truth or Bluff' examples fit and plot on the whole dataset, they show shape, not generalisation; the model-selection section with a train/test split is the honest comparison."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "related",
+   "kind": "related",
+   "title": "Related topics",
+   "level": "beginner",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Everything here carries into classification, where the target is a category instead of a number, and where accuracy, precision and recall replace R-squared."
+    }
+   ]
+  }
+ ],
+ "mistakes": [
+  {
+   "id": "m1",
+   "title": "Fitting the scaler on all the data",
+   "wrong": "Scale the whole dataset, then split into train and test.",
+   "why": "The mean and standard deviation then include test rows, so test information leaks into training and scores look better than they should.",
+   "fix": "Split first, call fit_transform on the training set, and only transform on the test set."
+  },
+  {
+   "id": "m2",
+   "title": "Using LabelEncoder on a nominal feature",
+   "wrong": "Encode Country as 0, 1, 2 and feed it to a linear model.",
+   "why": "The model reads the numbers as an order and distance: Spain would be 'twice' Germany. Countries have no such order.",
+   "fix": "Use OneHotEncoder for feature columns; keep LabelEncoder for the target."
+  },
+  {
+   "id": "m3",
+   "title": "Trusting a high training R-squared",
+   "wrong": "R-squared of 0.99 means a great model.",
+   "why": "A flexible model (high-degree polynomial, unpruned tree) can memorise training noise. Training R-squared never punishes that.",
+   "fix": "Judge on a held-out test set or cross-validation, and use adjusted R-squared when comparing different feature counts."
+  },
+  {
+   "id": "m4",
+   "title": "Forgetting to inverse-transform SVR output",
+   "wrong": "Report the raw SVR prediction.",
+   "why": "The repo scales y before training, so the model outputs standardised values, not salaries.",
+   "fix": "Call sc_y.inverse_transform on the prediction, as the repo does."
+  },
+  {
+   "id": "m5",
+   "title": "Extrapolating a fitted curve",
+   "wrong": "A polynomial that fits levels 1-10 will be right at level 15.",
+   "why": "Polynomials diverge quickly outside the training range, and tree models simply repeat their last leaf value.",
+   "fix": "Only trust predictions inside the range of training data."
+  }
+ ],
+ "quiz": [
+  {
+   "id": "q1",
+   "type": "tf",
+   "kind": "concept",
+   "difficulty": 1,
+   "prompt": "A StandardScaler should be fitted on the training set only, and then applied to both the training and test sets.",
+   "answer": true,
+   "explain": "Fitting on training data only means the test set plays no part in learning the mean and standard deviation, which avoids leakage.",
+   "hint": "Where do test rows come from in real life?"
+  },
+  {
+   "id": "q2",
+   "type": "mcq",
+   "kind": "concept",
+   "difficulty": 1,
+   "prompt": "Which tool is the right choice for the three-valued Country feature in the repo's Data.csv?",
+   "options": [
+    "LabelEncoder on the Country column",
+    "Drop the column",
+    "OneHotEncoder inside a ColumnTransformer",
+    "StandardScaler"
+   ],
+   "answer": 2,
+   "explain": "OneHotEncoder makes one 0/1 column per country, so no false order is introduced.",
+   "wrong": {
+    "0": "That produces 0, 1, 2 and implies an order between countries.",
+    "1": "Throws away information that may predict the target.",
+    "3": "StandardScaler is for numeric columns, and cannot convert text."
+   },
+   "hint": "Does France come 'before' Spain in any meaningful way?"
+  },
+  {
+   "id": "q3",
+   "type": "mcq",
+   "kind": "code",
+   "difficulty": 2,
+   "prompt": "What does this print?",
+   "code": {
+    "lang": "python",
+    "code": "salary = [72000, 48000, 54000, 61000, None, 58000, 52000, 79000, 83000, 67000]\nknown = [v for v in salary if v is not None]\nprint(round(sum(known) / len(known), 1))"
+   },
+   "options": [
+    "57400.0",
+    "574000.0",
+    "71500.0",
+    "63777.8"
+   ],
+   "answer": 3,
+   "explain": "The nine known salaries sum to 574000; dividing by 9 gives 63777.8, the value the README shows after imputation.",
+   "wrong": {
+    "0": "That divides by 10, counting the missing value as if it existed.",
+    "1": "That is the sum, not the mean.",
+    "2": "That is not the average of the nine known values."
+   },
+   "hint": "How many values are in `known`?"
+  },
+  {
+   "id": "q4",
+   "type": "mcq",
+   "kind": "debug",
+   "difficulty": 2,
+   "prompt": "Copying the README's plotting snippet fails. What is the bug?",
+   "code": {
+    "lang": "python",
+    "code": "plt.scatter(X_train, y_train, color='red')\nplt.plot(X_train, regressor.predict(X_train), color='blue')\nplt.title('Experience vs Salary')\nplt.xlabel('Years of Experience')\nplt.ylable('Salary')\nplt.show()"
+   },
+   "options": [
+    "plt.show() must come before plt.title()",
+    "ylable is a typo: the function is plt.ylabel",
+    "regressor.predict needs a 1-D array",
+    "color='red' is not a valid colour"
+   ],
+   "answer": 1,
+   "explain": "matplotlib has no `ylable`; calling it raises AttributeError. The fix is plt.ylabel('Salary').",
+   "wrong": {
+    "0": "show() is called last, which is correct.",
+    "2": "scikit-learn expects a 2-D X, which X_train already is.",
+    "3": "'red' and 'blue' are valid colour names."
+   },
+   "hint": "Read the last label line letter by letter."
+  },
+  {
+   "id": "q5",
+   "type": "multi",
+   "kind": "concept",
+   "difficulty": 2,
+   "prompt": "Select all statements that are true.",
+   "options": [
+    "R-squared = 1 - SS_res / SS_tot",
+    "Adding a feature to an ordinary least squares fit (with intercept) never lowers training R-squared",
+    "Adjusted R-squared can fall when a useless feature is added",
+    "A training R-squared near 1 guarantees good performance on new data"
+   ],
+   "answer": [
+    0,
+    1,
+    2
+   ],
+   "explain": "The first three are standard facts. Adjusted R-squared penalises extra features, while training R-squared alone cannot detect overfitting.",
+   "wrong": {
+    "3": "A flexible model can reach R-squared near 1 on training data by memorising noise and still fail on new data."
+   },
+   "hint": "Which statements are about training data only?"
+  },
+  {
+   "id": "q6",
+   "type": "mcq",
+   "kind": "scenario",
+   "difficulty": 2,
+   "prompt": "You train an SVR (rbf kernel) on Age (20-60) and Salary (20,000-150,000) and get poor results. Which change is most likely to help first?",
+   "options": [
+    "Standardise the features (and the target)",
+    "Add more polynomial degrees",
+    "Remove the Age column",
+    "Switch to LabelEncoder"
+   ],
+   "answer": 0,
+   "explain": "The rbf kernel works on distances; Salary's much larger numbers dominate Age. Scaling puts them on a comparable footing, as the repo does for SVR.",
+   "wrong": {
+    "1": "SVR does not use polynomial degrees here; the problem is feature scale.",
+    "2": "Age may be informative, and dropping it does not fix the scale imbalance.",
+    "3": "LabelEncoder is for categorical targets and has no effect on numeric scale."
+   },
+   "hint": "What does an rbf kernel compute between two rows?"
+  },
+  {
+   "id": "q7",
+   "type": "short",
+   "kind": "concept",
+   "difficulty": 2,
+   "prompt": "Which scikit-learn class generates the x, x^2, ..., x^n columns used for polynomial regression?",
+   "accept": [
+    "polynomialfeatures"
+   ],
+   "modelAnswer": "PolynomialFeatures (from sklearn.preprocessing), followed by an ordinary LinearRegression.",
+   "explain": "PolynomialFeatures creates the power columns; the regression on top stays linear in its coefficients.",
+   "hint": "It lives in sklearn.preprocessing."
+  },
+  {
+   "id": "q8",
+   "type": "mcq",
+   "kind": "concept",
+   "difficulty": 3,
+   "prompt": "For y = [2, 4, 5, 4, 5] and predictions [2.8, 3.4, 4.0, 4.6, 5.2], what is R-squared?",
+   "options": [
+    "0.4",
+    "0.75",
+    "0.6",
+    "2.4"
+   ],
+   "answer": 2,
+   "explain": "SS_res = 0.64 + 0.36 + 1.00 + 0.36 + 0.04 = 2.4. SS_tot = 4 + 0 + 1 + 0 + 1 = 6. R-squared = 1 - 2.4 / 6 = 0.6.",
+   "wrong": {
+    "0": "0.4 is SS_res / SS_tot, which is 1 - R-squared.",
+    "1": "Not obtained from these sums of squares.",
+    "3": "2.4 is SS_res itself, not a ratio."
+   },
+   "hint": "Compute the mean of y first (it is 4)."
+  },
+  {
+   "id": "q9",
+   "type": "tf",
+   "kind": "concept",
+   "difficulty": 3,
+   "prompt": "Polynomial regression is not a linear regression, because it can fit curves.",
+   "answer": false,
+   "explain": "It is linear in its coefficients b0..bn; the curve comes from the transformed inputs x, x^2, ... So the usual least-squares fit applies.",
+   "hint": "Which things does the algorithm solve for: the powers or the b values?"
+  },
+  {
+   "id": "q10",
+   "type": "mcq",
+   "kind": "scenario",
+   "difficulty": 3,
+   "prompt": "A degree-10 polynomial fitted to 11 points has training R-squared 1.00, but its R-squared on 5 held-out points is negative. What is going on?",
+   "options": [
+    "The test set was scaled with the wrong mean",
+    "Overfitting: the curve passes through every training point including noise",
+    "R-squared cannot be negative, so there is a bug",
+    "The model is underfitting"
+   ],
+   "answer": 1,
+   "explain": "With 11 coefficients and 11 points the curve can pass through every point. It generalises badly, and R-squared on test data can be negative because the model does worse than predicting the mean.",
+   "wrong": {
+    "0": "Possible in general, but it does not explain a perfect training fit.",
+    "2": "On held-out data R-squared can be negative: it compares against a mean-only model.",
+    "3": "Underfitting gives a poor training score too, not a perfect one."
+   },
+   "hint": "How many free parameters does the model have compared with the number of points?"
+  }
+ ],
+ "exercises": [
+  {
+   "id": "e1",
+   "title": "Impute and standardise by hand",
+   "difficulty": 1,
+   "kind": "concept",
+   "objective": "Reproduce the preprocessing arithmetic without a library.",
+   "concepts": [
+    "mean imputation",
+    "standardisation"
+   ],
+   "statement": "The Age column of the repo's Data.csv is `[44, 27, 30, 38, 40, 35, NaN, 48, 50, 37]`. (a) What value does mean imputation put in the blank? (b) For the training values `[10, 20, 30, 40]`, what is the standardised value of 40 (use the population standard deviation, as StandardScaler does)?",
+   "hints": [
+    "Add the nine known ages and divide by 9.",
+    "The mean of 10, 20, 30, 40 is 25; the variance is the average squared distance from it."
+   ],
+   "expected": "(a) about 38.8. (b) about 1.342.",
+   "checklist": [
+    "I divided by 9, not 10",
+    "I used the mean as the centre",
+    "I divided by the standard deviation, not the variance"
+   ],
+   "solution": [
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "ages = [44, 27, 30, 38, 40, 35, None, 48, 50, 37]\nknown = [a for a in ages if a is not None]\nprint(round(sum(known) / len(known), 1))      # 38.8\n\ncol = [10, 20, 30, 40]\nmu = sum(col) / len(col)\nstd = (sum((v - mu) ** 2 for v in col) / len(col)) ** 0.5\nprint(round((40 - mu) / std, 3))             # 1.342"
+    }
+   ],
+   "explanation": "Known ages sum to 349, and 349 / 9 = 38.78. For the second part the variance is (225 + 25 + 25 + 225) / 4 = 125, so std = 11.18 and (40 - 25) / 11.18 = 1.342.",
+   "extra": "Do the same with the median strategy and say when it is the better choice."
+  },
+  {
+   "id": "e2",
+   "title": "Implement simple linear regression",
+   "difficulty": 2,
+   "kind": "implementation",
+   "objective": "Compute slope, intercept and R-squared from the formulas.",
+   "concepts": [
+    "least squares",
+    "R-squared"
+   ],
+   "statement": "Write `fit_line(x, y)` returning `(b0, b1)` using `b1 = Sxy / Sxx` and `b0 = mean(y) - b1 * mean(x)`, and `r_squared(y, pred)`. Check it on x = [1, 2, 3, 4, 5], y = [2, 4, 5, 4, 5].",
+   "starter": {
+    "lang": "python",
+    "code": "def fit_line(x, y):\n    # your code here\n    pass\n\ndef r_squared(y, pred):\n    # your code here\n    pass\n\nb0, b1 = fit_line([1, 2, 3, 4, 5], [2, 4, 5, 4, 5])\nassert abs(b0 - 2.2) < 1e-9 and abs(b1 - 0.6) < 1e-9"
+   },
+   "hints": [
+    "Sxy sums (x - mean_x) * (y - mean_y).",
+    "Sxx sums (x - mean_x) squared.",
+    "R-squared is 1 minus residual sum divided by total sum."
+   ],
+   "expected": "b0 = 2.2, b1 = 0.6 and R-squared = 0.6.",
+   "checklist": [
+    "Both asserts pass",
+    "I did not use any library",
+    "I handled the mean once, not inside the loop"
+   ],
+   "solution": [
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "def fit_line(x, y):\n    n = len(x)\n    mx, my = sum(x) / n, sum(y) / n\n    sxy = sum((a - mx) * (b - my) for a, b in zip(x, y))\n    sxx = sum((a - mx) ** 2 for a in x)\n    b1 = sxy / sxx\n    return my - b1 * mx, b1\n\ndef r_squared(y, pred):\n    my = sum(y) / len(y)\n    ss_res = sum((a - b) ** 2 for a, b in zip(y, pred))\n    ss_tot = sum((a - my) ** 2 for a in y)\n    return 1 - ss_res / ss_tot\n\nx, y = [1, 2, 3, 4, 5], [2, 4, 5, 4, 5]\nb0, b1 = fit_line(x, y)\nassert abs(b0 - 2.2) < 1e-9 and abs(b1 - 0.6) < 1e-9\nassert abs(r_squared(y, [b0 + b1 * a for a in x]) - 0.6) < 1e-9\nprint('ok')"
+    }
+   ],
+   "explanation": "Least squares has a closed form for one feature. The residual sum compares against the mean-only baseline in SS_tot.",
+   "extra": "Add a second feature and solve the normal equations by hand for two unknowns."
+  },
+  {
+   "id": "e3",
+   "title": "Find the leakage",
+   "difficulty": 2,
+   "kind": "debug",
+   "objective": "Spot where test data influences training in a preprocessing script.",
+   "concepts": [
+    "data leakage",
+    "fit vs transform"
+   ],
+   "statement": "This script reports a suspiciously good test score. Find the two leakage points and fix them.",
+   "starter": {
+    "lang": "python",
+    "code": "sc = StandardScaler()\nX = sc.fit_transform(X)                       # (1)\nX_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, random_state=1)\nX_test = StandardScaler().fit_transform(X_test)   # (2)\nregressor.fit(X_train, y_train)"
+   },
+   "hints": [
+    "Which line computes statistics using rows that later become test rows?",
+    "What does fit_transform on X_test learn from?"
+   ],
+   "expected": "Split first; fit on X_train; only transform X_test.",
+   "checklist": [
+    "I moved the split before scaling",
+    "I used fit_transform on train only",
+    "I used transform on test"
+   ],
+   "solution": [
+    {
+     "t": "code",
+     "lang": "python",
+     "run": false,
+     "code": "X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, random_state=1)\nsc = StandardScaler()\nX_train = sc.fit_transform(X_train)\nX_test = sc.transform(X_test)\nregressor.fit(X_train, y_train)"
+    }
+   ],
+   "explanation": "Line (1) uses the test rows in the mean and standard deviation. Line (2) scales the test set by its own statistics, so train and test are on different scales and the model sees inconsistent inputs.",
+   "extra": "Wrap the steps in a scikit-learn Pipeline and explain how it protects cross-validation."
+  },
+  {
+   "id": "e4",
+   "title": "Design a leakage-safe regression workflow",
+   "difficulty": 3,
+   "kind": "design",
+   "objective": "Plan end-to-end preprocessing and model comparison for a new dataset.",
+   "concepts": [
+    "pipeline design",
+    "model selection"
+   ],
+   "statement": "You have 5,000 rows with columns: Country (text), Age (some blanks), Income (some blanks) and Spend (target, a number). Describe the workflow to compare linear regression, SVR and random forest fairly. State what is fitted where and which metric you report.",
+   "hints": [
+    "Start with the split.",
+    "Which of the three models needs scaling?",
+    "Which score do you report, and on which rows?"
+   ],
+   "expected": "A split first, a per-column transformer fitted on train, scaling only where needed, and a test-set R-squared (plus adjusted R-squared for differing feature counts).",
+   "checklist": [
+    "Split before any fit",
+    "Imputer, encoder and scaler fitted on train only",
+    "Scaling applied to X and y for SVR",
+    "Comparison on the same test rows"
+   ],
+   "solution": [
+    {
+     "t": "md",
+     "text": "1. `train_test_split` first (for example 80/20, fixed `random_state`).\n2. Build a `ColumnTransformer`: mean (or median) imputer then scaler for Age and Income; most-frequent imputer then OneHotEncoder for Country.\n3. Fit the transformer on the training rows only, then transform both sets.\n4. Train the three models. Scale y too for SVR and inverse-transform its predictions; the forest needs no scaling.\n5. Compare `r2_score` on the same test rows, as the repo's model-selection section does; use adjusted R-squared if the feature counts differ.\n6. For a more reliable comparison, repeat with cross-validation using a `Pipeline`."
+    }
+   ],
+   "explanation": "The same test rows and the same preprocessing rules make the comparison fair; fitting transformers on training data alone keeps the score honest.",
+   "extra": "How would you choose between two models whose test R-squared differ by 0.005?"
+  }
+ ],
+ "interview": [
+  {
+   "id": "i1",
+   "level": 1,
+   "type": "conceptual",
+   "question": "Why do we split data into training and test sets, and why must the scaler be fitted on the training set only?",
+   "hint": "Think about what the model sees in production.",
+   "answer": "The test set stands in for future, unseen data, so it must not influence training. A scaler learns a mean and standard deviation; if it learns them from all rows, information about the test rows leaks into the model and the score is optimistic. Fit on train, transform both.",
+   "keyPoints": [
+    "Test set simulates unseen data",
+    "Scaler statistics are learned parameters",
+    "fit_transform on train, transform on test",
+    "Leakage inflates scores"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Scale everything first because it is simpler.",
+     "why": "It leaks test statistics into training and gives an optimistic score."
+    }
+   ],
+   "followups": [
+    {
+     "q": "Does imputation have the same issue?",
+     "a": "Yes. The mean used to fill blanks is also learned from data, so fit the imputer on training rows only (the repo imputes before splitting, which is a minor leak worth fixing in production code)."
+    }
+   ]
+  },
+  {
+   "id": "i2",
+   "level": 1,
+   "type": "conceptual",
+   "question": "What does R-squared measure, and why is adjusted R-squared useful?",
+   "hint": "Compare against predicting the mean.",
+   "answer": "R-squared = 1 - SS_res / SS_tot is the share of the target's variance the model explains compared with always predicting the mean. It never decreases when you add features to an OLS fit, so it cannot tell useful features from useless ones. Adjusted R-squared applies the penalty (n - 1) / (n - p - 1) and can fall for a useless feature.",
+   "keyPoints": [
+    "1 - SS_res / SS_tot",
+    "Baseline is the mean predictor",
+    "Training R-squared never decreases with more features",
+    "Adjusted version penalises p"
+   ],
+   "commonWrong": [
+    {
+     "answer": "R-squared is the percentage of predictions that are correct.",
+     "why": "That describes classification accuracy; R-squared is about explained variance."
+    }
+   ],
+   "followups": [
+    {
+     "q": "Can R-squared be negative?",
+     "a": "Yes, on held-out data, when the model is worse than predicting the training mean."
+    }
+   ]
+  },
+  {
+   "id": "i3",
+   "level": 2,
+   "type": "conceptual",
+   "question": "What are the assumptions of linear regression, and how would you check two of them?",
+   "hint": "The repo lists five.",
+   "answer": "Linearity, homoscedasticity, multivariate normality of errors, independence of errors, and lack of multicollinearity. Check linearity and homoscedasticity with a residual-versus-prediction plot: a curve means non-linearity, a funnel means non-constant variance. Check multicollinearity with a correlation matrix or variance inflation factors.",
+   "keyPoints": [
+    "Name the five assumptions",
+    "Residual plots reveal two of them",
+    "Multicollinearity: correlation or VIF",
+    "Violations hurt inference more than raw prediction"
+   ],
+   "commonWrong": [
+    {
+     "answer": "The features themselves must be normally distributed.",
+     "why": "The assumption concerns the errors (residuals), not the raw features."
+    }
+   ],
+   "followups": [
+    {
+     "q": "What would you do about multicollinearity?",
+     "a": "Drop or combine correlated features, or use regularisation such as ridge regression."
+    }
+   ]
+  },
+  {
+   "id": "i4",
+   "level": 2,
+   "type": "scenario",
+   "question": "A teammate fits degree-10 polynomial regression and proudly reports R-squared 0.999. How do you respond?",
+   "hint": "Where was the score computed?",
+   "answer": "Ask where the score came from. If it is the training set, a high-degree polynomial can memorise noise. Hold out data or use cross-validation, compare against lower degrees, and plot the curve between points. Choose the simplest degree whose test error is near the minimum.",
+   "keyPoints": [
+    "Training score is not evidence",
+    "Use held-out data or cross-validation",
+    "Compare degrees",
+    "Prefer simpler models"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Great, higher degree means better model.",
+     "why": "It ignores overfitting."
+    }
+   ],
+   "followups": [
+    {
+     "q": "How do trees and forests compare?",
+     "a": "A deep single tree also overfits; a random forest averages many trees, which reduces variance."
+    },
+    {
+     "q": "Which of these models would need scaling?",
+     "a": "SVR certainly; trees and forests do not."
+    }
+   ]
+  },
+  {
+   "id": "i5",
+   "level": 3,
+   "type": "coding",
+   "question": "Implement simple linear regression and R-squared without libraries.",
+   "hint": "Use means, Sxy and Sxx.",
+   "answer": "```python\ndef fit_line(x, y):\n    n = len(x)\n    mx, my = sum(x) / n, sum(y) / n\n    sxy = sum((a - mx) * (b - my) for a, b in zip(x, y))\n    sxx = sum((a - mx) ** 2 for a in x)\n    b1 = sxy / sxx\n    return my - b1 * mx, b1\n```\nFor x = [1..5], y = [2, 4, 5, 4, 5] this gives b0 = 2.2, b1 = 0.6 and R-squared = 0.6.",
+   "keyPoints": [
+    "Slope = Sxy / Sxx",
+    "Intercept from the means",
+    "Guard against Sxx = 0",
+    "Verify with a known example"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Compute the slope as the mean of y divided by the mean of x.",
+     "why": "That is a line through the origin, not the least-squares fit."
+    }
+   ],
+   "followups": [
+    {
+     "q": "What happens if all x are equal?",
+     "a": "Sxx is 0 and the slope is undefined; the line is vertical."
+    }
+   ]
+  },
+  {
+   "id": "i6",
+   "level": 3,
+   "type": "debugging",
+   "question": "Your model scores R-squared 0.95 in your notebook but performs badly after deployment. Name likely preprocessing causes.",
+   "hint": "Compare how training and production inputs are prepared.",
+   "answer": "Likely causes: leakage (scaler or imputer fitted on all data), a different scaler or encoder at serving time, unseen categories at prediction time, or a train/test split that does not reflect production (for example time order). Package preprocessing and model in one Pipeline, persist it, and evaluate with a split that mimics production.",
+   "keyPoints": [
+    "Leakage in preprocessing",
+    "Train/serve skew",
+    "Unseen categories",
+    "Use a persisted Pipeline"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Retrain with a higher polynomial degree.",
+     "why": "This may increase overfitting, not fix a pipeline mismatch."
+    }
+   ],
+   "followups": [
+    {
+     "q": "How do you handle a new category at serving time?",
+     "a": "Configure OneHotEncoder with handle_unknown='ignore' so it encodes unseen values as all zeros."
+    }
+   ]
+  }
+ ],
+ "flashcards": [
+  {
+   "id": "f1",
+   "kind": "definition",
+   "front": "Data leakage",
+   "back": "Test-set information influencing training, which makes evaluation scores unrealistically good."
+  },
+  {
+   "id": "f2",
+   "kind": "concept",
+   "front": "fit vs transform vs fit_transform",
+   "back": "fit learns parameters (mean, std). transform applies them. fit_transform does both: use it on training data only."
+  },
+  {
+   "id": "f3",
+   "kind": "concept",
+   "front": "Which encoder for a feature column and which for the target?",
+   "back": "OneHotEncoder for features, LabelEncoder for the target (per the repo)."
+  },
+  {
+   "id": "f4",
+   "kind": "concept",
+   "front": "Standardisation vs min-max formulas",
+   "back": "Standardisation: (x - mean) / std. Min-max: (x - min) / (max - min), giving 0 to 1."
+  },
+  {
+   "id": "f5",
+   "kind": "concept",
+   "front": "Simple linear regression closed form",
+   "back": "b1 = Sxy / Sxx and b0 = mean(y) - b1 * mean(x)."
+  },
+  {
+   "id": "f6",
+   "kind": "definition",
+   "front": "R-squared",
+   "back": "1 - SS_res / SS_tot: the share of target variance explained by the model."
+  },
+  {
+   "id": "f7",
+   "kind": "concept",
+   "front": "Adjusted R-squared formula",
+   "back": "1 - (1 - R^2)(n - 1)/(n - p - 1); it penalises extra features."
+  },
+  {
+   "id": "f8",
+   "kind": "concept",
+   "front": "Which regressors need feature scaling?",
+   "back": "SVR (X and y) and distance-based models. Decision trees and random forests do not."
+  },
+  {
+   "id": "f9",
+   "kind": "concept",
+   "front": "How does a random forest regressor predict?",
+   "back": "It averages the predictions of many decision trees built on random samples of the data."
+  },
+  {
+   "id": "f10",
+   "kind": "concept",
+   "front": "Why is polynomial regression 'linear'?",
+   "back": "It is linear in the coefficients; the powers of x are just extra input columns."
+  }
+ ]
+}

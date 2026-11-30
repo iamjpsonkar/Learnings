@@ -1,0 +1,75 @@
+{
+  "categories": [
+    { "id": "web", "title": "Web & Python Backend", "color": "#4f8cff", "blurb": "HTML/CSS, Flask, Django, Sanic, Node.js and REST design." },
+    { "id": "data", "title": "Databases", "color": "#2fb59a", "blurb": "SQL, PostgreSQL, schema migrations and database design." },
+    { "id": "containers", "title": "Containers & Orchestration", "color": "#e0883a", "blurb": "Docker, NGINX and Kubernetes from first principles." },
+    { "id": "cloud", "title": "Cloud & DevOps", "color": "#9b6bff", "blurb": "Cloud foundations, Linux, networking, AWS, IaC, CI/CD, security and SRE." },
+    { "id": "design", "title": "System Design", "color": "#e5567a", "blurb": "Design workflow, scalability, services and worked design problems." },
+    { "id": "perf", "title": "Performance Engineering", "color": "#d6a720", "blurb": "Load testing with Locust and measurement-first optimization." },
+    { "id": "dsa", "title": "DSA & Interviews", "color": "#3aa6d6", "blurb": "Core data structures, algorithms and backend interview concepts." },
+    { "id": "ml", "title": "Machine Learning & GenAI", "color": "#c25bd0", "blurb": "Classical ML, deep learning and generative AI concepts." }
+  ],
+  "topics": [
+    { "id": "html-css-foundations", "title": "HTML & CSS Foundations", "category": "web", "level": "beginner", "prerequisites": [], "related": ["flask-and-jinja", "nodejs-basics"] },
+    { "id": "python-for-interviews", "title": "Advanced Python for Interviews", "category": "web", "level": "intermediate", "prerequisites": [], "related": ["interview-backend-concepts", "dsa-data-structures"] },
+    { "id": "rest-api-design", "title": "REST API Design", "category": "web", "level": "beginner", "prerequisites": [], "related": ["flask-crud-mvc", "sanic-async-apis", "perf-testing-locust"] },
+    { "id": "flask-and-jinja", "title": "Flask & Jinja Templates", "category": "web", "level": "beginner", "prerequisites": ["html-css-foundations"], "related": ["django-fundamentals", "flask-crud-mvc"] },
+    { "id": "flask-crud-mvc", "title": "CRUD APIs with Flask: Functions, Classes and MVC", "category": "web", "level": "intermediate", "prerequisites": ["flask-and-jinja", "rest-api-design"], "related": ["flask-auth", "sql-postgresql"] },
+    { "id": "flask-auth", "title": "Authentication & Authorization in Flask", "category": "web", "level": "intermediate", "prerequisites": ["flask-crud-mvc"], "related": ["cloud-security", "interview-backend-concepts"] },
+    { "id": "django-fundamentals", "title": "Django: Projects, Models, Templates and Forms", "category": "web", "level": "beginner", "prerequisites": ["html-css-foundations"], "related": ["flask-and-jinja", "sql-postgresql"] },
+    { "id": "sanic-async-apis", "title": "Sanic: Async Routing and REST", "category": "web", "level": "intermediate", "prerequisites": ["rest-api-design", "python-for-interviews"], "related": ["flask-crud-mvc", "perf-testing-locust"] },
+    { "id": "nodejs-basics", "title": "Node.js and MERN Basics", "category": "web", "level": "beginner", "prerequisites": ["html-css-foundations"], "related": ["nginx-reverse-proxy", "rest-api-design"] },
+
+    { "id": "sql-postgresql", "title": "SQL and PostgreSQL", "category": "data", "level": "beginner", "prerequisites": [], "related": ["database-design", "alembic-migrations"] },
+    { "id": "alembic-migrations", "title": "Schema Migrations with Alembic", "category": "data", "level": "intermediate", "prerequisites": ["sql-postgresql"], "related": ["database-design", "cicd-gitops"] },
+    { "id": "database-design", "title": "Database Design, Normalization and Indexing", "category": "data", "level": "intermediate", "prerequisites": ["sql-postgresql"], "related": ["sd-url-shortener", "interview-backend-concepts"] },
+
+    { "id": "docker-fundamentals", "title": "Docker Fundamentals and How Containers Work", "category": "containers", "level": "beginner", "prerequisites": ["linux-for-cloud"], "related": ["docker-images-compose", "k8s-architecture"] },
+    { "id": "docker-images-compose", "title": "Dockerfiles, Volumes, Networks and Compose", "category": "containers", "level": "intermediate", "prerequisites": ["docker-fundamentals"], "related": ["nginx-reverse-proxy", "cicd-gitops"] },
+    { "id": "nginx-reverse-proxy", "title": "NGINX: Static Serving, Reverse Proxy, Load Balancing and TLS", "category": "containers", "level": "intermediate", "prerequisites": ["docker-fundamentals", "networking-fundamentals"], "related": ["sd-scalability-caching", "nodejs-basics"] },
+    { "id": "k8s-architecture", "title": "Kubernetes Architecture and kubectl", "category": "containers", "level": "intermediate", "prerequisites": ["docker-fundamentals"], "related": ["k8s-workloads-services", "docker-images-compose"] },
+    { "id": "k8s-workloads-services", "title": "Pods, Deployments and Services", "category": "containers", "level": "intermediate", "prerequisites": ["k8s-architecture"], "related": ["k8s-operations", "nginx-reverse-proxy"] },
+    { "id": "k8s-operations", "title": "Kubernetes Configuration, Storage, Security and Troubleshooting", "category": "containers", "level": "advanced", "prerequisites": ["k8s-workloads-services"], "related": ["observability-sre", "cloud-security"] },
+
+    { "id": "cloud-foundations", "title": "Cloud Foundations", "category": "cloud", "level": "beginner", "prerequisites": [], "related": ["aws-core-services", "cloud-security"] },
+    { "id": "linux-for-cloud", "title": "Linux for Cloud Engineers", "category": "cloud", "level": "beginner", "prerequisites": [], "related": ["docker-fundamentals", "networking-fundamentals"] },
+    { "id": "networking-fundamentals", "title": "Networking: TCP/IP, DNS, TLS, CIDR and Load Balancing", "category": "cloud", "level": "beginner", "prerequisites": [], "related": ["aws-core-services", "nginx-reverse-proxy"] },
+    { "id": "aws-core-services", "title": "AWS Core Services", "category": "cloud", "level": "intermediate", "prerequisites": ["cloud-foundations", "networking-fundamentals"], "related": ["infrastructure-as-code", "cloud-security"] },
+    { "id": "infrastructure-as-code", "title": "Infrastructure as Code: Terraform and Ansible", "category": "cloud", "level": "intermediate", "prerequisites": ["cloud-foundations"], "related": ["cicd-gitops", "aws-core-services"] },
+    { "id": "cicd-gitops", "title": "CI/CD, Deployment Strategies and GitOps", "category": "cloud", "level": "intermediate", "prerequisites": ["infrastructure-as-code"], "related": ["k8s-operations", "observability-sre"] },
+    { "id": "cloud-security", "title": "Cloud Security: IAM, Secrets, Encryption and Threat Modeling", "category": "cloud", "level": "intermediate", "prerequisites": ["cloud-foundations"], "related": ["flask-auth", "k8s-operations"] },
+    { "id": "observability-sre", "title": "Observability and Site Reliability Engineering", "category": "cloud", "level": "advanced", "prerequisites": ["cicd-gitops"], "related": ["optimization-strategies", "k8s-operations"] },
+
+    { "id": "sd-design-workflow", "title": "System Design: Workflow and Requirements", "category": "design", "level": "beginner", "prerequisites": [], "related": ["database-design", "interview-backend-concepts"] },
+    { "id": "sd-scalability-caching", "title": "Scalability, Load Balancing and Caching", "category": "design", "level": "intermediate", "prerequisites": ["sd-design-workflow", "networking-fundamentals"], "related": ["nginx-reverse-proxy", "optimization-strategies"] },
+    { "id": "sd-services-events", "title": "Microservices, Event-Driven Architecture and Kafka", "category": "design", "level": "intermediate", "prerequisites": ["sd-design-workflow"], "related": ["sd-chat-systems", "k8s-workloads-services"] },
+    { "id": "sd-url-shortener", "title": "Design a URL Shortener", "category": "design", "level": "intermediate", "prerequisites": ["sd-design-workflow", "database-design"], "related": ["sd-rate-limiter", "sd-scalability-caching"] },
+    { "id": "sd-rate-limiter", "title": "Design a Distributed Rate Limiter", "category": "design", "level": "intermediate", "prerequisites": ["sd-scalability-caching"], "related": ["sd-url-shortener", "rest-api-design"] },
+    { "id": "sd-chat-systems", "title": "Design Chat and Presence Systems", "category": "design", "level": "advanced", "prerequisites": ["sd-scalability-caching", "sd-services-events"], "related": ["sd-news-feed"] },
+    { "id": "sd-news-feed", "title": "Design a Social News Feed", "category": "design", "level": "advanced", "prerequisites": ["sd-scalability-caching"], "related": ["sd-chat-systems", "database-design"] },
+
+    { "id": "perf-testing-locust", "title": "Performance Testing with Locust", "category": "perf", "level": "intermediate", "prerequisites": ["rest-api-design"], "related": ["optimization-strategies", "sanic-async-apis"] },
+    { "id": "optimization-strategies", "title": "Measurement-First Optimization and Strategies", "category": "perf", "level": "advanced", "prerequisites": ["perf-testing-locust"], "related": ["observability-sre", "sd-scalability-caching"] },
+
+    { "id": "dsa-data-structures", "title": "Core Data Structures", "category": "dsa", "level": "beginner", "prerequisites": [], "related": ["dsa-sorting-searching", "python-for-interviews"] },
+    { "id": "dsa-sorting-searching", "title": "Sorting and Binary Search", "category": "dsa", "level": "beginner", "prerequisites": ["dsa-data-structures"], "related": ["dsa-dynamic-programming"] },
+    { "id": "dsa-dynamic-programming", "title": "Dynamic Programming and Subarray Problems", "category": "dsa", "level": "advanced", "prerequisites": ["dsa-sorting-searching"], "related": ["dsa-data-structures"] },
+    { "id": "interview-backend-concepts", "title": "Backend Interview Concepts: APIs, Caching, Transactions and Security", "category": "dsa", "level": "intermediate", "prerequisites": ["rest-api-design", "sql-postgresql"], "related": ["python-for-interviews", "database-design"] },
+
+    { "id": "ml-preprocessing-regression", "title": "Data Preprocessing and Regression", "category": "ml", "level": "beginner", "prerequisites": [], "related": ["ml-classification"] },
+    { "id": "ml-classification", "title": "Classification Algorithms and Model Evaluation", "category": "ml", "level": "intermediate", "prerequisites": ["ml-preprocessing-regression"], "related": ["ml-unsupervised", "deep-learning-basics"] },
+    { "id": "ml-unsupervised", "title": "Clustering, Association Rules and Dimensionality Reduction", "category": "ml", "level": "intermediate", "prerequisites": ["ml-preprocessing-regression"], "related": ["ml-classification"] },
+    { "id": "deep-learning-basics", "title": "Neural Networks and CNNs", "category": "ml", "level": "advanced", "prerequisites": ["ml-classification"], "related": ["generative-ai-concepts"] },
+    { "id": "generative-ai-concepts", "title": "Generative AI and LLM Concepts", "category": "ml", "level": "advanced", "prerequisites": ["deep-learning-basics"], "related": ["deep-learning-basics"] }
+  ],
+  "paths": [
+    { "id": "web-starter", "title": "Web Developer Starter", "blurb": "Markup, styling, a first server-rendered app and the basics of API design.", "topics": ["html-css-foundations", "flask-and-jinja", "nodejs-basics", "rest-api-design"] },
+    { "id": "python-backend", "title": "Python Backend Developer", "blurb": "From REST principles through Flask, Django and Sanic to data and a reverse proxy.", "topics": ["rest-api-design", "flask-and-jinja", "flask-crud-mvc", "flask-auth", "django-fundamentals", "sanic-async-apis", "sql-postgresql", "alembic-migrations", "database-design", "nginx-reverse-proxy"] },
+    { "id": "containers-k8s", "title": "Containers to Kubernetes", "blurb": "Linux primitives, Docker, then Kubernetes architecture, workloads and operations.", "topics": ["linux-for-cloud", "docker-fundamentals", "docker-images-compose", "k8s-architecture", "k8s-workloads-services", "k8s-operations"] },
+    { "id": "cloud-devops", "title": "Cloud & DevOps Engineer", "blurb": "Cloud concepts, networking, AWS, IaC, CI/CD, security and reliability.", "topics": ["cloud-foundations", "linux-for-cloud", "networking-fundamentals", "aws-core-services", "infrastructure-as-code", "cicd-gitops", "cloud-security", "observability-sre"] },
+    { "id": "system-design", "title": "System Design Interview", "blurb": "A repeatable workflow, core building blocks, then worked designs.", "topics": ["sd-design-workflow", "database-design", "sd-scalability-caching", "sd-services-events", "sd-url-shortener", "sd-rate-limiter", "sd-chat-systems", "sd-news-feed"] },
+    { "id": "performance", "title": "Performance Engineer", "blurb": "Load test, measure, then optimize what the data says matters.", "topics": ["rest-api-design", "perf-testing-locust", "optimization-strategies", "observability-sre"] },
+    { "id": "coding-interview", "title": "Coding Interview Prep", "blurb": "Python depth, data structures, algorithms and backend concepts.", "topics": ["python-for-interviews", "dsa-data-structures", "dsa-sorting-searching", "dsa-dynamic-programming", "interview-backend-concepts"] },
+    { "id": "ml-genai", "title": "ML to Generative AI", "blurb": "Preprocessing and regression through classification, unsupervised learning and deep learning to GenAI.", "topics": ["ml-preprocessing-regression", "ml-classification", "ml-unsupervised", "deep-learning-basics", "generative-ai-concepts"] }
+  ]
+}

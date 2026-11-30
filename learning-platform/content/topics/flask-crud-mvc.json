@@ -1,0 +1,1181 @@
+{
+  "id": "flask-crud-mvc",
+  "summary": "Build a Book Management API in Flask: CRUD over HTTP verbs with functions, then MethodView classes, then SQLAlchemy and a models/controllers/views split, with the repo's bugs fixed.",
+  "minutes": 45,
+  "tags": [
+    "flask",
+    "crud",
+    "rest",
+    "MethodView",
+    "sqlalchemy",
+    "mvc",
+    "http status codes"
+  ],
+  "sources": [
+    {
+      "path": "CRUD_Learnings/README.md",
+      "note": "CRUD definitions, BMS using functions, BMS using classes, adding a database, MVC model"
+    },
+    {
+      "path": "CRUD_Learnings/BMS_Flask/function_app.py",
+      "note": "Function-based CRUD"
+    },
+    {
+      "path": "CRUD_Learnings/BMS_Flask/class_app.py",
+      "note": "MethodView-based CRUD"
+    },
+    {
+      "path": "CRUD_Learnings/BMS_Flask/app.py",
+      "note": "Single-file app with SQLAlchemy"
+    },
+    {
+      "path": "CRUD_Learnings/BMS_Flask/models.py",
+      "note": "Model layer"
+    },
+    {
+      "path": "CRUD_Learnings/BMS_Flask/controllers.py",
+      "note": "Controller layer"
+    },
+    {
+      "path": "CRUD_Learnings/BMS_Flask/views.py",
+      "note": "App wiring and URL rule"
+    },
+    {
+      "path": "CRUD_Learnings/BMS_Flask/requester.py",
+      "note": "CrudTester client for the API"
+    },
+    {
+      "path": "CRUD_Learnings/UMS_Flask/models.py",
+      "note": "User model"
+    },
+    {
+      "path": "CRUD_Learnings/UMS_Flask/controllers.py",
+      "note": "UserView (GET and POST)"
+    },
+    {
+      "path": "CRUD_Learnings/UMS_Flask/views.py",
+      "note": "UMS wiring"
+    }
+  ],
+  "recap": {
+    "summary": "CRUD maps to HTTP verbs: POST creates, GET reads, PUT replaces, PATCH updates part, DELETE removes. In Flask you can write one function per verb or one MethodView class, then split the app into models (tables), controllers (logic and HTTP) and views (wiring). Return honest status codes.",
+    "keyPoints": [
+      "POST creates, GET reads, PUT replaces a whole record, PATCH changes part of it, DELETE removes.",
+      "A MethodView class maps each HTTP verb to a method of the same name.",
+      "The repo's in-memory dict is a stand-in for a database and is lost on restart.",
+      "SQLAlchemy models describe tables; db.session.commit() saves changes.",
+      "MVC split in the repo: models.py (data), controllers.py (BookView and BookDB), views.py (app and URL rule).",
+      "Do not swallow HTTP errors: get_or_404 inside try/except Exception turns 404 into 200.",
+      "Return 201 for created, 400 for bad input, 404 for missing, 409 for duplicates, 204 for empty success.",
+      "After a failed commit call db.session.rollback()."
+    ],
+    "definitions": [
+      {
+        "term": "CRUD",
+        "meaning": "Create, Read, Update, Delete: the four basic operations on stored data."
+      },
+      {
+        "term": "Idempotent",
+        "meaning": "Repeating the request leaves the server in the same state as doing it once (PUT and DELETE are; POST is not)."
+      },
+      {
+        "term": "MethodView",
+        "meaning": "A Flask class-based view whose methods (get, post, put, ...) handle the matching HTTP verbs."
+      },
+      {
+        "term": "ORM",
+        "meaning": "Object-relational mapper: code like SQLAlchemy that maps Python classes to database tables."
+      },
+      {
+        "term": "MVC",
+        "meaning": "Model-View-Controller: separate data (model), presentation or wiring (view) and request logic (controller)."
+      }
+    ]
+  },
+  "sections": [
+    {
+      "id": "intro",
+      "kind": "intro",
+      "title": "What is a CRUD API?",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "**CRUD** stands for Create, Read, Update, Delete: the four basic things you do with stored data. A **CRUD API** exposes those operations over HTTP so other programs can use them. The repo's notes build one example end to end: a **Book Management System (BMS)** where users can view, add, update and delete books."
+        },
+        {
+          "t": "md",
+          "text": "The notes show it four ways, each a step up: with plain functions, with classes, with a database, and finally with an MVC file layout. This lesson follows the same path."
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "text": "Sections marked *repo* follow `CRUD_Learnings/README.md` and the `BMS_Flask` / `UMS_Flask` code. Sections marked *supplement* are my additions. I ran the repo's code in a throw-away virtual environment (Flask 3.1.3, Flask-SQLAlchemy 3.1.1, SQLAlchemy 2.0.58, Python 3.9) using Flask's test client; findings marked verified come from those runs.",
+          "title": "How to read this lesson"
+        }
+      ]
+    },
+    {
+      "id": "why",
+      "kind": "why",
+      "title": "Why it matters",
+      "level": "beginner",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "- Almost every backend job involves a resource with create/read/update/delete endpoints.\n- The same pattern repeats at every scale; the difference between a toy and a good API is mostly **status codes, validation and error handling**, which is where this lesson spends its time.\n- Interviewers ask about PUT versus PATCH, idempotency and how you structure a Flask project."
+        }
+      ]
+    },
+    {
+      "id": "crud-http",
+      "kind": "concepts",
+      "title": "CRUD and HTTP verbs",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "compare",
+          "title": "CRUD to HTTP",
+          "columns": [
+            "Create",
+            "Read",
+            "Update",
+            "Delete"
+          ],
+          "rows": [
+            {
+              "label": "HTTP method",
+              "cells": [
+                "POST",
+                "GET",
+                "PUT or PATCH",
+                "DELETE"
+              ]
+            },
+            {
+              "label": "Endpoint (repo notes)",
+              "cells": [
+                "POST /api/resource",
+                "GET /api/resource and GET /api/resource/{id}",
+                "PUT or PATCH /api/resource/{id}",
+                "DELETE /api/resource/{id}"
+              ]
+            },
+            {
+              "label": "Purpose",
+              "cells": [
+                "Make a new record",
+                "Fetch one record or a list",
+                "PUT replaces the whole record; PATCH changes part",
+                "Remove the record"
+              ]
+            },
+            {
+              "label": "Idempotent? (supplement)",
+              "cells": [
+                "No",
+                "Yes (and safe)",
+                "PUT yes; PATCH not guaranteed",
+                "Yes"
+              ]
+            },
+            {
+              "label": "Success status (supplement)",
+              "cells": [
+                "201 Created",
+                "200 OK",
+                "200 OK",
+                "204 No Content or 200"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "tip",
+          "text": "*Idempotent* means doing the request twice leaves the same state as doing it once. That is why a client may safely retry a PUT or DELETE after a timeout, but must be careful retrying a POST."
+        }
+      ]
+    },
+    {
+      "id": "functions",
+      "kind": "how",
+      "title": "BMS using functions",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The first version keeps books in a Python dict named `books` (key: id, value: the JSON the client sent) and writes one function per verb. `@app.route(\"/<int:data_id>\", methods=[...])` makes the id in the URL an `int` argument."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "from flask import Flask, request, jsonify\n\napp = Flask(__name__)\n\n@app.route(\"/<int:data_id>\", methods=[\"POST\"])\ndef post(data_id):\n    data = request.json\n    books[data_id] = data\n    return jsonify(books)\n\n@app.route(\"/<int:data_id>\", methods=[\"GET\"])\ndef get(data_id):\n    return jsonify(books.get(data_id))\n\n@app.route(\"/<int:data_id>\", methods=[\"PUT\"])\ndef put(data_id):\n    data = request.json\n    books[data_id].update(data)\n    return jsonify(books.get(data_id))\n\n@app.route(\"/<int:data_id>\", methods=[\"DELETE\"])\ndef delete(data_id):\n    books.pop(data_id, {})\n    return jsonify(books.get(data_id))\n\nif __name__ == '__main__':\n    books = {}                 # the \"database\": a dict, created only when run directly\n    app.run(debug=True)",
+          "caption": "Function-based CRUD, shortened from the README (PATCH omitted; it is identical to PUT in the repo)",
+          "file": "CRUD_Learnings/BMS_Flask/function_app.py",
+          "run": false
+        },
+        {
+          "t": "reveal",
+          "prompt": "A client sends `PUT /1` with body `{\"title\": \"y\"}`. The stored book is `{\"title\": \"x\", \"pages\": 5}`. What does the repo's `put` return, and is that what PUT should do?",
+          "hint": "Look at what dict.update does.",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "It returns `{\"pages\": 5, \"title\": \"y\"}`. `update` merges the new fields into the old record, which is PATCH behaviour. A true PUT **replaces** the record, so the result should be `{\"title\": \"y\"}` (or a 400 if required fields are missing). I confirmed this by running the repo's `function_app.py` with Flask's test client."
+            }
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "text": "Running the repo's function version, I found: (1) `GET /1` for a missing book returns `null` with status 200, not 404; (2) `PUT` or `PATCH` on a missing id raises `KeyError`, giving a 500 error; (3) `POST` to an existing id silently overwrites it; (4) the global `books` is created only inside `if __name__ == '__main__':`, so importing the module (for example `flask --app function_app run`, a WSGI server or a test) fails with `NameError: name 'books' is not defined`.",
+          "title": "Verified weaknesses in the function version"
+        }
+      ]
+    },
+    {
+      "id": "classes",
+      "kind": "code",
+      "title": "BMS using classes: MethodView",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Instead of one function per verb, Flask's `MethodView` lets you write **one class** whose methods are named after HTTP verbs. You register it once with `add_url_rule`; `Book.as_view(\"Home\")` turns the class into a view function."
+        },
+        {
+          "t": "tabs",
+          "tabs": [
+            {
+              "label": "Functions",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "- One `@app.route` per verb.\n- Simple and explicit; easy for tiny apps.\n- Shared helpers are plain functions."
+                }
+              ]
+            },
+            {
+              "label": "MethodView class",
+              "blocks": [
+                {
+                  "t": "code",
+                  "lang": "python",
+                  "code": "from flask import Flask, request, jsonify\nfrom flask.views import MethodView\n\napp = Flask(__name__)\n\nclass Book(MethodView):\n    def post(self, data_id):\n        books[data_id] = request.json\n        return jsonify(books)\n\n    def get(self, data_id):\n        return jsonify(books.get(data_id))\n\n    def delete(self, data_id):\n        books.pop(data_id, {})\n        return jsonify(books.get(data_id))\n\n# one URL rule; Flask calls the method that matches the HTTP verb\napp.add_url_rule(\"/<int:data_id>\", view_func=Book.as_view(\"Home\"),\n                 methods=[\"GET\", \"POST\", \"DELETE\"])\n\nif __name__ == '__main__':\n    books = {}\n    app.run(debug=True)",
+                  "caption": "Class-based CRUD (shortened from the README)",
+                  "file": "CRUD_Learnings/BMS_Flask/class_app.py",
+                  "run": false
+                },
+                {
+                  "t": "md",
+                  "text": "- One URL rule for all verbs: `methods=[...]` lists which ones are allowed.\n- The class can hold shared state or helpers in `__init__` (the MVC version does this).\n- The string passed to `as_view` is the endpoint name; it must be unique in the app."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "text": "The class version has the same weaknesses as the function version (null with 200, KeyError on PUT of a missing id, `books` only defined under `__main__`). Switching from functions to classes changes the structure, not the behaviour.",
+          "title": "Same bugs, different shape"
+        }
+      ]
+    },
+    {
+      "id": "data-layer",
+      "kind": "example",
+      "title": "Separating data logic from HTTP",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The notes' `app.py` introduces a `Books` class that owns the data and returns dictionaries, while `Book(MethodView)` only translates HTTP to method calls. That split is the heart of MVC. Here is the same idea, framework-free, so you can run it and see the behaviour. It adds two things the repo lacks: separate exceptions for *not found* and *conflict*, and a tiny controller (`handle`) that maps them to status codes."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "class NotFound(Exception):\n    pass\n\nclass Conflict(Exception):\n    pass\n\nclass BookStore:\n    \"\"\"Data layer with no Flask inside: easy to test, reusable from any framework.\"\"\"\n    def __init__(self):\n        self._books = {}\n\n    def create(self, book_id, data):\n        if book_id in self._books:\n            raise Conflict(book_id)\n        self._books[book_id] = dict(data)\n        return self._books[book_id]\n\n    def read(self, book_id):\n        try:\n            return self._books[book_id]\n        except KeyError:\n            raise NotFound(book_id) from None\n\n    def replace(self, book_id, data):          # PUT: whole record\n        self.read(book_id)\n        self._books[book_id] = dict(data)\n        return self._books[book_id]\n\n    def update(self, book_id, data):           # PATCH: only the fields sent\n        book = self.read(book_id)\n        book.update(data)\n        return book\n\n    def delete(self, book_id):\n        self.read(book_id)\n        return self._books.pop(book_id)\n\nSTATUS = {NotFound: 404, Conflict: 409}\n\ndef handle(action, *args):\n    \"\"\"What a controller does: call the model, turn exceptions into status codes.\"\"\"\n    try:\n        return 200, action(*args)\n    except (NotFound, Conflict) as exc:\n        return STATUS[type(exc)], {\"error\": type(exc).__name__, \"id\": exc.args[0]}\n\nstore = BookStore()\nprint(handle(store.create, 1, {\"title\": \"Dune\", \"pages\": 412}))   # (200, {...})\nprint(handle(store.create, 1, {\"title\": \"Dune\"}))                 # (409, ...)\nprint(handle(store.update, 1, {\"pages\": 500}))                    # only pages changes\nprint(handle(store.replace, 1, {\"title\": \"Dune 2\"}))              # pages is gone\nprint(handle(store.read, 99))                                     # (404, ...)\nassert store.read(1) == {\"title\": \"Dune 2\"}",
+          "caption": "A data layer plus a status-code mapping (supplement, runnable)"
+        },
+        {
+          "t": "callout",
+          "tone": "tip",
+          "text": "Because `BookStore` has no Flask in it, you can unit test it without starting a server. This is the practical payoff of the split."
+        }
+      ]
+    },
+    {
+      "id": "database",
+      "kind": "how",
+      "title": "Adding a database with SQLAlchemy",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "A dict disappears when the server restarts. The notes add **SQLAlchemy** (an ORM) through the Flask extension Flask-SQLAlchemy with a SQLite file. A model class describes a table; `db.session.add(...)` and `db.session.commit()` write to it; `db.create_all()` creates the tables."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "class Book(db.Model):\n    id = db.Column(db.Integer, primary_key=True)\n    bookName = db.Column(db.String(20), unique=True, nullable=False)\n    authorName = db.Column(db.String(120), unique=True, nullable=False)\n    createdAt = db.Column(db.DateTime, default=datetime.utcnow)\n    extra_data = db.Column(db.JSON)",
+          "caption": "The repo's Book model",
+          "file": "CRUD_Learnings/BMS_Flask/models.py",
+          "run": false
+        },
+        {
+          "t": "md",
+          "text": "The controller (`BookDB`) then replaces dict operations with queries: `Book(id=..., bookName=..., authorName=...)` + `session.add` + `commit` for create, `Book.query.get_or_404(id)` for read, field assignment + `commit` for update, `session.delete` + `commit` for delete."
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "text": "Checking the repo's database code I found (all verified by running it): (1) The install line `pip install Flask SQLAlchemy` does not install the `flask_sqlalchemy` package the code imports; I tried it and got `ModuleNotFoundError: No module named 'flask_sqlalchemy'`. The package is `Flask-SQLAlchemy`. (2) Every response, including errors, has status 200; a duplicate id, a missing `authorname` key and an unknown id all return HTTP 200 with an `Error` field. (3) `authorName` is declared `unique=True`, so a second book by the same author is rejected by the database.",
+          "title": "Verified issues in the database version"
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "def read(self, book_id):\n    try:\n        book_data = Book.query.get_or_404(book_id)      # raises NotFound (an HTTPException)\n        return self.bookSuccess(\"Book Fetched\", book_data.to_dict())\n    except Exception as err:                            # ...which this also catches\n        return self.bookError(str(err), book_id)        # so the client gets HTTP 200 + an error body",
+          "caption": "Why a missing book gives 200: the 404 is caught by except Exception",
+          "run": false
+        },
+        {
+          "t": "expand",
+          "title": "Why `except Exception` catches the 404",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "`get_or_404` raises `werkzeug.exceptions.NotFound`, a subclass of `Exception`. A broad `except Exception` therefore catches it and the code returns a normal dict, which `jsonify` sends with status 200. Either let HTTP exceptions propagate (catch only database errors such as `SQLAlchemyError`), or return the status code yourself."
+            }
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "text": "`Book.query.get_or_404` and `datetime.utcnow` still work in the versions I tested, but the Flask-SQLAlchemy 3.x documentation prefers `db.get_or_404(Book, id)`, and `datetime.utcnow` is deprecated from Python 3.12. The UMS example (`UMS_Flask/controllers.py`) has the same try/except pattern around `get_or_404`.",
+          "title": "Newer APIs"
+        }
+      ]
+    },
+    {
+      "id": "mvc",
+      "kind": "how",
+      "title": "The MVC layout",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The last step splits the single file into three. In the repo: **models.py** holds the `db` object and the `Book` table (Model); **controllers.py** holds `BookDB` (logic) and `BookView` (request handling) (Controller); **views.py** creates the Flask app, connects the database and registers the URL rule (wiring). Note that in classic MVC the *view* is what the user sees; here, as in many Flask APIs, JSON is the view, and `views.py` is mostly app setup."
+        },
+        {
+          "t": "diagram",
+          "title": "A request through the repo's MVC files",
+          "direction": "LR",
+          "nodes": [
+            {
+              "id": "client",
+              "label": "Client",
+              "detail": "Sends an HTTP request such as PUT /3 with a JSON body.",
+              "group": "client"
+            },
+            {
+              "id": "views",
+              "label": "views.py",
+              "detail": "Creates the Flask app, configures the database, and maps /<int:book_id> to BookView.",
+              "group": "wiring"
+            },
+            {
+              "id": "view",
+              "label": "BookView (controllers.py)",
+              "detail": "The MethodView: reads request.json and calls the BookDB method for the verb.",
+              "group": "controller"
+            },
+            {
+              "id": "logic",
+              "label": "BookDB (controllers.py)",
+              "detail": "Business logic: builds or loads a Book, commits, and shapes the success or error dictionary.",
+              "group": "controller"
+            },
+            {
+              "id": "model",
+              "label": "Book (models.py)",
+              "detail": "The ORM class that maps to the book table; to_dict() makes it JSON friendly.",
+              "group": "model"
+            },
+            {
+              "id": "db",
+              "label": "SQLite database",
+              "detail": "Stores the rows; reached through db.session.",
+              "group": "model"
+            }
+          ],
+          "edges": [
+            [
+              "client",
+              "views",
+              "HTTP"
+            ],
+            [
+              "views",
+              "view",
+              "URL rule"
+            ],
+            [
+              "view",
+              "logic",
+              "call"
+            ],
+            [
+              "logic",
+              "model",
+              "query"
+            ],
+            [
+              "model",
+              "db",
+              "SQL"
+            ],
+            [
+              "db",
+              "client",
+              "JSON back"
+            ]
+          ]
+        },
+        {
+          "t": "md",
+          "text": "Supplement: below is the controller rewritten with honest status codes, followed by models and views. I ran these three files with Flask's test client and checked each status."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "# models.py: the Model. Tables only, no HTTP.\nfrom flask_sqlalchemy import SQLAlchemy\n\ndb = SQLAlchemy()\n\n\nclass Book(db.Model):\n    id = db.Column(db.Integer, primary_key=True)\n    book_name = db.Column(db.String(100), nullable=False)\n    author_name = db.Column(db.String(120), nullable=False)   # no unique=True: an author can write many books\n\n    def to_dict(self):\n        return {\"id\": self.id, \"bookName\": self.book_name, \"authorName\": self.author_name}",
+          "caption": "models.py: no unique on author, snake_case columns",
+          "run": false
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "# controllers.py: the Controller. Reads the request, calls the model, picks the status code.\nfrom flask import jsonify, request\nfrom flask.views import MethodView\nfrom sqlalchemy.exc import IntegrityError\n\nfrom models import Book, db\n\nREQUIRED = (\"bookname\", \"authorname\")\n\n\nclass BookView(MethodView):\n    def get(self, book_id):\n        book = db.get_or_404(Book, book_id)          # raises NotFound; Flask turns it into a real 404\n        return jsonify(book.to_dict())\n\n    def post(self, book_id):\n        data = request.get_json(silent=True) or {}\n        missing = [k for k in REQUIRED if k not in data]\n        if missing:\n            return jsonify(error=\"missing fields\", fields=missing), 400\n        book = Book(id=book_id, book_name=data[\"bookname\"], author_name=data[\"authorname\"])\n        db.session.add(book)\n        try:\n            db.session.commit()\n        except IntegrityError:\n            db.session.rollback()                    # leave the session usable\n            return jsonify(error=\"book id already exists\", book_id=book_id), 409\n        return jsonify(book.to_dict()), 201\n\n    def put(self, book_id):                          # PUT replaces the whole record\n        data = request.get_json(silent=True) or {}\n        missing = [k for k in REQUIRED if k not in data]\n        if missing:\n            return jsonify(error=\"PUT needs every field\", fields=missing), 400\n        book = db.get_or_404(Book, book_id)\n        book.book_name, book.author_name = data[\"bookname\"], data[\"authorname\"]\n        db.session.commit()\n        return jsonify(book.to_dict())\n\n    def patch(self, book_id):                        # PATCH changes only the fields sent\n        data = request.get_json(silent=True) or {}\n        book = db.get_or_404(Book, book_id)\n        book.book_name = data.get(\"bookname\", book.book_name)\n        book.author_name = data.get(\"authorname\", book.author_name)\n        db.session.commit()\n        return jsonify(book.to_dict())\n\n    def delete(self, book_id):\n        book = db.get_or_404(Book, book_id)\n        db.session.delete(book)\n        db.session.commit()\n        return \"\", 204",
+          "caption": "controllers.py: 201 / 400 / 404 / 409 / 204, PUT replaces, rollback on failure",
+          "run": false
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "# views.py: wiring. Creates the app and maps the URL to the controller.\nfrom flask import Flask\n\nfrom controllers import BookView\nfrom models import db\n\napp = Flask(__name__)\napp.config[\"SQLALCHEMY_DATABASE_URI\"] = \"sqlite:///books.db\"\ndb.init_app(app)\n\nwith app.app_context():\n    db.create_all()\n\napp.add_url_rule(\"/<int:book_id>\", view_func=BookView.as_view(\"books\"),\n                 methods=[\"GET\", \"POST\", \"PUT\", \"PATCH\", \"DELETE\"])\n\nif __name__ == \"__main__\":\n    app.run(debug=True)",
+          "caption": "views.py: wiring only",
+          "run": false
+        },
+        {
+          "t": "reveal",
+          "prompt": "In this fixed controller, why is `db.get_or_404(...)` not wrapped in a try/except?",
+          "hint": "What would catching it do?",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "`get_or_404` raises an HTTP exception that Flask already knows how to turn into a 404 response. Wrapping it in `except Exception` would swallow it (the repo's bug). Only catch the specific database error you can handle, like `IntegrityError` on commit."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "client",
+      "kind": "code",
+      "title": "Testing the API from the outside",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "`BMS_Flask/requester.py` contains a small `CrudTester` class that calls each endpoint with the `requests` library, prints the status and body, and prints the equivalent **curl** command. You can run it against `http://127.0.0.1:5000` while the app is running."
+        },
+        {
+          "t": "code",
+          "lang": "bash",
+          "code": "curl -X POST -H \"Content-Type: application/json\" -d '{\"bookname\": \"Dune\", \"authorname\": \"Herbert\"}' http://127.0.0.1:5000/1\ncurl http://127.0.0.1:5000/1\ncurl -X PATCH -H \"Content-Type: application/json\" -d '{\"bookname\": \"Dune 2\"}' http://127.0.0.1:5000/1\ncurl -X DELETE http://127.0.0.1:5000/1",
+          "caption": "The same calls with curl (supplement; the JSON keys are the lower-case bookname and authorname the repo's create/update code reads)"
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "text": "`request.json` returns a 415 error if the client forgets `Content-Type: application/json`; I saw this when sending a plain-text body. The `CrudTester` avoids it because `requests` sets the header when you pass `json=`."
+        }
+      ]
+    },
+    {
+      "id": "mistakes",
+      "kind": "mistakes",
+      "title": "Common mistakes",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The recurring errors: returning 200 for failures, catching too broadly, treating PUT as PATCH, and creating shared state only under `__main__`. See the interactive list."
+        }
+      ]
+    },
+    {
+      "id": "best-practices",
+      "kind": "best-practices",
+      "title": "Best practices",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "- Use the right status code: 201 created, 400 bad input, 404 missing, 409 conflict, 204 no content.\n- Validate input before touching the database; never trust `request.json` keys to exist.\n- Catch the narrowest exception; let HTTP exceptions propagate.\n- Call `db.session.rollback()` after a failed commit.\n- Prefer `POST /books` with a server-assigned id over a client-chosen id in the URL (the repo's `POST /<id>` lets clients pick, which invites collisions).\n- Create the app and its dependencies at import time (or in an app factory), not under `__main__`.\n- Keep a data layer free of Flask so it can be tested alone.\n- Do not run `debug=True` in production."
+        }
+      ]
+    },
+    {
+      "id": "advanced",
+      "kind": "advanced",
+      "title": "Going deeper",
+      "level": "advanced",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "expand",
+          "title": "Mass assignment in the UMS example",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "`UMS_Flask/controllers.py` builds the user with `User(**user_data)` straight from the request body. A client can then set any column the model has. Today the model has only `name` and `age` (and `id` is overwritten from the URL), but once you add a column such as `is_admin`, the same code lets a client set it. Pick the allowed fields explicitly."
+            }
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "Schema changes need migrations",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "`db.create_all()` creates missing tables but does not alter existing ones. Adding a column later needs a migration tool; see *Schema Migrations with Alembic*."
+            }
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "Race conditions on create",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "Checking `if exists` and then inserting is racy: two requests can both pass the check. Relying on the database's primary key or unique constraint and handling `IntegrityError` (as the fixed controller does) is the safe approach."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "related",
+      "kind": "related",
+      "title": "Related topics",
+      "level": "beginner",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "*REST API Design* explains the principles behind these endpoints. *SQL and PostgreSQL* covers the database side. *Authentication & Authorization in Flask* is the next step: protecting these endpoints."
+        }
+      ]
+    }
+  ],
+  "mistakes": [
+    {
+      "id": "m1",
+      "title": "Returning 200 for every outcome",
+      "wrong": "Putting an Error field in the JSON is enough; clients can read it.",
+      "why": "HTTP clients, proxies and monitoring rely on the status code. A 200 with an error body looks like success and hides failures.",
+      "fix": "Return 400, 404, 409 or 500 with a JSON error body."
+    },
+    {
+      "id": "m2",
+      "title": "Catching HTTPException with except Exception",
+      "wrong": "Wrapping get_or_404 in try/except Exception is safe error handling.",
+      "why": "NotFound is an Exception subclass, so the 404 is swallowed and becomes a normal response.",
+      "fix": "Catch only the specific database errors you handle; let HTTP exceptions propagate."
+    },
+    {
+      "id": "m3",
+      "title": "Using dict.update for PUT",
+      "wrong": "PUT and PATCH can share one implementation.",
+      "why": "update merges fields, so a PUT that omits a field keeps the old value, which is PATCH semantics.",
+      "fix": "PUT replaces the entire record (validate that all fields are present); PATCH merges."
+    },
+    {
+      "id": "m4",
+      "title": "Shared state created under __main__",
+      "wrong": "Defining books = {} inside if __name__ == '__main__' is fine.",
+      "why": "Importing the module (flask run, gunicorn, tests) never runs that block, so the first request raises NameError.",
+      "fix": "Create it at module level, or use an app factory."
+    },
+    {
+      "id": "m5",
+      "title": "Unique constraints that model the wrong rule",
+      "wrong": "authorName with unique=True keeps data clean.",
+      "why": "It forbids two books by one author, so legitimate requests fail with an IntegrityError.",
+      "fix": "Put uniqueness on what is really unique (for example an ISBN) and model authors in their own table."
+    }
+  ],
+  "quiz": [
+    {
+      "id": "q1",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "PUT is normally used to replace a whole record, while PATCH is used for partial updates.",
+      "answer": true,
+      "explain": "This is the distinction the CRUD notes draw: PUT updates an entire record, PATCH a part of it.",
+      "hint": "Re-read the Update bullet of the CRUD definitions."
+    },
+    {
+      "id": "q2",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "Which HTTP method normally maps to the Create operation?",
+      "options": [
+        "GET",
+        "POST",
+        "DELETE",
+        "PATCH"
+      ],
+      "answer": 1,
+      "explain": "POST creates a new record.",
+      "wrong": {
+        "0": "GET reads data.",
+        "2": "DELETE removes data.",
+        "3": "PATCH modifies part of an existing record."
+      },
+      "hint": "It is the method that submits new data."
+    },
+    {
+      "id": "q3",
+      "type": "mcq",
+      "kind": "code",
+      "difficulty": 2,
+      "prompt": "The stored book is {\"title\": \"x\", \"pages\": 5}. The client sends PUT /1 with {\"title\": \"y\"}. What does the repo's put function return?",
+      "code": {
+        "lang": "python",
+        "code": "@app.route(\"/<int:data_id>\", methods=[\"PUT\"])\ndef put(data_id):\n    data = request.json\n    books[data_id].update(data)\n    return jsonify(books.get(data_id))"
+      },
+      "options": [
+        "{\"title\": \"y\"}",
+        "{\"title\": \"y\", \"pages\": 5}",
+        "A 404 response",
+        "null"
+      ],
+      "answer": 1,
+      "explain": "dict.update merges the new key into the old dict, so pages survives. That is PATCH behaviour, not a replace.",
+      "wrong": {
+        "0": "That would need books[data_id] = data.",
+        "2": "The id exists, so there is no 404; the code never returns 404 anyway.",
+        "3": "null is returned by GET for a missing id, not here."
+      },
+      "hint": "What does dict.update do with keys that are not in the new data?"
+    },
+    {
+      "id": "q4",
+      "type": "mcq",
+      "kind": "debug",
+      "difficulty": 2,
+      "prompt": "The app works with `python function_app.py` but `flask --app function_app run` fails on the first request with NameError: name 'books' is not defined. Why?",
+      "code": {
+        "lang": "python",
+        "code": "if __name__ == '__main__':\n    books = {}\n    app.run(debug=True)"
+      },
+      "options": [
+        "Flask forbids global variables",
+        "jsonify cannot serialise a dict",
+        "The route decorators run only in debug mode",
+        "books is assigned only when the file is run directly, not when it is imported"
+      ],
+      "answer": 3,
+      "explain": "`flask run` imports the module, so the `__main__` block never executes and `books` is never created.",
+      "wrong": {
+        "0": "Module-level variables are fine in Flask.",
+        "1": "jsonify handles dicts; the failure is earlier, at name lookup.",
+        "2": "Routes are registered when the module is imported, regardless of debug mode."
+      },
+      "hint": "What is __name__ when a module is imported?"
+    },
+    {
+      "id": "q5",
+      "type": "multi",
+      "kind": "debug",
+      "difficulty": 2,
+      "prompt": "The repo's BookDB.read wraps get_or_404 in try/except Exception, as shown. Which statements are true? Select all that apply.",
+      "code": {
+        "lang": "python",
+        "code": "try:\n    book_data = Book.query.get_or_404(book_id)\n    return self.bookSuccess('Book Fetched', book_data.to_dict())\nexcept Exception as err:\n    return self.bookError(str(err), book_id)"
+      },
+      "options": [
+        "For an unknown id the client receives HTTP 200 with an Error field",
+        "get_or_404 raises an HTTP NotFound exception",
+        "The client receives HTTP 404 for an unknown id",
+        "except Exception cannot catch the NotFound exception"
+      ],
+      "answer": [
+        0,
+        1
+      ],
+      "explain": "NotFound is raised, caught by the broad except, and turned into an ordinary dict, so the status is 200.",
+      "wrong": {
+        "2": "The 404 never reaches Flask because it is caught first.",
+        "3": "NotFound subclasses Exception, so it is caught."
+      },
+      "hint": "Think about which class NotFound inherits from."
+    },
+    {
+      "id": "q6",
+      "type": "short",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "Which Flask class lets you write methods named get, post, put and delete on a class to handle HTTP verbs?",
+      "accept": [
+        "methodview"
+      ],
+      "modelAnswer": "flask.views.MethodView",
+      "explain": "MethodView dispatches each request to the method matching its HTTP verb.",
+      "hint": "Imported from flask.views in the BMS classes version."
+    },
+    {
+      "id": "q7",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 2,
+      "prompt": "A client POSTs a book with an id that already exists. Which response is the best fit?",
+      "options": [
+        "200 OK with the old record",
+        "201 Created",
+        "409 Conflict",
+        "404 Not Found"
+      ],
+      "answer": 2,
+      "explain": "The request conflicts with existing state, which is what 409 means. The repo's function version silently overwrites instead.",
+      "wrong": {
+        "0": "That hides the conflict and loses data.",
+        "1": "Nothing new was created.",
+        "3": "The resource exists; it is the create that conflicts."
+      },
+      "hint": "The request is valid but the resource already exists."
+    },
+    {
+      "id": "q8",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "In the repo's MVC layout, controllers.py defines the Book database table.",
+      "answer": false,
+      "explain": "The Book table is defined in models.py. controllers.py holds BookDB and BookView.",
+      "hint": "Which file imports db and defines db.Model subclasses?"
+    },
+    {
+      "id": "q9",
+      "type": "mcq",
+      "kind": "code",
+      "difficulty": 3,
+      "prompt": "In a create handler, db.session.commit() raises IntegrityError and you want to return a 409. What should you call before returning?",
+      "code": {
+        "lang": "python",
+        "code": "db.session.add(book)\ntry:\n    db.session.commit()\nexcept IntegrityError:\n    # what goes here?\n    return jsonify(error='exists'), 409"
+      },
+      "options": [
+        "db.session.close_all_sessions()",
+        "db.drop_all()",
+        "db.create_all()",
+        "db.session.rollback()"
+      ],
+      "answer": 3,
+      "explain": "After a failed flush or commit the session must be rolled back before it can be used again.",
+      "wrong": {
+        "0": "That is not the standard way to recover the session and is not needed.",
+        "1": "drop_all would delete every table.",
+        "2": "create_all creates missing tables; it does not fix a failed transaction."
+      },
+      "hint": "Which call undoes the failed transaction?"
+    },
+    {
+      "id": "q10",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 3,
+      "prompt": "With authorName declared unique=True, POSTing a second book by the same author returns an IntegrityError (UNIQUE constraint failed: book.authorName). What is the right fix?",
+      "options": [
+        "Remove unique=True from authorName (or move authors into their own table)",
+        "Catch the error and ignore it",
+        "Increase the String length of authorName",
+        "Make the book id a string"
+      ],
+      "answer": 0,
+      "explain": "Uniqueness was applied to a value that is not unique in the real world. Remove it, or model authors separately and reference them.",
+      "wrong": {
+        "1": "Ignoring it loses the second book silently.",
+        "2": "The failure is a uniqueness violation, not a length problem.",
+        "3": "The id is not involved in this constraint."
+      },
+      "hint": "Which constraint failed, and does it match a real-world rule?"
+    }
+  ],
+  "exercises": [
+    {
+      "id": "e1",
+      "title": "Design the endpoints and status codes",
+      "difficulty": 1,
+      "kind": "concept",
+      "objective": "Map operations to HTTP methods, paths and status codes.",
+      "concepts": [
+        "CRUD",
+        "HTTP verbs",
+        "status codes"
+      ],
+      "statement": "For a `books` resource, list the method, path and success status for: add a book, list all books, get one book, replace a book, change only its title, delete a book. Add one error status for each operation that can fail.",
+      "hints": [
+        "The repo's notes list the verbs.",
+        "Create answers 201; delete with no body answers 204.",
+        "Missing ids give 404; duplicates give 409; bad input gives 400."
+      ],
+      "expected": "A table of six rows with methods, paths and statuses.",
+      "checklist": [
+        "POST for create returns 201",
+        "GET collection and GET item are separate",
+        "PUT vs PATCH distinguished",
+        "Error codes listed"
+      ],
+      "solution": [
+        {
+          "t": "md",
+          "text": "| Operation | Request | Success | Typical errors |\n|---|---|---|---|\n| Add | `POST /books` | 201 | 400 bad body, 409 duplicate |\n| List | `GET /books` | 200 | none (empty list is 200) |\n| Get one | `GET /books/{id}` | 200 | 404 |\n| Replace | `PUT /books/{id}` | 200 | 400 missing field, 404 |\n| Change title | `PATCH /books/{id}` | 200 | 400, 404 |\n| Delete | `DELETE /books/{id}` | 204 | 404 |"
+        }
+      ],
+      "explanation": "The repo uses `POST /<id>` and returns 200 everywhere; the table shows the conventional design, with the server choosing ids for POST /books.",
+      "extra": "Which of these requests are idempotent?"
+    },
+    {
+      "id": "e2",
+      "title": "Make PUT replace and PATCH merge",
+      "difficulty": 2,
+      "kind": "debug",
+      "objective": "Fix the repo's PUT semantics and its missing-id crash.",
+      "concepts": [
+        "PUT",
+        "PATCH",
+        "error handling"
+      ],
+      "statement": "The repo's `put` uses `books[data_id].update(data)`, which merges, and raises KeyError for an unknown id. Write framework-free `put(book_id, data)` and `patch(book_id, data)` functions that return `(status, body)` tuples: PUT replaces, PATCH merges, and both return `(404, {...})` for an unknown id.",
+      "starter": {
+        "lang": "python",
+        "code": "books = {1: {\"title\": \"Dune\", \"pages\": 412}}\n\ndef put(book_id, data):\n    books[book_id].update(data)\n    return 200, books[book_id]"
+      },
+      "hints": [
+        "Check `book_id in books` first.",
+        "Replacing means assigning a new dict.",
+        "Merging means update on the existing dict."
+      ],
+      "expected": "After put(1, {'title': 'Dune 2'}) the pages key is gone; after patch(1, {'pages': 500}) both keys exist.",
+      "checklist": [
+        "PUT replaces the stored record",
+        "PATCH keeps untouched fields",
+        "Unknown id returns 404",
+        "No exception escapes"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "books = {1: {\"title\": \"Dune\", \"pages\": 412}}\n\ndef put(book_id, data):\n    if book_id not in books:\n        return 404, {\"error\": \"book not found\", \"id\": book_id}\n    books[book_id] = dict(data)          # replace the whole record\n    return 200, books[book_id]\n\ndef patch(book_id, data):\n    if book_id not in books:\n        return 404, {\"error\": \"book not found\", \"id\": book_id}\n    books[book_id].update(data)          # merge only the fields sent\n    return 200, books[book_id]\n\nassert put(1, {\"title\": \"Dune 2\"}) == (200, {\"title\": \"Dune 2\"})\nassert patch(1, {\"pages\": 500}) == (200, {\"title\": \"Dune 2\", \"pages\": 500})\nassert put(9, {})[0] == 404 and patch(9, {})[0] == 404\nprint(\"ok\")"
+        }
+      ],
+      "explanation": "The only difference between the two is replacing versus merging; the 404 guard turns a crash into a proper error. A production PUT would also validate that all required fields are present.",
+      "extra": "Make put return 400 when a required key (title) is missing."
+    },
+    {
+      "id": "e3",
+      "title": "Refactor into models, controllers and views",
+      "difficulty": 3,
+      "kind": "design",
+      "objective": "Restructure a single-file app into the MVC layout and return correct status codes.",
+      "concepts": [
+        "MVC",
+        "MethodView",
+        "SQLAlchemy",
+        "status codes"
+      ],
+      "statement": "Take the repo's single-file `BMS_Flask/app.py` and produce three files: `models.py` (db and Book), `controllers.py` (BookView) and `views.py` (app wiring). Requirements: 201 on create, 409 on duplicate id, 400 on missing fields, 404 for an unknown id, PUT replaces, PATCH merges, DELETE returns 204, and an author may have many books. Do not catch HTTP exceptions with a broad except.",
+      "hints": [
+        "models.py should define `db = SQLAlchemy()` and the table, nothing else.",
+        "Use `db.get_or_404(Book, id)` and do not wrap it in try/except.",
+        "Catch IntegrityError only around commit, and roll back."
+      ],
+      "expected": "The three files from the lesson (or equivalent) pass requests for each status listed.",
+      "checklist": [
+        "Three files with the roles described",
+        "No broad except Exception",
+        "rollback() after failed commit",
+        "author_name not unique",
+        "DELETE returns 204"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "# models.py: the Model. Tables only, no HTTP.\nfrom flask_sqlalchemy import SQLAlchemy\n\ndb = SQLAlchemy()\n\n\nclass Book(db.Model):\n    id = db.Column(db.Integer, primary_key=True)\n    book_name = db.Column(db.String(100), nullable=False)\n    author_name = db.Column(db.String(120), nullable=False)   # no unique=True: an author can write many books\n\n    def to_dict(self):\n        return {\"id\": self.id, \"bookName\": self.book_name, \"authorName\": self.author_name}",
+          "caption": "models.py",
+          "run": false
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "# controllers.py: the Controller. Reads the request, calls the model, picks the status code.\nfrom flask import jsonify, request\nfrom flask.views import MethodView\nfrom sqlalchemy.exc import IntegrityError\n\nfrom models import Book, db\n\nREQUIRED = (\"bookname\", \"authorname\")\n\n\nclass BookView(MethodView):\n    def get(self, book_id):\n        book = db.get_or_404(Book, book_id)          # raises NotFound; Flask turns it into a real 404\n        return jsonify(book.to_dict())\n\n    def post(self, book_id):\n        data = request.get_json(silent=True) or {}\n        missing = [k for k in REQUIRED if k not in data]\n        if missing:\n            return jsonify(error=\"missing fields\", fields=missing), 400\n        book = Book(id=book_id, book_name=data[\"bookname\"], author_name=data[\"authorname\"])\n        db.session.add(book)\n        try:\n            db.session.commit()\n        except IntegrityError:\n            db.session.rollback()                    # leave the session usable\n            return jsonify(error=\"book id already exists\", book_id=book_id), 409\n        return jsonify(book.to_dict()), 201\n\n    def put(self, book_id):                          # PUT replaces the whole record\n        data = request.get_json(silent=True) or {}\n        missing = [k for k in REQUIRED if k not in data]\n        if missing:\n            return jsonify(error=\"PUT needs every field\", fields=missing), 400\n        book = db.get_or_404(Book, book_id)\n        book.book_name, book.author_name = data[\"bookname\"], data[\"authorname\"]\n        db.session.commit()\n        return jsonify(book.to_dict())\n\n    def patch(self, book_id):                        # PATCH changes only the fields sent\n        data = request.get_json(silent=True) or {}\n        book = db.get_or_404(Book, book_id)\n        book.book_name = data.get(\"bookname\", book.book_name)\n        book.author_name = data.get(\"authorname\", book.author_name)\n        db.session.commit()\n        return jsonify(book.to_dict())\n\n    def delete(self, book_id):\n        book = db.get_or_404(Book, book_id)\n        db.session.delete(book)\n        db.session.commit()\n        return \"\", 204",
+          "caption": "controllers.py",
+          "run": false
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "# views.py: wiring. Creates the app and maps the URL to the controller.\nfrom flask import Flask\n\nfrom controllers import BookView\nfrom models import db\n\napp = Flask(__name__)\napp.config[\"SQLALCHEMY_DATABASE_URI\"] = \"sqlite:///books.db\"\ndb.init_app(app)\n\nwith app.app_context():\n    db.create_all()\n\napp.add_url_rule(\"/<int:book_id>\", view_func=BookView.as_view(\"books\"),\n                 methods=[\"GET\", \"POST\", \"PUT\", \"PATCH\", \"DELETE\"])\n\nif __name__ == \"__main__\":\n    app.run(debug=True)",
+          "caption": "views.py",
+          "run": false
+        }
+      ],
+      "explanation": "models.py has only data, controllers.py decides how HTTP maps to data operations, views.py wires everything. I ran these exact files with Flask's test client and saw 201, 409, 400, 404, 200, 200, 204 for the matching requests.",
+      "extra": "Add `GET /books` listing all books with `limit` and `offset` query parameters."
+    }
+  ],
+  "interview": [
+    {
+      "id": "i1",
+      "level": 1,
+      "type": "conceptual",
+      "question": "Explain CRUD and how each operation maps to HTTP. What is the difference between PUT and PATCH?",
+      "hint": "Four verbs plus the replace/merge distinction.",
+      "answer": "CRUD is Create, Read, Update, Delete. Over HTTP: **POST** creates, **GET** reads (one record or a list), **PUT** or **PATCH** updates, **DELETE** removes. **PUT** replaces the entire resource with the body you send, so omitted fields are removed or reset; **PATCH** changes only the fields you send. PUT is idempotent; PATCH may or may not be.",
+      "keyPoints": [
+        "POST/GET/PUT/PATCH/DELETE mapping",
+        "PUT replaces, PATCH merges",
+        "PUT and DELETE are idempotent",
+        "Return 201 for create, 204/200 for delete"
+      ],
+      "commonWrong": [
+        {
+          "answer": "PUT creates and POST updates.",
+          "why": "It is the other way round in the standard convention (PUT can create at a known URL, but POST is the usual create)."
+        }
+      ],
+      "followups": [
+        {
+          "q": "Which methods are safe?",
+          "a": "GET (and HEAD/OPTIONS) are safe: they must not change server state."
+        },
+        {
+          "q": "Why does idempotency matter?",
+          "a": "Clients and proxies can retry PUT and DELETE after a timeout without causing extra effects."
+        }
+      ]
+    },
+    {
+      "id": "i2",
+      "level": 1,
+      "type": "coding",
+      "question": "Write a Flask endpoint that returns a book by id and a 404 JSON error if it does not exist (use an in-memory dict).",
+      "hint": "Return a tuple of body and status.",
+      "answer": "```python\nbooks = {}\n\n@app.route('/<int:book_id>', methods=['GET'])\ndef get_book(book_id):\n    book = books.get(book_id)\n    if book is None:\n        return jsonify(error='book not found', book_id=book_id), 404\n    return jsonify(book)\n```\nDefine `books` at module level so it exists when the module is imported.",
+      "keyPoints": [
+        "<int:book_id> converter",
+        "Explicit 404 instead of null with 200",
+        "jsonify returns a JSON response",
+        "Module-level state"
+      ],
+      "commonWrong": [
+        {
+          "answer": "return jsonify(books.get(book_id))",
+          "why": "A missing id returns null with status 200."
+        }
+      ],
+      "followups": []
+    },
+    {
+      "id": "i3",
+      "level": 2,
+      "type": "conceptual",
+      "question": "Compare function-based views, MethodView classes and a full MVC project layout in Flask.",
+      "hint": "Structure versus behaviour.",
+      "answer": "Function views register each verb separately and are fine for small apps. **MethodView** groups verbs for one resource in a class under a single URL rule, and can share helpers through `__init__`. An MVC-style layout (models, controllers, views/wiring) separates data definitions, request logic and app setup so each can change and be tested independently. None of these changes API behaviour by itself; correctness still depends on validation and status codes.",
+      "keyPoints": [
+        "Functions: simple, explicit",
+        "MethodView: one class per resource",
+        "MVC: separation for testing and growth",
+        "Behaviour is independent of structure"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Classes make the API faster.",
+          "why": "Performance is the same; the benefit is organisation."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What is the string in Book.as_view('Home')?",
+          "a": "The endpoint name used by url_for and for uniqueness in the app."
+        },
+        {
+          "q": "Where would you put business rules?",
+          "a": "In a service or controller layer, not in the model definitions or the route registration."
+        }
+      ]
+    },
+    {
+      "id": "i4",
+      "level": 2,
+      "type": "debugging",
+      "question": "Clients report that your API says 200 OK for requests that actually fail. How do you find and fix the cause in a Flask codebase like the BMS?",
+      "hint": "Look at try/except around helpers that raise HTTP errors.",
+      "answer": "Search for broad `except Exception` blocks that return a dict. `get_or_404` and `abort()` raise HTTP exceptions; a broad except catches them and the view returns a normal dict, which `jsonify` sends with status 200. Fix by catching only specific errors (`IntegrityError`, `SQLAlchemyError`), returning an explicit status such as `jsonify(error=...), 409`, or registering `@app.errorhandler` for JSON error bodies. Add tests that assert the status code, not only the body.",
+      "keyPoints": [
+        "HTTPException subclasses Exception",
+        "Narrow the except clause",
+        "Return explicit statuses",
+        "Test status codes"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Add a status field to the JSON body.",
+          "why": "Clients and gateways read the HTTP status line, not your custom field."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What happens to the DB session after a failed commit?",
+          "a": "It must be rolled back before reuse."
+        }
+      ]
+    },
+    {
+      "id": "i5",
+      "level": 2,
+      "type": "scenario",
+      "question": "Your create endpoint checks whether the id exists and then inserts. Under load you see duplicate-key errors. Why, and what is the fix?",
+      "hint": "Check-then-act.",
+      "answer": "Two concurrent requests can both pass the exists check before either inserts (a race). Let the database enforce uniqueness through the primary key or a unique constraint, attempt the insert, and handle `IntegrityError` by rolling back and returning 409. Prefer server-assigned ids so clients cannot collide.",
+      "keyPoints": [
+        "Check-then-insert is racy",
+        "DB constraints are the source of truth",
+        "Handle IntegrityError and rollback",
+        "Return 409"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Add a Python lock around the check.",
+          "why": "It does not help across multiple worker processes or servers."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What if the client retries a POST after a timeout?",
+          "a": "Use an idempotency key, or design the operation so a duplicate is detected."
+        }
+      ]
+    },
+    {
+      "id": "i6",
+      "level": 3,
+      "type": "scenario",
+      "question": "A user endpoint builds a model with User(**request.json). Review it for security.",
+      "hint": "Which fields can the client set?",
+      "answer": "This is **mass assignment**: any key in the body that matches a column is set, so adding a field like `is_admin` or `role` later lets any client set it. Define an explicit allow-list of fields (or use a validation schema such as marshmallow or pydantic), validate types and lengths, and set server-controlled fields in code. Also return proper 400s for unknown keys instead of letting the constructor raise.",
+      "keyPoints": [
+        "Mass assignment risk",
+        "Explicit allow-list of fields",
+        "Validate types and sizes",
+        "Server sets privileged fields"
+      ],
+      "commonWrong": [
+        {
+          "answer": "It is safe because the model only has name and age today.",
+          "why": "Safety should not depend on the current schema; the next column silently becomes writable."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How would the repo's UMS POST fail for an unknown key?",
+          "a": "User(**data) raises TypeError, which the broad except turns into a 200 response with an Error field."
+        }
+      ]
+    }
+  ],
+  "flashcards": [
+    {
+      "id": "f1",
+      "kind": "definition",
+      "front": "CRUD",
+      "back": "Create, Read, Update, Delete: the four basic data operations, mapped to POST, GET, PUT/PATCH, DELETE."
+    },
+    {
+      "id": "f2",
+      "kind": "concept",
+      "front": "PUT vs PATCH",
+      "back": "PUT replaces the whole record; PATCH changes only the fields sent."
+    },
+    {
+      "id": "f3",
+      "kind": "definition",
+      "front": "Idempotent request",
+      "back": "Repeating it leaves the same server state as doing it once (PUT, DELETE, GET)."
+    },
+    {
+      "id": "f4",
+      "kind": "concept",
+      "front": "What does MethodView do?",
+      "back": "Maps HTTP verbs to same-named methods of a class; register with app.add_url_rule(..., view_func=Cls.as_view('name'))."
+    },
+    {
+      "id": "f5",
+      "kind": "concept",
+      "front": "Status codes for a CRUD API",
+      "back": "201 created, 200 ok, 204 no content, 400 bad input, 404 not found, 409 conflict."
+    },
+    {
+      "id": "f6",
+      "kind": "concept",
+      "front": "Roles of models.py, controllers.py, views.py in the repo",
+      "back": "models: db and Book table. controllers: BookDB logic and BookView. views: Flask app, db init and URL rule."
+    },
+    {
+      "id": "f7",
+      "kind": "concept",
+      "front": "Why does get_or_404 in try/except Exception give 200?",
+      "back": "NotFound is an Exception subclass, so the broad except swallows it and the dict is sent with 200."
+    },
+    {
+      "id": "f8",
+      "kind": "concept",
+      "front": "What to call after a failed commit?",
+      "back": "db.session.rollback()."
+    },
+    {
+      "id": "f9",
+      "kind": "concept",
+      "front": "Package to install for flask_sqlalchemy",
+      "back": "Flask-SQLAlchemy (pip install Flask-SQLAlchemy), not just SQLAlchemy."
+    },
+    {
+      "id": "f10",
+      "kind": "definition",
+      "front": "Mass assignment",
+      "back": "Building a model straight from request data so clients can set any column; use an explicit allow-list."
+    }
+  ]
+}

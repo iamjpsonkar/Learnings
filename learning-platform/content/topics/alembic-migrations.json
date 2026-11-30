@@ -1,0 +1,292 @@
+{
+  "id": "alembic-migrations",
+  "summary": "How Alembic versions your database schema as a chain of Python migration scripts, and how to create, apply, inspect and roll back them safely.",
+  "minutes": 30,
+  "tags": ["alembic", "migrations", "sqlalchemy", "schema", "postgresql"],
+  "sources": [
+    { "path": "Alembic_Learn/README.md", "note": "Install, alembic init, directory structure, revisions, identifiers, relative migrations, current/history, downgrade" },
+    { "path": "Cloud-Learnings/18-databases/migrations.md", "note": "Zero-downtime patterns, Alembic autogenerate and async env.py, CI/CD integration, safety checklist" }
+  ],
+  "recap": {
+    "summary": "Alembic keeps your database schema in version control. Each change is a Python script with upgrade() and downgrade(), linked to the previous one by down_revision. You move the database forward or back along that chain with alembic upgrade and alembic downgrade.",
+    "keyPoints": [
+      "alembic init creates env.py, script.py.mako and a versions/ directory.",
+      "Each revision has a 12-character id and a down_revision that points to its parent; order comes from that link, not from the filename.",
+      "upgrade() applies a change; downgrade() reverses it and is optional but strongly recommended.",
+      "alembic upgrade head applies everything pending; alembic downgrade base reverts everything.",
+      "Revision ids can be shortened to a unique prefix; +N and -N move relative to the current revision.",
+      "alembic current and alembic history show where the database is and how revisions are linked.",
+      "On large production tables, use expand-contract steps and CREATE INDEX CONCURRENTLY instead of one big blocking change."
+    ],
+    "definitions": [
+      { "term": "Migration", "meaning": "A versioned script that changes the database schema from one state to the next." },
+      { "term": "Revision", "meaning": "One migration script, identified by a short hash id and linked to its parent via down_revision." },
+      { "term": "head", "meaning": "The newest revision in the chain, with no child." },
+      { "term": "base", "meaning": "The empty starting point before any revision; the first revision has down_revision = None." },
+      { "term": "Expand-contract", "meaning": "A zero-downtime pattern: add the new structure, move traffic and data to it, then remove the old structure in a later release." }
+    ]
+  },
+  "sections": [
+    {
+      "id": "intro", "kind": "intro", "title": "What is Alembic?", "level": "beginner", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "Alembic is a tool that manages changes to a SQL database, built on top of the SQLAlchemy engine. Instead of running ad-hoc `ALTER TABLE` statements by hand, you write each change as a **migration script**. Alembic runs those scripts in order and records which ones have been applied.\n\nThe repository's `Alembic_Learn/README.md` covers installation, creating the environment, writing a revision, running it, and inspecting or rolling it back. `Cloud-Learnings/18-databases/migrations.md` adds production patterns." },
+        { "t": "callout", "tone": "note", "title": "How to read this lesson", "text": "Sections marked *repo* follow the repository notes. Sections marked *supplement* add background the notes do not cover, such as `alembic stamp` or merging heads." }
+      ]
+    },
+    {
+      "id": "why", "kind": "why", "title": "Why migrations matter", "level": "beginner", "origin": "supplement",
+      "blocks": [
+        { "t": "md", "text": "A schema that only exists in someone's database is a schema nobody can reproduce.\n\n- **Reproducible environments:** a new developer, CI job or staging server gets the same schema by running one command.\n- **Review and history:** schema changes go through code review and git like any other change.\n- **Safe rollback:** a `downgrade()` gives you a tested way back.\n- **Team coordination:** two people changing the schema produce two ordered revisions rather than a silent conflict." }
+      ]
+    },
+    {
+      "id": "setup", "kind": "concepts", "title": "Setting up and the directory layout", "level": "beginner", "origin": "repo",
+      "blocks": [
+        { "t": "code", "lang": "bash", "caption": "Install and create the environment (from the repo notes)", "code": "pip install alembic\ncd /path/to/yourproject\nsource /path/to/yourproject/.venv/bin/activate   # assuming a local virtualenv\nalembic init alembic" },
+        { "t": "diagram", "title": "What alembic init creates", "direction": "TB", "nodes": [
+          { "id": "root", "label": "yourproject/", "detail": "Root of your application source (or a directory inside it).", "group": "project" },
+          { "id": "alembic", "label": "alembic/", "detail": "Home of the migration environment. It can be named anything, and a project with several databases can have more than one.", "group": "env" },
+          { "id": "envpy", "label": "env.py", "detail": "Runs whenever the alembic tool is invoked. It builds the SQLAlchemy engine, gets a connection and transaction, and starts the migration engine. You edit it to load your models or change how it connects.", "group": "env" },
+          { "id": "mako", "label": "script.py.mako", "detail": "A Mako template used to generate every new file in versions/. Edit it to change standard imports or the shape of upgrade() and downgrade().", "group": "env" },
+          { "id": "readme", "label": "README", "detail": "Informational file that ships with the environment templates.", "group": "env" },
+          { "id": "versions", "label": "versions/", "detail": "Holds the individual revision scripts, named with a partial-GUID id plus a slug, for example 3512b954651e_add_account.py.", "group": "versions" },
+          { "id": "rev", "label": "3512b954651e_add_account.py", "detail": "One revision script with upgrade() and downgrade().", "group": "versions" }
+        ], "edges": [["root", "alembic"], ["alembic", "envpy"], ["alembic", "mako"], ["alembic", "readme"], ["alembic", "versions"], ["versions", "rev"]], "caption": "Click a node to read what it is for." },
+        { "t": "md", "text": "Notice the version files do **not** use ascending integers. Order is defined by directives inside each script, which is why it is possible, with care, to splice branches together." }
+      ]
+    },
+    {
+      "id": "revisions", "kind": "how", "title": "How a revision works", "level": "beginner", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "`alembic revision -m \"create account table\"` generates a script with a unique **revision id**, a **down_revision** (its parent) and empty `upgrade()` and `downgrade()` functions. Your job is to fill them in." },
+        { "t": "stepper", "title": "Life of one migration", "diagram": {
+          "direction": "LR",
+          "nodes": [
+            { "id": "gen", "label": "alembic revision", "detail": "Creates a new file in versions/ from script.py.mako.", "group": "author" },
+            { "id": "edit", "label": "Edit upgrade/downgrade", "detail": "You write the operations (op.create_table, op.add_column...) and their reverse.", "group": "author" },
+            { "id": "up", "label": "alembic upgrade head", "detail": "Runs upgrade() of every revision not yet applied, oldest first.", "group": "run" },
+            { "id": "db", "label": "Database", "detail": "Schema is changed and the applied revision id is stored in the alembic_version table.", "group": "state" },
+            { "id": "down", "label": "alembic downgrade", "detail": "Runs downgrade() of applied revisions, newest first.", "group": "run" }
+          ],
+          "edges": [["gen", "edit"], ["edit", "up"], ["up", "db"], ["db", "down"]]
+        }, "steps": [
+          { "title": "Generate", "text": "Run `alembic revision -m \"create account table\"`. Alembic prints the new path under versions/.", "highlight": ["gen"] },
+          { "title": "Fill in the operations", "text": "Write `upgrade()` to apply the change and `downgrade()` to undo it. The repo notes say upgrade() is typically required, while downgrade() is needed only if you want to go back, though it is a good idea.", "highlight": ["edit"] },
+          { "title": "Apply", "text": "Run `alembic upgrade head`. Alembic works out which revisions are pending and runs them in order.", "highlight": ["up", "db"] },
+          { "title": "Roll back if needed", "text": "Run `alembic downgrade -1` (one step) or `alembic downgrade base` (everything). Each applied revision's downgrade() runs, newest first.", "highlight": ["down", "db"] }
+        ] },
+        { "t": "code", "lang": "python", "run": false, "caption": "The generated file (from the repo notes)", "file": "Alembic_Learn/README.md", "code": "\"\"\"create account table\n\nRevision ID: 1975ea83b712\nRevises:\nCreate Date: 2011-11-08 11:40:27.089406\n\n\"\"\"\n\n# revision identifiers, used by Alembic.\nrevision = '1975ea83b712'\ndown_revision = None\nbranch_labels = None\n\nfrom alembic import op\nimport sqlalchemy as sa\n\ndef upgrade():\n    pass\n\ndef downgrade():\n    pass" },
+        { "t": "callout", "tone": "note", "title": "Newer Alembic output differs", "text": "I ran `alembic revision` with Alembic 1.16.5. Today's template also adds `depends_on` and type hints (`def upgrade() -> None:`), and the log lines read `INFO  [alembic.runtime.migration] Running upgrade  -> <id>, <message>`, not the older `[alembic.context] ... None -> <id>` shown in the repo notes. The behaviour is the same." }
+      ]
+    },
+    {
+      "id": "example", "kind": "example", "title": "Worked example: create_table and drop_table", "level": "beginner", "origin": "repo",
+      "blocks": [
+        { "t": "code", "lang": "python", "run": false, "caption": "Filling in upgrade() and downgrade() (repo notes)", "file": "Alembic_Learn/README.md", "code": "def upgrade():\n    op.create_table(\n        'account',\n        sa.Column('id', sa.Integer, primary_key=True),\n        sa.Column('name', sa.String(50), nullable=False),\n        sa.Column('description', sa.Unicode(200)),\n    )\n\ndef downgrade():\n    op.drop_table('account')" },
+        { "t": "code", "lang": "bash", "caption": "Apply it", "code": "alembic upgrade head" },
+        { "t": "reveal", "prompt": "Why must downgrade() do the exact opposite of upgrade(), and what would go wrong if it only dropped half of what upgrade() created?", "hint": "Think about running upgrade, downgrade, then upgrade again.", "blocks": [
+          { "t": "md", "text": "A downgrade should return the schema to exactly the state before the upgrade. If it leaves a table or column behind, the next `upgrade` fails (the object already exists), and any environment you rolled back no longer matches the revision id Alembic believes it is at." }
+        ] }
+      ]
+    },
+    {
+      "id": "targets", "kind": "code", "title": "Identifiers and relative targets", "level": "intermediate", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "Revision ids are 12 characters, but you can type just enough leading characters to be unique. You can also move relative to where you are." },
+        { "t": "compare", "title": "Ways to name a target", "columns": ["Form", "Example", "Meaning"], "rows": [
+          { "label": "Full id", "cells": ["`alembic upgrade 1975ea83b712`", "Upgrade to exactly that revision", "Most explicit"] },
+          { "label": "Partial id", "cells": ["`alembic upgrade 197`", "Same revision, if the prefix is unique", "Convenient at the terminal"] },
+          { "label": "head / base", "cells": ["`alembic upgrade head`", "Newest revision / the empty start", "`downgrade base` reverts everything"] },
+          { "label": "Relative", "cells": ["`alembic upgrade +2`, `alembic downgrade -1`", "Move N steps from the current revision", "Quick one-step rollback"] },
+          { "label": "Relative from a revision", "cells": ["`alembic upgrade 197+2`", "Two steps after revision 197", "Start point given explicitly"] }
+        ] },
+        { "t": "code", "lang": "bash", "caption": "Inspecting state", "code": "alembic current            # which revision is the database at?\nalembic history            # the chain, newest first\nalembic history --verbose  # adds parent, file path, create date" },
+        { "t": "md", "text": "`alembic history` prints one line per revision as `parent -> child, message`, with `(head)` on the newest. The repo calls this chain like a doubly linked list: each revision knows its parent, and Alembic can walk both directions." },
+        { "t": "reveal", "prompt": "The database is at revision C in the chain A -> B -> C -> D. What does `alembic downgrade -1` leave you at, and what does `alembic upgrade +1` do afterwards?", "hint": "Relative targets count from the current revision.", "blocks": [
+          { "t": "md", "text": "`downgrade -1` runs C's `downgrade()` and leaves the database at **B**. `upgrade +1` from B runs C's `upgrade()` again, putting you back at C. D has not been applied yet either way." }
+        ] }
+      ]
+    },
+    {
+      "id": "autogenerate", "kind": "code", "title": "Autogenerate and the env.py hook", "level": "intermediate", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "Writing operations by hand is fine, but Alembic can compare your SQLAlchemy models with the database and draft the migration for you. It needs `target_metadata` in `env.py`, as in the repo's `migrations.md` example (`target_metadata = Base.metadata`)." },
+        { "t": "code", "lang": "bash", "caption": "From Cloud-Learnings/18-databases/migrations.md", "file": "Cloud-Learnings/18-databases/migrations.md", "code": "alembic revision --autogenerate -m \"add_fulfillment_region_to_orders\"\nalembic upgrade head\nalembic current\nalembic downgrade -1" },
+        { "t": "code", "lang": "python", "run": false, "caption": "A migration with logging, from the same note", "file": "Cloud-Learnings/18-databases/migrations.md", "code": "def upgrade() -> None:\n    logger.info(\"Adding fulfillment_region column to orders\")\n    # Step 1: Add nullable (safe, no lock)\n    op.add_column(\"orders\", sa.Column(\"fulfillment_region\", sa.Text, nullable=True))\n    # Note: NOT NULL constraint added in a follow-up migration after backfill\n\n\ndef downgrade() -> None:\n    logger.info(\"Dropping fulfillment_region column from orders\")\n    op.drop_column(\"orders\", \"fulfillment_region\")" },
+        { "t": "callout", "tone": "warn", "title": "Always read what autogenerate wrote", "text": "Autogenerate is a draft, not an oracle. It can miss renames (it sees a drop plus an add, which would lose data) and some constraint or type changes. Review the generated `upgrade()` and `downgrade()` before applying. (Supplement: this is general Alembic behaviour, not stated in the repo notes.)" }
+      ]
+    },
+    {
+      "id": "zero-downtime", "kind": "advanced", "title": "Production-safe migrations", "level": "advanced", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "On a busy table a naive migration can lock it and stall the application. The repo note lists patterns to avoid that." },
+        { "t": "tabs", "tabs": [
+          { "label": "Add NOT NULL column", "blocks": [
+            { "t": "md", "text": "Do it in three steps across releases: add the column as nullable, backfill existing rows **in batches**, then add the `NOT NULL` constraint once every row has a value." },
+            { "t": "code", "lang": "sql", "code": "-- release 1\nALTER TABLE orders ADD COLUMN fulfillment_region TEXT;\n-- (backfill in batches, not one giant UPDATE)\n-- release 2\nALTER TABLE orders ALTER COLUMN fulfillment_region SET DEFAULT 'US';\nALTER TABLE orders ALTER COLUMN fulfillment_region SET NOT NULL;" }
+          ] },
+          { "label": "Rename a column", "blocks": [
+            { "t": "md", "text": "Use **expand-contract**: add the new column, make the app write to both, backfill, switch reads to the new column, then drop the old one in a later release." },
+            { "t": "code", "lang": "sql", "code": "ALTER TABLE orders ADD COLUMN customer_id UUID;\nUPDATE orders SET customer_id = user_id WHERE customer_id IS NULL;\n-- deploy: app reads customer_id, stops writing user_id\nALTER TABLE orders DROP COLUMN user_id;" }
+          ] },
+          { "label": "Add an index", "blocks": [
+            { "t": "md", "text": "In PostgreSQL, `CREATE INDEX CONCURRENTLY` avoids blocking reads and writes, at the cost of taking longer." },
+            { "t": "code", "lang": "sql", "code": "CREATE INDEX CONCURRENTLY idx_orders_customer_id ON orders (customer_id);" }
+          ] }
+        ] },
+        { "t": "expand", "title": "Safety checklist and CI/CD (from the repo note)", "blocks": [
+          { "t": "md", "text": "- Test against a copy of production data in staging.\n- Make migrations idempotent where possible (`IF NOT EXISTS`).\n- Create indexes `CONCURRENTLY`.\n- Measure duration in staging and test the rollback.\n- Take a backup first and tell on-call.\n\nIn CI, run `alembic upgrade head` in a job that the deploy job `needs`, so the application is deployed only after the migration succeeds. Then verify with `alembic current`." }
+        ] },
+        { "t": "expand", "title": "Things the repo does not cover (supplement)", "blocks": [
+          { "t": "md", "text": "- `alembic heads` lists the heads; if two developers branch from the same parent you get **multiple heads** and `alembic upgrade head` fails until you run `alembic merge`.\n- `alembic stamp <rev>` records a revision in the database without running any migration; use it to adopt an existing database.\n- `alembic upgrade head --sql` prints the SQL instead of running it (offline mode).\n- Alembic stores the current revision in a table named `alembic_version` (I confirmed this with Alembic 1.16.5 on SQLite)." }
+        ] }
+      ]
+    },
+    {
+      "id": "mistakes", "kind": "mistakes", "title": "Common mistakes", "level": "intermediate", "origin": "supplement",
+      "blocks": [
+        { "t": "md", "text": "Most Alembic trouble comes from editing history, leaving downgrade() empty, or treating a production migration like a local one. The interactive list below covers each case." }
+      ]
+    },
+    {
+      "id": "best-practices", "kind": "best-practices", "title": "Best practices", "level": "intermediate", "origin": "supplement",
+      "blocks": [
+        { "t": "md", "text": "- Commit migration files with the code change that needs them.\n- Never edit a revision that has already been applied anywhere shared; add a new one.\n- Always write a real `downgrade()`, and test upgrade then downgrade then upgrade locally.\n- Keep one logical change per revision, with a clear `-m` message.\n- Review autogenerated scripts before applying.\n- For big tables, split schema change, backfill and constraint into separate releases.\n- Use partial ids and `+N`/`-N` for convenience, but full ids in scripts and runbooks." }
+      ]
+    },
+    {
+      "id": "related", "kind": "related", "title": "Related topics", "level": "beginner", "origin": "supplement",
+      "blocks": [
+        { "t": "md", "text": "Alembic assumes you know SQL and PostgreSQL basics. *Database Design* explains the schema choices you are migrating between, and *CI/CD and GitOps* covers running migrations in a deploy pipeline." }
+      ]
+    }
+  ],
+  "mistakes": [
+    { "id": "m1", "title": "Thinking file names set the order", "wrong": "Revisions run in alphabetical or numeric filename order.", "why": "Order comes from the down_revision link inside each script; the id is a partial GUID, not an ascending number.", "fix": "Check the chain with alembic history, and never rename ids by hand." },
+    { "id": "m2", "title": "Leaving downgrade() as pass", "wrong": "Only upgrade() matters, so downgrade can stay empty.", "why": "The repo notes say downgrade() is needed to go back and is a good idea. An empty one makes alembic downgrade silently do nothing to the schema while moving the version pointer.", "fix": "Write the exact reverse of upgrade() and test the round trip." },
+    { "id": "m3", "title": "Editing an applied migration", "wrong": "Fix a mistake by editing the old revision file.", "why": "Databases that already ran it will not run it again, so environments drift apart.", "fix": "Add a new revision that corrects the schema." },
+    { "id": "m4", "title": "One-shot NOT NULL or big UPDATE on a live table", "wrong": "ADD COLUMN ... NOT NULL and a single UPDATE of every row is fine in production.", "why": "Adding NOT NULL without a default fails on a table with data, and one huge UPDATE can hold locks for a long time.", "fix": "Add nullable, backfill in batches, then add the constraint in a later release." },
+    { "id": "m5", "title": "Trusting autogenerate blindly", "wrong": "Autogenerate output is always correct.", "why": "It can read a rename as drop plus add, which would destroy data.", "fix": "Read and edit the generated script, and test it on a copy of the data." }
+  ],
+  "quiz": [
+    { "id": "q1", "type": "tf", "kind": "concept", "difficulty": 1, "prompt": "Alembic runs revision files in ascending filename order, like numbered migrations in some other tools.", "answer": false, "explain": "Alembic uses a partial-GUID id and orders revisions through the down_revision link inside each script.", "hint": "Look at what down_revision is for." },
+    { "id": "q2", "type": "mcq", "kind": "concept", "difficulty": 1, "prompt": "Which generated file is run every time the alembic tool is invoked and builds the database connection?", "options": ["script.py.mako", "README", "env.py", "versions/__init__.py"], "answer": 2, "explain": "env.py configures the SQLAlchemy engine, gets a connection and transaction, and invokes the migration engine.", "wrong": { "0": "script.py.mako is only the template used to generate new revision files.", "1": "README is informational and not executed.", "3": "The notes do not describe such a file; versions/ just holds revision scripts." }, "hint": "Which file can be edited to load your models or change how it connects?" },
+    { "id": "q3", "type": "mcq", "kind": "concept", "difficulty": 1, "prompt": "What does `alembic downgrade base` do?", "options": ["Reverts every applied revision, back to the empty starting point", "Reverts only the newest revision", "Deletes the versions/ directory", "Upgrades to the oldest revision"], "answer": 0, "explain": "base is the state before the first revision; downgrading to it runs every applied downgrade() newest first.", "wrong": { "1": "That is `alembic downgrade -1`.", "2": "Alembic never deletes your migration files.", "3": "Downgrade moves backward, never forward." }, "hint": "Compare base with head." },
+    { "id": "q4", "type": "mcq", "kind": "debug", "difficulty": 2, "prompt": "Two developers each created a revision from the same parent. After merging both branches, `alembic upgrade head` fails. What is the likely cause and fix?", "code": { "lang": "python", "code": "# versions/aaa111_add_orders_col.py\nrevision = 'aaa111'\ndown_revision = 'base00'\n\n# versions/bbb222_add_users_col.py\nrevision = 'bbb222'\ndown_revision = 'base00'" }, "options": ["The ids are too short; lengthen them", "The files must be renamed so aaa comes before bbb", "downgrade() is missing; add it to both", "The chain has two heads; resolve it with alembic merge (a merge revision with both as parents)"], "answer": 3, "explain": "Both revisions have the same parent, so the chain forks into two heads and 'head' is ambiguous. A merge revision with both as parents joins them.", "wrong": { "0": "Id length is irrelevant; the problem is the shared parent.", "1": "File names do not define order.", "2": "A missing downgrade() does not make head ambiguous." }, "hint": "How many revisions have no child?" },
+    { "id": "q5", "type": "multi", "kind": "scenario", "difficulty": 2, "prompt": "You must add a required column and an index to a large, busy PostgreSQL table without downtime. Which actions follow the repo's guidance? Select all that apply.", "options": ["Add the column as nullable first", "Create the index with CREATE INDEX CONCURRENTLY", "Add the column as NOT NULL without a default in one step", "Backfill every row with one single UPDATE statement"], "answer": [0, 1], "explain": "Nullable first, backfill in batches, then the constraint; and build the index concurrently so reads and writes are not blocked.", "wrong": { "2": "On a table with data this fails, and the repo note says never do it.", "3": "The note says to backfill in batches to avoid lock contention." }, "hint": "Two of these are steps in the repo's patterns; two are the anti-patterns." },
+    { "id": "q6", "type": "short", "kind": "concept", "difficulty": 1, "prompt": "Which command shows the revision the database is currently at?", "accept": ["alembic current"], "modelAnswer": "alembic current", "explain": "`alembic current` prints the executed revision and marks it (head) when it is the newest.", "hint": "Two words starting with the tool name." },
+    { "id": "q7", "type": "mcq", "kind": "code", "difficulty": 2, "prompt": "The database is at revision 1975ea83b712. What does this command do?", "code": { "lang": "bash", "code": "alembic upgrade 197+2" }, "options": ["Upgrades to revision number 199", "Moves two revisions forward starting from the revision whose id starts with 197", "Fails because partial ids cannot be combined with +N", "Upgrades to the newest revision, ignoring +2"], "answer": 1, "explain": "The repo notes show `alembic upgrade 197+2` as a relative migration with an explicit starting revision identified by a partial id.", "wrong": { "0": "Ids are hashes, not numbers; 197 is a prefix.", "2": "The notes show this exact form as supported.", "3": "+2 limits how far it goes; head would be a different target." }, "hint": "Prefix plus a relative step." },
+    { "id": "q8", "type": "tf", "kind": "concept", "difficulty": 2, "prompt": "Per the repo notes, a revision whose down_revision is None is the first migration in the chain.", "answer": true, "explain": "None means no parent: it sits directly on base, as in the generated create account table file.", "hint": "Who is the parent of the very first revision?" },
+    { "id": "q9", "type": "mcq", "kind": "scenario", "difficulty": 3, "prompt": "You must rename orders.user_id to customer_id while old application servers are still running. Which plan is safe?", "options": ["One migration: op.alter_column rename, then deploy the new code", "Add customer_id, write to both, backfill, switch reads, then drop user_id in a later release", "Drop user_id and add customer_id in one revision", "Pause the database during business hours"], "answer": 1, "explain": "Expand-contract keeps old and new code working at every step, and the destructive drop happens only after nothing reads the old column.", "wrong": { "0": "Old servers still query user_id and would fail the moment the rename runs.", "2": "That destroys the data, which a plain drop and add does not carry over.", "3": "Downtime is what these patterns exist to avoid." }, "hint": "Think about what the old code expects while the migration runs." },
+    { "id": "q10", "type": "mcq", "kind": "debug", "difficulty": 3, "prompt": "Someone already ran this migration on staging, then edited the file to fix a typo in the column name and committed. Staging still has the typo. Why, and what is the right fix?", "code": { "lang": "python", "code": "# versions/aaa111_add_region.py  (already applied on staging)\nrevision = 'aaa111'\ndown_revision = 'base00'\n\ndef upgrade():\n    # edited after the fact: was \"regoin\"\n    op.add_column('orders', sa.Column('region', sa.Text))" }, "options": ["Alembic caches files; restart the server", "Staging needs alembic downgrade base; editing is the correct approach", "Edited files run again automatically on the next deploy", "Alembic only tracks that the revision id was applied, so it will not rerun it; add a new revision that renames the column"], "answer": 3, "explain": "The database remembers the applied revision id, not the file contents. Corrections go into a new revision so every environment converges.", "wrong": { "0": "There is no file cache involved.", "1": "A full downgrade is destructive and still leaves other environments drifting.", "2": "Already-applied revisions are skipped." }, "hint": "What does the database remember about a migration?" }
+  ],
+  "exercises": [
+    {
+      "id": "e1", "title": "Write your first revision", "difficulty": 1, "kind": "implementation",
+      "objective": "Create a reversible migration for a new table.",
+      "concepts": ["upgrade", "downgrade", "op.create_table"],
+      "statement": "Write the `upgrade()` and `downgrade()` for a revision called `create customer table`. The table `customer` has an integer primary key `id`, a non-null `email` string up to 120 characters, and an optional `created_at` DateTime.",
+      "starter": { "lang": "python", "run": false, "code": "from alembic import op\nimport sqlalchemy as sa\n\ndef upgrade():\n    pass\n\ndef downgrade():\n    pass" },
+      "hints": ["Use op.create_table(name, *columns).", "Columns are sa.Column(name, type, ...).", "downgrade should drop the table you created."],
+      "expected": "upgrade() creates the table, downgrade() drops it, and upgrade then downgrade then upgrade works.",
+      "checklist": ["email is nullable=False", "created_at has no nullable=False", "downgrade uses op.drop_table", "I can name the CLI command that applies it"],
+      "solution": [
+        { "t": "code", "lang": "python", "run": false, "code": "def upgrade():\n    op.create_table(\n        'customer',\n        sa.Column('id', sa.Integer, primary_key=True),\n        sa.Column('email', sa.String(120), nullable=False),\n        sa.Column('created_at', sa.DateTime),\n    )\n\ndef downgrade():\n    op.drop_table('customer')" },
+        { "t": "code", "lang": "bash", "code": "alembic revision -m \"create customer table\"\nalembic upgrade head" }
+      ],
+      "explanation": "This mirrors the account-table example in the repo notes. Columns are nullable by default, so only email needs nullable=False.",
+      "extra": "Add a second revision that adds a nullable `phone` column and test `alembic downgrade -1`."
+    },
+    {
+      "id": "e2", "title": "Read the history", "difficulty": 2, "kind": "scenario",
+      "objective": "Interpret alembic history and plan relative moves.",
+      "concepts": ["history", "relative migrations", "head"],
+      "statement": "`alembic history` prints:\n\n```\nc3 -> d4 (head), add index\nb2 -> c3, add status column\na1 -> b2, create orders\n<base> -> a1, create customers\n```\n\nThe database is at `b2`. Answer: (1) which revisions are pending, (2) what `alembic upgrade +1` leaves you at, (3) which single command reverts to the state with only the customers table.",
+      "hints": ["head is the newest revision.", "Relative targets count from the current revision.", "Reverting to a1 means undoing b2, which is the current revision."],
+      "expected": "Pending: c3 and d4. After +1: c3. Revert command: `alembic downgrade a1`.",
+      "checklist": ["I found the head", "I counted from b2 for +1", "I used a revision id for the downgrade target"],
+      "solution": [
+        { "t": "md", "text": "1. Pending are **c3** and **d4**.\n2. `alembic upgrade +1` applies c3 and leaves the database at **c3**.\n3. `alembic downgrade a1` undoes b2 and leaves only the customers table (the state at a1)." }
+      ],
+      "explanation": "Downgrading to an id means 'be at that revision afterwards', so the revision named is not itself reverted. Using `downgrade -1` from b2 would give the same result here.",
+      "extra": "Which command would undo everything, including customers?"
+    },
+    {
+      "id": "e3", "title": "Plan a zero-downtime rename", "difficulty": 3, "kind": "design",
+      "objective": "Split a risky schema change into safe releases.",
+      "concepts": ["expand-contract", "backfill", "release ordering"],
+      "statement": "A 200-million-row table `orders` has `user_id`. Several app servers read and write it. Design the migrations and deploys to rename it to `customer_id` with no downtime. List each release, what changes in the database and what changes in the app, and what you would check before the last step.",
+      "hints": ["Think expand, migrate, contract.", "Which step is irreversible?", "What must be true before dropping the old column?"],
+      "expected": "At least four ordered steps with a destructive drop only at the end, and batch backfill.",
+      "checklist": ["New column added as nullable first", "App writes both columns during the transition", "Backfill is batched", "Drop happens only after reads moved", "A tested rollback and backup are mentioned"],
+      "solution": [
+        { "t": "md", "text": "1. **Release 1 (expand):** migration adds nullable `customer_id`. App unchanged.\n2. **Release 2:** app writes both `user_id` and `customer_id`.\n3. **Backfill:** copy `user_id` into `customer_id` for old rows in batches with a short pause; verify no NULLs remain.\n4. **Release 3:** app reads `customer_id` and stops writing `user_id`; optionally build any index with `CREATE INDEX CONCURRENTLY`.\n5. **Release 4 (contract):** after confirming nothing reads `user_id`, a migration drops it.\n\nBefore step 5: take a backup, confirm the rollback script, and check in staging." }
+      ],
+      "explanation": "Every intermediate state works with both old and new app versions, which is what makes it zero-downtime. The only data-destroying action is last.",
+      "extra": "Where would you run the NOT NULL constraint, and why in its own migration?"
+    }
+  ],
+  "interview": [
+    {
+      "id": "i1", "level": 1, "type": "conceptual",
+      "question": "What is a database migration and why use a tool like Alembic?",
+      "hint": "Think reproducibility and history.",
+      "answer": "A migration is a versioned script that moves the schema from one state to the next. Alembic runs them in order, records which are applied, and supports rollback via `downgrade()`. This makes schemas reproducible across environments, reviewable in git, and safe to change as a team.",
+      "keyPoints": ["Versioned, ordered schema changes", "Applied revision is tracked in the database", "upgrade and downgrade functions", "Same schema everywhere from one command"],
+      "commonWrong": [ { "answer": "It backs up the database.", "why": "Migrations change structure; backups are separate." } ],
+      "followups": [ { "q": "What is the difference between upgrade head and upgrade +1?", "a": "`head` applies every pending revision; `+1` moves exactly one step from the current revision." } ]
+    },
+    {
+      "id": "i2", "level": 2, "type": "conceptual",
+      "question": "How does Alembic know the order of migrations and the current state?",
+      "hint": "Look inside the revision file.",
+      "answer": "Each script has `revision` and `down_revision`, forming a linked chain from base to head. The database stores the id of the revision it is at (in the `alembic_version` table), so Alembic can compute which scripts to run to reach a target. `alembic history` shows the chain and `alembic current` shows the database position.",
+      "keyPoints": ["down_revision links revisions", "Ids are partial GUIDs, not integers", "Current id stored in the database", "history and current commands"],
+      "commonWrong": [ { "answer": "By the timestamp in the filename.", "why": "File names are cosmetic; the link is down_revision." } ],
+      "followups": [
+        { "q": "What happens if two branches both add a revision from the same parent?", "a": "You get two heads. `upgrade head` is ambiguous until you create a merge revision with `alembic merge`." },
+        { "q": "Why can you type just `197` as a revision?", "a": "Alembic accepts any unique prefix of the 12-character id." }
+      ]
+    },
+    {
+      "id": "i3", "level": 2, "type": "coding",
+      "question": "Write a migration that adds a nullable column to orders and can be rolled back.",
+      "hint": "op.add_column and op.drop_column.",
+      "answer": "```python\ndef upgrade():\n    op.add_column('orders', sa.Column('fulfillment_region', sa.Text, nullable=True))\n\ndef downgrade():\n    op.drop_column('orders', 'fulfillment_region')\n```\nA nullable add is cheap in PostgreSQL, which is why the repo note adds it first and applies NOT NULL in a later migration after backfilling.",
+      "keyPoints": ["op.add_column with sa.Column", "nullable=True for safety", "Matching drop_column in downgrade", "Constraint added in a later step"],
+      "commonWrong": [ { "answer": "Add it NOT NULL with no default in the same step.", "why": "That fails on a table that already has rows." } ],
+      "followups": [ { "q": "How do you then make it NOT NULL safely?", "a": "Backfill in batches, set a default if needed, then ALTER COLUMN SET NOT NULL in a later release." } ]
+    },
+    {
+      "id": "i4", "level": 3, "type": "scenario",
+      "question": "A migration that adds an index is blocking writes on a production table. How would you have prevented that, and what would you do now?",
+      "hint": "PostgreSQL has a non-blocking index build.",
+      "answer": "Prevent it by using `CREATE INDEX CONCURRENTLY`, which does not block reads and writes (but takes longer), and by measuring duration in staging first. Now: identify the blocking statement, cancel it if safe, and re-run the index build concurrently. Also take a backup and notify on-call before retrying.\n\nNote (supplement): `CREATE INDEX CONCURRENTLY` cannot run inside a transaction block, so in Alembic it is usually run with autocommit handling around it. Verify the exact approach for your Alembic version.",
+      "keyPoints": ["CREATE INDEX CONCURRENTLY", "Test duration in staging", "Backup and notify on-call", "Separate risky steps from the app deploy"],
+      "commonWrong": [ { "answer": "Add the index during low traffic and hope.", "why": "A plain index build still blocks writes for its whole duration." } ],
+      "followups": [ { "q": "Why run migrations in a CI job before the deploy job?", "a": "So the application deploys only after the migration succeeds, as in the repo's GitHub Actions example with needs: migrate." } ]
+    },
+    {
+      "id": "i5", "level": 3, "type": "debugging",
+      "question": "alembic upgrade head fails in CI with a message about multiple heads, though it works on your machine. What happened and how do you fix it?",
+      "hint": "Two branches, same parent.",
+      "answer": "Two branches each added a revision whose `down_revision` is the same parent, so after merging there are two heads and `head` is ambiguous. Run `alembic heads` to see both, then `alembic merge -m \"merge heads\" <rev1> <rev2>` to create a merge revision, commit it, and re-run. It worked locally because your local branch only had one of the revisions.",
+      "keyPoints": ["Two heads from a forked chain", "alembic heads shows them", "alembic merge creates a joining revision", "Merge revision is committed"],
+      "commonWrong": [ { "answer": "Delete one of the revision files.", "why": "If it was applied anywhere, those databases would then reference a missing revision." } ],
+      "followups": [ { "q": "How can you catch this earlier?", "a": "Add a CI step that fails when `alembic heads` returns more than one revision." } ]
+    }
+  ],
+  "flashcards": [
+    { "id": "f1", "kind": "definition", "front": "Alembic", "back": "A SQL schema migration tool that uses the SQLAlchemy engine and versioned migration scripts." },
+    { "id": "f2", "kind": "concept", "front": "What does alembic init alembic create?", "back": "env.py, README, script.py.mako and an empty versions/ directory." },
+    { "id": "f3", "kind": "concept", "front": "Role of env.py?", "back": "Runs on every alembic invocation: builds the engine, gets a connection and transaction, and starts the migration engine. Customise it to load models." },
+    { "id": "f4", "kind": "definition", "front": "down_revision", "back": "The id of the parent revision; None for the first revision. It defines the order." },
+    { "id": "f5", "kind": "concept", "front": "alembic upgrade head vs alembic downgrade base", "back": "Apply all pending revisions vs revert all applied revisions." },
+    { "id": "f6", "kind": "concept", "front": "Relative migration syntax", "back": "alembic upgrade +2, alembic downgrade -1, or with a start: alembic upgrade 197+2." },
+    { "id": "f7", "kind": "concept", "front": "Which commands show state?", "back": "alembic current (database position) and alembic history [--verbose] (the chain)." },
+    { "id": "f8", "kind": "concept", "front": "Safe way to add a NOT NULL column to a big table?", "back": "Add nullable, backfill in batches, then add the NOT NULL constraint in a later release." },
+    { "id": "f9", "kind": "concept", "front": "Safe index build in PostgreSQL?", "back": "CREATE INDEX CONCURRENTLY: does not block reads and writes, but takes longer." },
+    { "id": "f10", "kind": "definition", "front": "Expand-contract", "back": "Add the new structure, migrate code and data, then remove the old structure in a later release." }
+  ]
+}

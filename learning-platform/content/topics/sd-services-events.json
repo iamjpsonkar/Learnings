@@ -1,0 +1,1374 @@
+{
+  "id": "sd-services-events",
+  "summary": "Where to draw service boundaries, when to call versus publish, how queues, pub/sub and Kafka-style logs differ, and how delivery semantics, idempotency, outbox and sagas keep data consistent.",
+  "minutes": 50,
+  "tags": [
+    "microservices",
+    "event-driven",
+    "Kafka",
+    "idempotency",
+    "saga",
+    "outbox"
+  ],
+  "sources": [
+    {
+      "path": "SYSTEM_DESIGN/README.md",
+      "note": "Microservices Architecture, Event-Driven Architecture, Cloud-Native Architecture and Kafka sections"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/51-distributed-message-queue/README.md",
+      "note": "Message queue brief"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/51-distributed-message-queue/SOLUTION.md",
+      "note": "Partitions, replication, delivery semantics, consumer groups, DLQ"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/52-publish-subscribe-service/README.md",
+      "note": "Pub/sub brief"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/52-publish-subscribe-service/SOLUTION.md",
+      "note": "Subscriptions, leases, retries, DLQ, exactly-once boundary"
+    }
+  ],
+  "recap": {
+    "summary": "Give each service its own data and connect them with synchronous calls where an answer is needed and events everywhere else. Brokers deliver at-least-once, so consumers must be idempotent; outbox and saga patterns provide consistency without distributed transactions.",
+    "keyPoints": [
+      "Each microservice owns its data; share through APIs and events.",
+      "Use sync calls when the answer is needed now, events for fan-out, buffering and isolation.",
+      "Queue: one consumer per message. Pub/sub: a copy per subscription. Log: retained and replayable.",
+      "Ordering exists only within a partition; a partition has one owner per consumer group.",
+      "Process then commit gives at-least-once; commit first can lose messages.",
+      "Exactly-once holds only inside the broker's transactional boundary; use idempotency for external effects.",
+      "Outbox avoids dual writes; sagas replace distributed transactions with compensations."
+    ],
+    "definitions": [
+      {
+        "term": "Bounded context",
+        "meaning": "A business area with its own model and vocabulary, a natural boundary for a service."
+      },
+      {
+        "term": "Offset",
+        "meaning": "The position of a record within a partition, used to track consumer progress."
+      },
+      {
+        "term": "Idempotency",
+        "meaning": "A property of an operation where repeating it has the same effect as doing it once."
+      },
+      {
+        "term": "Saga",
+        "meaning": "A series of local transactions coordinated by events or an orchestrator, with compensating actions on failure."
+      },
+      {
+        "term": "Dead-letter queue",
+        "meaning": "A store for messages that could not be processed after the allowed attempts."
+      }
+    ]
+  },
+  "sections": [
+    {
+      "id": "intro",
+      "kind": "intro",
+      "title": "Services, events and logs",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "A **microservice** architecture splits a system into small, independently deployable services that talk over APIs. An **event-driven** architecture lets components communicate through events (facts that something happened) instead of calling each other directly. **Kafka** is the best-known distributed log used to carry those events.\n\nThe repo's `SYSTEM_DESIGN/README.md` covers microservices, event-driven architecture, cloud-native architecture and Kafka, and two worked examples (`51-distributed-message-queue`, `52-publish-subscribe-service`) go deep on delivery guarantees. This lesson connects them: where to draw service boundaries, when to call synchronously versus publish an event, and what 'delivered' really means."
+        },
+        {
+          "t": "diagram",
+          "title": "Sync call vs event",
+          "direction": "LR",
+          "nodes": [
+            {
+              "id": "order",
+              "label": "Order service",
+              "detail": "Owns orders and its own database.",
+              "group": "svc"
+            },
+            {
+              "id": "pay",
+              "label": "Payment service",
+              "detail": "Called synchronously because the order needs the answer now.",
+              "group": "svc"
+            },
+            {
+              "id": "bus",
+              "label": "Event log / broker",
+              "detail": "Durably stores the OrderPlaced event.",
+              "group": "bus"
+            },
+            {
+              "id": "email",
+              "label": "Email service",
+              "detail": "Subscribes independently; can be down without blocking checkout.",
+              "group": "sub"
+            },
+            {
+              "id": "stock",
+              "label": "Inventory service",
+              "detail": "Another independent subscriber with its own pace.",
+              "group": "sub"
+            },
+            {
+              "id": "ana",
+              "label": "Analytics",
+              "detail": "A third subscriber that can replay history.",
+              "group": "sub"
+            }
+          ],
+          "edges": [
+            [
+              "order",
+              "pay",
+              "sync call"
+            ],
+            [
+              "order",
+              "bus",
+              "OrderPlaced"
+            ],
+            [
+              "bus",
+              "email"
+            ],
+            [
+              "bus",
+              "stock"
+            ],
+            [
+              "bus",
+              "ana"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "why",
+      "kind": "why",
+      "title": "Why it matters",
+      "level": "beginner",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "- **Team independence.** Separate services can be built, deployed and scaled by separate teams.\n- **Failure isolation.** If a non-critical consumer such as email is down, checkout can continue and the events wait in the log.\n- **But distribution has a price.** Networks fail, messages are duplicated and data is spread over many databases. Most of this lesson is how to survive that price.\n- **Interviews:** 'Why Kafka?', 'what does exactly-once really mean?' and 'how do you keep two services consistent?' are common senior-level questions."
+        }
+      ]
+    },
+    {
+      "id": "boundaries",
+      "kind": "concepts",
+      "title": "Service boundaries and data ownership",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The repo's guidance on where to cut:\n\n- **Domain-driven design (DDD):** use **bounded contexts** (a business area with its own vocabulary and rules) to find services.\n- **Strangler pattern:** migrate a monolith gradually, replacing pieces one at a time with services.\n- **Data ownership:** each service owns its data, typically a separate database or schema, and exposes it only through APIs or events. Teams then choose their own data models.\n- **Security:** token-based authentication (JWT or OAuth), fine-grained authorisation, TLS between services, and an API gateway enforcing rate limiting, authentication and input validation."
+        },
+        {
+          "t": "compare",
+          "title": "Monolith vs microservices",
+          "columns": [
+            "Monolith",
+            "Microservices"
+          ],
+          "rows": [
+            {
+              "label": "Deployment",
+              "cells": [
+                "One unit",
+                "Each service independently"
+              ]
+            },
+            {
+              "label": "Data",
+              "cells": [
+                "One shared database",
+                "Each service owns its data"
+              ]
+            },
+            {
+              "label": "Consistency",
+              "cells": [
+                "Local ACID transactions",
+                "Eventual consistency, sagas"
+              ]
+            },
+            {
+              "label": "Failure modes",
+              "cells": [
+                "In-process calls",
+                "Network failures, timeouts, partial failure"
+              ]
+            },
+            {
+              "label": "Operations",
+              "cells": [
+                "Simple",
+                "Discovery, tracing, orchestration, many pipelines"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "reveal",
+          "prompt": "Two services both read and write the same `orders` table directly. What boundary rule is broken, and what is the consequence?",
+          "hint": "Who owns the data?",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "**Data ownership** is broken. A shared table is a hidden coupling: a schema change in one service can break the other, they cannot deploy independently, and nobody owns the invariants. The fix is for one service to own the table and the other to use its API or subscribe to its events, keeping a local copy of what it needs."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "sync-async",
+      "kind": "concepts",
+      "title": "Synchronous vs asynchronous communication",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Use a **synchronous** call (REST, or gRPC as a supplement) when the caller needs the answer to continue. Use **asynchronous** messaging (the repo names Kafka and RabbitMQ) when the work can happen later, when several parties care about the same fact, or when you want to absorb bursts."
+        },
+        {
+          "t": "compare",
+          "title": "Synchronous vs asynchronous",
+          "columns": [
+            "Synchronous request/response",
+            "Asynchronous messaging"
+          ],
+          "rows": [
+            {
+              "label": "Coupling",
+              "cells": [
+                "Caller needs the callee up now",
+                "Loose; producer does not know consumers"
+              ]
+            },
+            {
+              "label": "Latency",
+              "cells": [
+                "Caller waits for the full chain",
+                "Producer returns after the broker accepts"
+              ]
+            },
+            {
+              "label": "Failure",
+              "cells": [
+                "Failure propagates to the caller",
+                "Buffered in the log; consumer retries later"
+              ]
+            },
+            {
+              "label": "Consistency",
+              "cells": [
+                "Immediate answer",
+                "Eventual: consumers lag behind"
+              ]
+            },
+            {
+              "label": "Cost",
+              "cells": [
+                "Simple to reason about",
+                "Duplicates, ordering, schema evolution, debugging"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "md",
+          "text": "Resilience patterns the repo lists for synchronous calls: **circuit breakers** (stop calling a failing dependency), **bulkheads** (isolate resources so one failure cannot exhaust all of them) and **retries**. The balancer example adds a caution: retries amplify overload unless budgeted, and only idempotent requests should be retried."
+        },
+        {
+          "t": "callout",
+          "tone": "tip",
+          "text": "A chain of synchronous calls multiplies availability: five services each at 99.9% give 0.999^5 = 99.50% for the chain. Moving non-critical steps behind an event removes them from that product.",
+          "title": "Why async improves availability"
+        }
+      ]
+    },
+    {
+      "id": "models",
+      "kind": "concepts",
+      "title": "Queue vs pub/sub vs log",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Three messaging models are often confused. The repo's worked examples cover a **log-based queue** (example 51) and a **publish-subscribe service** (example 52), and its Kafka section describes the log model."
+        },
+        {
+          "t": "compare",
+          "title": "Three models",
+          "columns": [
+            "Work queue",
+            "Pub/sub",
+            "Log (Kafka-style)"
+          ],
+          "rows": [
+            {
+              "label": "Who gets a message",
+              "cells": [
+                "One consumer among competing workers",
+                "Every subscription gets its own copy of each matching event",
+                "Every consumer group reads independently by offset"
+              ]
+            },
+            {
+              "label": "After consumption",
+              "cells": [
+                "Acknowledged and removed",
+                "Per-subscription ack; payload stored once",
+                "Stays until retention expires; replayable"
+              ]
+            },
+            {
+              "label": "Ordering",
+              "cells": [
+                "Usually none or per queue",
+                "Per topic partition or stream, relaxed by retries",
+                "Strict within a partition only"
+              ]
+            },
+            {
+              "label": "Typical use",
+              "cells": [
+                "Background jobs, task distribution",
+                "Fan-out notifications, filtering",
+                "Event streaming, replay, data integration"
+              ]
+            },
+            {
+              "label": "Repo reference",
+              "cells": [
+                "Visibility-lease mode in example 51",
+                "Example 52",
+                "Example 51 and README Kafka section"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "md",
+          "text": "In the repo's pub/sub design, **payload is stored once** and each subscription has its own cursor or references. The stated trade-off: per-subscription copies simplify independent retention but amplify storage, while a shared log is efficient but a slow consumer can pin shared data."
+        }
+      ]
+    },
+    {
+      "id": "kafka",
+      "kind": "how",
+      "title": "How a Kafka-style log works",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "From the repo's Kafka section: producers publish to **topics**; each topic is split into **partitions** for parallelism; **brokers** store partitions and **replicate** them across brokers; **consumer groups** let consumers share the work, and **each partition is consumed by only one consumer in a group**, so a partition is read in order. Messages are retained for a configurable period, which lets consumers catch up or replay."
+        },
+        {
+          "t": "stepper",
+          "title": "A record's journey",
+          "diagram": {
+            "direction": "LR",
+            "nodes": [
+              {
+                "id": "prod",
+                "label": "Producer",
+                "detail": "Chooses a partition, usually by hashing the record key.",
+                "group": "client"
+              },
+              {
+                "id": "leader",
+                "label": "Partition leader",
+                "detail": "Appends the record, assigns the next offset and replicates it.",
+                "group": "broker"
+              },
+              {
+                "id": "repl",
+                "label": "Follower replicas",
+                "detail": "Copy the log on other brokers or zones.",
+                "group": "broker"
+              },
+              {
+                "id": "c1",
+                "label": "Consumer A",
+                "detail": "Owns some partitions of the group.",
+                "group": "client"
+              },
+              {
+                "id": "c2",
+                "label": "Consumer B",
+                "detail": "Owns the others; no partition has two owners in one group.",
+                "group": "client"
+              },
+              {
+                "id": "off",
+                "label": "Committed offset",
+                "detail": "The group's progress marker per partition.",
+                "group": "state"
+              }
+            ],
+            "edges": [
+              [
+                "prod",
+                "leader",
+                "append"
+              ],
+              [
+                "leader",
+                "repl",
+                "replicate"
+              ],
+              [
+                "leader",
+                "c1",
+                "fetch"
+              ],
+              [
+                "leader",
+                "c2",
+                "fetch"
+              ],
+              [
+                "c1",
+                "off",
+                "commit"
+              ],
+              [
+                "c2",
+                "off",
+                "commit"
+              ]
+            ]
+          },
+          "steps": [
+            {
+              "title": "Choose a partition",
+              "text": "The producer hashes the key, so all events for one order go to the same partition and stay in order.",
+              "highlight": [
+                "prod"
+              ]
+            },
+            {
+              "title": "Append",
+              "text": "The partition leader writes the record at the next offset in its append-only log.",
+              "highlight": [
+                "prod",
+                "leader"
+              ]
+            },
+            {
+              "title": "Replicate",
+              "text": "Followers copy it. With a durable setting the producer is acknowledged only after enough in-sync replicas have it.",
+              "highlight": [
+                "leader",
+                "repl"
+              ]
+            },
+            {
+              "title": "Fetch",
+              "text": "Each consumer in the group fetches from the partitions assigned to it, starting at its next offset.",
+              "highlight": [
+                "leader",
+                "c1",
+                "c2"
+              ]
+            },
+            {
+              "title": "Process, then commit",
+              "text": "The consumer performs its side effects and then commits the next offset. That order gives at-least-once delivery.",
+              "highlight": [
+                "c1",
+                "c2",
+                "off"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import zlib\n\ndef partition_for(key, partitions):\n    return zlib.crc32(key.encode()) % partitions     # stable: same key, same partition\n\ndef assign(partitions, consumers):\n    plan = {c: [] for c in consumers}\n    for p in range(partitions):\n        plan[consumers[p % len(consumers)]].append(p)\n    return plan\n\ntopic = {p: [] for p in range(3)}\nfor event in [\"o1:created\", \"o2:created\", \"o1:paid\", \"o1:shipped\", \"o2:paid\"]:\n    key = event.split(\":\")[0]\n    topic[partition_for(key, 3)].append(event)\n\no1_events = [e for log in topic.values() for e in log if e.startswith(\"o1\")]\nprint(o1_events)                       # ['o1:created', 'o1:paid', 'o1:shipped']: order kept\nprint(assign(6, [\"c1\", \"c2\"]))         # {'c1': [0, 2, 4], 'c2': [1, 3, 5]}\nprint(assign(3, [\"c1\", \"c2\", \"c3\", \"c4\"]))   # {'c1': [0], 'c2': [1], 'c3': [2], 'c4': []}: c4 is idle",
+          "caption": "Key hashing keeps order per key; groups cap parallelism at the partition count"
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "text": "Ordering exists only within a partition. The repo's example 51 also warns that raising the partition count changes the key-to-partition mapping, so per-key order is only stable while the count is fixed. More partitions mean more parallelism but also more metadata, open files and rebalance cost.",
+          "title": "Partition trade-off"
+        }
+      ]
+    },
+    {
+      "id": "semantics",
+      "kind": "concepts",
+      "title": "Delivery semantics",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "What does the broker promise when a consumer crashes at the worst moment? The repo's example 51 spells it out:\n\n- **At-least-once:** process, then commit. A crash after the side effect but before the commit repeats the record. This is the base guarantee.\n- **At-most-once:** commit, then process. A crash can lose the effect. Only for data you can afford to lose.\n- **Exactly-once:** only within a compatible transactional read-process-write protocol inside the broker (atomically committing output records and consumed offsets). It does **not** extend to an arbitrary database, email or payment side effect. Those still need idempotency."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "def consume(log, committed, effects, mode, crash_at=None):\n    offset = committed[\"next\"]\n    while offset < len(log):\n        if mode == \"at-most-once\":\n            committed[\"next\"] = offset + 1          # commit first\n            if offset == crash_at:\n                raise RuntimeError(\"crash\")\n            effects.append(log[offset])\n        else:\n            effects.append(log[offset])             # process first\n            if offset == crash_at:\n                raise RuntimeError(\"crash\")\n            committed[\"next\"] = offset + 1          # then commit\n        offset += 1\n\ndef run(mode):\n    log, committed, effects = [\"m0\", \"m1\", \"m2\"], {\"next\": 0}, []\n    try:\n        consume(log, committed, effects, mode, crash_at=1)\n    except RuntimeError:\n        pass\n    consume(log, committed, effects, mode)          # restart\n    return effects\n\nprint(run(\"at-most-once\"))     # ['m0', 'm2']          m1 was lost\nprint(run(\"at-least-once\"))    # ['m0', 'm1', 'm1', 'm2']  m1 was repeated",
+          "caption": "A crash on message m1 under each commit order"
+        },
+        {
+          "t": "reveal",
+          "prompt": "The broker guarantees at-least-once. How do you get an exactly-once EFFECT on your own database?",
+          "hint": "Make the duplicate harmless.",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "Make the consumer **idempotent**: record the event ID in the same database transaction as the business change (an inbox table with a unique constraint), or use a conditional state transition, or call an API that accepts an idempotency key. A replay then finds the ID already processed and does nothing. The repo's pub/sub example makes the same point: stable event and delivery IDs let consumers deduplicate."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "patterns",
+      "kind": "how",
+      "title": "Idempotency, outbox and saga",
+      "level": "advanced",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The repo names idempotency and the **saga** pattern (a sequence of local transactions with compensating transactions on failure) but does not show code, so these are supplementary examples I ran.\n\n**The dual-write problem:** if a service updates its database and then publishes an event, a crash between the two leaves them inconsistent. The **transactional outbox** writes the event to an `outbox` table in the same database transaction as the state change; a relay later publishes unpublished rows (at-least-once, so consumers must dedupe)."
+        },
+        {
+          "t": "tabs",
+          "tabs": [
+            {
+              "label": "Outbox",
+              "blocks": [
+                {
+                  "t": "code",
+                  "lang": "python",
+                  "code": "import json\nimport sqlite3\n\ndb = sqlite3.connect(\":memory:\")\ndb.executescript(\n    \"create table orders(id text primary key, status text);\"\n    \"create table outbox(id integer primary key autoincrement,\"\n    \" topic text, payload text, published integer default 0);\"\n)\n\ndef place_order(order_id):\n    with db:   # one atomic transaction: both rows or neither\n        db.execute(\"insert into orders values (?, 'PLACED')\", (order_id,))\n        db.execute(\"insert into outbox(topic, payload) values (?, ?)\",\n                   (\"orders\", json.dumps({\"event\": \"OrderPlaced\", \"order_id\": order_id})))\n\ndef relay(publish):\n    rows = db.execute(\"select id, topic, payload from outbox where published = 0 order by id\").fetchall()\n    for row_id, topic, payload in rows:\n        publish(topic, payload)          # a crash here means a repeat later: at-least-once\n        with db:\n            db.execute(\"update outbox set published = 1 where id = ?\", (row_id,))\n\nsent = []\nplace_order(\"o1\")\nrelay(lambda t, p: sent.append(p))\nrelay(lambda t, p: sent.append(p))       # nothing left to publish\nprint(len(sent))                          # 1\n\ntry:\n    place_order(\"o1\")                     # duplicate primary key\nexcept sqlite3.IntegrityError:\n    pass\nprint(db.execute(\"select count(*) from outbox\").fetchone()[0])   # 1: the failed order left no event"
+                }
+              ]
+            },
+            {
+              "label": "Saga",
+              "blocks": [
+                {
+                  "t": "code",
+                  "lang": "python",
+                  "code": "def run_saga(steps, log):\n    done = []\n    for name, action, compensate in steps:\n        try:\n            action()\n            log.append(f\"{name}: ok\")\n            done.append((name, compensate))\n        except Exception:\n            log.append(f\"{name}: failed\")\n            for done_name, undo in reversed(done):\n                undo()\n                log.append(f\"{done_name}: compensated\")\n            return \"rolled back\"\n    return \"completed\"\n\ndef charge_fails():\n    raise RuntimeError(\"card declined\")\n\nlog = []\nsteps = [\n    (\"reserve stock\", lambda: None, lambda: None),\n    (\"charge card\", charge_fails, lambda: None),\n]\nprint(run_saga(steps, log))   # rolled back\nprint(log)                    # ['reserve stock: ok', 'charge card: failed', 'reserve stock: compensated']"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "text": "A saga gives eventual consistency, not isolation: other requests can see the intermediate state (stock reserved but payment not yet taken). Design compensations to be idempotent too, because they can also be retried.",
+          "title": "Sagas are not ACID"
+        }
+      ]
+    },
+    {
+      "id": "sizing",
+      "kind": "example",
+      "title": "Worked sizing: queue and pub/sub",
+      "level": "advanced",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Example 51 targets **10 million records/s at 1 KB**, replication factor 3. Example 52 targets **one billion events/day** with five matching subscriptions on average, 1 KB events and 5x peaks. Reproduce their arithmetic:"
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "# Example 51: distributed message queue\nrate = 10_000_000          # records/s\nrec_bytes = 1_000\ningress_gb_s = rate * rec_bytes / 1e9\nday_tb = ingress_gb_s * 86_400 / 1000\nprint(ingress_gb_s)                   # 10.0 GB/s\nprint(day_tb)                         # 864.0 TB per day\nprint(round(day_tb * 7 / 1000, 2))    # 6.05 PB for seven days\nprint(100_000 * 3)                    # 300000 partition replicas\n\n# Example 52: publish-subscribe service\nevents_per_day = 1_000_000_000\navg_eps = events_per_day / 86_400\nrefs_per_day = events_per_day * 5\nprint(round(avg_eps))                         # 11574\nprint(round(refs_per_day / 86_400))           # 57870\nprint(round(refs_per_day / 86_400 * 5))       # 289352 (about 300,000)\nprint(refs_per_day * 40 / 1e9)                # 200.0 GB per day of 40-byte references",
+          "caption": "Both examples' numbers check out"
+        },
+        {
+          "t": "md",
+          "text": "Why it matters: a day of 10 GB/s ingress is 864 TB before compression, and seven days is about 6 PB. That is why the repo calls for compression, a large fleet and an object-storage tier. In pub/sub, five subscriptions would multiply stored payload by five if each had its own copy; storing the payload once and keeping a 40-byte reference per delivery costs 200 GB per day instead of 5 TB."
+        },
+        {
+          "t": "reveal",
+          "prompt": "In example 52, why are consumer-side event IDs required even though the service is reliable?",
+          "hint": "What happens if the ack is lost?",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "Because the service promises **at-least-once**. If a consumer processes an event and the acknowledgement is lost, or a lease expires first, the event is delivered again. Stable event and delivery IDs let the consumer recognise the repeat. The repo states that arbitrary network delivery cannot be exactly once, since a process may succeed and its ACK may be lost."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mistakes",
+      "kind": "mistakes",
+      "title": "Common mistakes",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Typical failures: expecting exactly-once from the broker, committing before processing, publishing events outside the database transaction, and sharing databases between services. The interactive list below covers each."
+        }
+      ]
+    },
+    {
+      "id": "best",
+      "kind": "best-practices",
+      "title": "Best practices",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "- Give each service its own data; share through APIs and events.\n- Treat events as versioned contracts: plan **schema evolution** with backward and forward compatibility (repo).\n- Make every consumer idempotent; process, then commit.\n- Use a key that groups events needing order; remember order exists only per partition.\n- Use a **dead-letter queue** for poison messages instead of blocking a partition forever, and monitor lag, retries and DLQ size.\n- Retry only idempotent requests, within a deadline and a retry budget.\n- Monitor consumer lag, oldest unacknowledged age and under-replicated partitions."
+        }
+      ]
+    },
+    {
+      "id": "advanced",
+      "kind": "advanced",
+      "title": "Going deeper",
+      "level": "advanced",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "expand",
+          "title": "Event sourcing and CQRS",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "The repo describes an **event log** that records every state-changing event so state can be rebuilt, and **CQRS**, which separates the command side (updates) from the query side (reads) so each can be optimised on its own. Together they give an audit trail and read models shaped for queries, at the cost of complexity and eventual consistency between the two sides."
+            }
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "Cloud-native building blocks",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "The repo's cloud-native section lists containers (Docker) for consistent packaging, orchestration (Kubernetes) for deployment, scaling and self-healing, serverless functions that run in response to events (pay for actual use), distributed databases, caching with Redis, chaos engineering and automated recovery. It also lists IAM with RBAC and MFA, and VPCs, security groups and network ACLs."
+            }
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "Leader epochs, fencing and zombies",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "Example 51 uses **epochs** to fence stale actors: a new leader gets a higher leader epoch; a producer with a higher producer epoch fences an older one; a consumer group has a generation so that a commit from a member that lost its partitions is rejected. The common idea is a monotonically increasing number that every write carries, so a late 'zombie' cannot corrupt state."
+            }
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "Visibility-lease queues",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "For independent concurrent tasks, example 51 sketches a work-queue mode: a message goes Ready, then Leased with a receipt handle and deadline, then Acknowledged; on expiry or nack it becomes Ready again and moves to a dead-letter queue after too many attempts. The ack checks the current lease epoch so an old worker cannot delete a reassigned task."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "related",
+      "kind": "related",
+      "title": "Related topics",
+      "level": "beginner",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Builds on *System Design: Workflow and Requirements*. See *Chat Systems* for ordering and fan-out at scale and *Kubernetes Workloads and Services* for running the services."
+        }
+      ]
+    }
+  ],
+  "mistakes": [
+    {
+      "id": "m1",
+      "title": "Expecting exactly-once from the broker",
+      "wrong": "Our broker is configured for exactly-once, so we never see duplicates.",
+      "why": "Broker transactions cover read-process-write within compatible topics. An email, payment or external database write can still repeat if the process crashes before the commit.",
+      "fix": "Assume at-least-once and make consumers idempotent with event IDs or idempotency keys."
+    },
+    {
+      "id": "m2",
+      "title": "Committing the offset before processing",
+      "wrong": "Commit first so we never process anything twice.",
+      "why": "A crash after the commit but before the work loses the message permanently: at-most-once.",
+      "fix": "Process, then commit, and tolerate the replays."
+    },
+    {
+      "id": "m3",
+      "title": "Dual writes",
+      "wrong": "Update the database, then publish the event in the next line.",
+      "why": "A crash or broker outage between the two leaves the database changed and no event, or the reverse.",
+      "fix": "Use a transactional outbox, or publish from the database change log."
+    },
+    {
+      "id": "m4",
+      "title": "Shared database between services",
+      "wrong": "Both services read and write the same tables for convenience.",
+      "why": "It couples schemas and deployments and removes any clear owner of the invariants.",
+      "fix": "One owner per data set; others use APIs or events and keep local copies."
+    },
+    {
+      "id": "m5",
+      "title": "Assuming global ordering",
+      "wrong": "Events in a topic are processed in the order they were published.",
+      "why": "Order is guaranteed only within a partition; retries and multiple partitions reorder across keys.",
+      "fix": "Choose a key so related events share a partition, and design consumers to tolerate cross-key reordering."
+    }
+  ],
+  "quiz": [
+    {
+      "id": "q1",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "Within one Kafka consumer group, each partition is consumed by at most one consumer at a time.",
+      "answer": true,
+      "explain": "That is how a group shares work while keeping each partition's messages in order.",
+      "hint": "Think about how order inside a partition is preserved."
+    },
+    {
+      "id": "q2",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "A pub/sub topic has three independent subscriptions. A publisher sends one event. How many deliveries happen (each subscription has one consumer)?",
+      "options": [
+        "One, to a randomly chosen subscription",
+        "One, shared among the subscriptions",
+        "Three, one per subscription",
+        "Zero until all three subscriptions acknowledge"
+      ],
+      "answer": 2,
+      "explain": "Each subscription gets its own copy of each matching event. That is the difference from a work queue.",
+      "wrong": {
+        "0": "That describes competing consumers on a single queue.",
+        "1": "Sharing one delivery between subscriptions would defeat independent consumption.",
+        "3": "Subscriptions do not wait on one another; each has its own cursor."
+      },
+      "hint": "Subscriptions are independent."
+    },
+    {
+      "id": "q3",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 2,
+      "prompt": "A topic has 3 partitions. You run 4 consumers in the same group. What happens?",
+      "options": [
+        "One consumer is idle",
+        "All four share partitions equally",
+        "Two consumers read the same partition",
+        "The group refuses to start"
+      ],
+      "answer": 0,
+      "explain": "A partition has at most one owner within a group, so with 3 partitions at most 3 consumers do work; the fourth waits as a standby.",
+      "wrong": {
+        "1": "Three partitions cannot be split four ways without sharing a partition.",
+        "2": "That would break the single-owner rule and ordering.",
+        "3": "Extra consumers are allowed; they simply have no assignment."
+      },
+      "hint": "How many owners can one partition have?"
+    },
+    {
+      "id": "q4",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 2,
+      "prompt": "A consumer commits the offset first, then sends the email, and crashes after the commit. What is the result?",
+      "options": [
+        "The email is sent twice",
+        "The email is never sent: at-most-once",
+        "The broker retries the send automatically",
+        "Exactly-once"
+      ],
+      "answer": 1,
+      "explain": "After restart the consumer resumes from the committed offset, which is already past that record, so the record is skipped.",
+      "wrong": {
+        "0": "Duplicates happen with process-then-commit, the opposite order.",
+        "2": "The broker does not know about your email side effect.",
+        "3": "Nothing here makes the effect exactly-once; it is lost."
+      },
+      "hint": "Where does the consumer restart from?"
+    },
+    {
+      "id": "q5",
+      "type": "multi",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "Which techniques make a consumer idempotent? Select all that apply.",
+      "options": [
+        "Insert the event ID into a unique-constrained table in the same transaction as the business change",
+        "Use a conditional state transition (only apply if the current status allows it)",
+        "Call a downstream API with an idempotency key",
+        "Blindly add the amount to a running balance on every delivery"
+      ],
+      "answer": [
+        0,
+        1,
+        2
+      ],
+      "explain": "Each of the first three makes a replay a no-op. Blind increments apply the effect again on every redelivery.",
+      "wrong": {
+        "3": "A repeated delivery would double count the amount."
+      },
+      "hint": "What happens on the second delivery of the same event?"
+    },
+    {
+      "id": "q6",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "Enabling the broker's transactional (exactly-once) mode guarantees that an email sent by your consumer is sent exactly once.",
+      "answer": false,
+      "explain": "Broker transactions cover output records and offsets inside compatible topics. External side effects such as email still need idempotency.",
+      "hint": "Where does the transaction boundary end?"
+    },
+    {
+      "id": "q7",
+      "type": "short",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "Which pattern writes an event to a table in the same database transaction as the state change, and has a separate process publish it later?",
+      "accept": [
+        "outbox"
+      ],
+      "modelAnswer": "The transactional outbox pattern.",
+      "explain": "Because the state change and the event row commit atomically, there is no dual-write gap; a relay publishes with at-least-once semantics.",
+      "hint": "The table is a box of outgoing messages."
+    },
+    {
+      "id": "q8",
+      "type": "mcq",
+      "kind": "debug",
+      "difficulty": 3,
+      "prompt": "Customers report missing confirmation emails after consumer restarts. What is the bug and fix?",
+      "code": {
+        "lang": "python",
+        "code": "for record in consumer.poll():\n    consumer.commit(record.next_offset)   # progress saved\n    send_confirmation_email(record)       # side effect"
+      },
+      "options": [
+        "Poll too often; poll less",
+        "Commit happens before the side effect; process first, then commit, and dedupe by event ID",
+        "The email function needs a retry loop only",
+        "Use more partitions"
+      ],
+      "answer": 1,
+      "explain": "A crash between the commit and the send skips the record on restart. Processing before committing makes the failure a replay instead of a loss, and an event ID check makes the replay safe.",
+      "wrong": {
+        "0": "Polling frequency has no bearing on commit ordering.",
+        "2": "A retry loop inside the function does not help if the process dies before sending.",
+        "3": "Partition count does not fix a loss caused by commit order."
+      },
+      "hint": "What state does the broker hold if the process dies on the second line?"
+    },
+    {
+      "id": "q9",
+      "type": "mcq",
+      "kind": "code",
+      "difficulty": 3,
+      "prompt": "Using the at-least-once loop (process, then commit) over the log ['m0','m1','m2'], the consumer crashes right after processing m1 and then restarts. What are the effects, in order?",
+      "code": {
+        "lang": "python",
+        "code": "log = ['m0', 'm1', 'm2']\ncommitted = 0\neffects = []\ncrashed = False\nwhile committed < len(log):\n    rec = log[committed]\n    effects.append(rec)               # process\n    if rec == 'm1' and not crashed:\n        crashed = True\n        continue                      # crash before commit; restart from the committed offset\n    committed += 1                    # commit\nprint(effects)"
+      },
+      "options": [
+        "['m0', 'm1', 'm2']",
+        "['m0', 'm2']",
+        "['m0', 'm1', 'm1', 'm1', 'm2']",
+        "['m0', 'm1', 'm1', 'm2']"
+      ],
+      "answer": 3,
+      "explain": "m1 is processed, the crash skips its commit, the loop restarts at m1 and processes it again, then commits and moves on to m2.",
+      "wrong": {
+        "0": "That would mean no replay, which needs a commit before the crash.",
+        "1": "That is the at-most-once outcome.",
+        "2": "m1 is replayed once, not twice."
+      },
+      "hint": "Which offset is committed when the crash happens?"
+    },
+    {
+      "id": "q10",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 3,
+      "prompt": "In an order saga, stock was reserved and then payment failed. What should happen?",
+      "options": [
+        "Roll back the stock database with a distributed transaction",
+        "Ignore it; stock will fix itself",
+        "Run a compensating transaction that releases the reserved stock",
+        "Retry the payment forever"
+      ],
+      "answer": 2,
+      "explain": "A saga undoes completed local transactions with compensating ones; cross-service ACID transactions are what microservices avoid.",
+      "wrong": {
+        "0": "Distributed transactions hurt scalability and autonomy, which is why sagas exist.",
+        "1": "Unreleased stock is a leak that blocks other buyers.",
+        "3": "Infinite retries hold the reservation and may never succeed (for example a declined card)."
+      },
+      "hint": "How do you undo a committed local transaction?"
+    },
+    {
+      "id": "q11",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 3,
+      "prompt": "What ordering guarantee does a partitioned log give?",
+      "options": [
+        "Total order across the whole topic",
+        "Order within each partition only",
+        "Order within each consumer regardless of partition",
+        "No ordering at all"
+      ],
+      "answer": 1,
+      "explain": "Records in one partition have consecutive offsets in append order. Across partitions there is no global order.",
+      "wrong": {
+        "0": "That would need a single partition, which limits parallelism.",
+        "2": "A consumer reading several partitions interleaves them.",
+        "3": "Order within a partition is guaranteed."
+      },
+      "hint": "Where does the offset sequence live?"
+    }
+  ],
+  "exercises": [
+    {
+      "id": "e1",
+      "title": "Queue, pub/sub or log?",
+      "difficulty": 1,
+      "kind": "concept",
+      "objective": "Match messaging models to requirements.",
+      "concepts": [
+        "work queue",
+        "pub/sub",
+        "log"
+      ],
+      "statement": "Choose **work queue**, **pub/sub** or **log** and justify in one line:\n\n1. Resize uploaded images; any worker may take any job.\n2. Tell the email, inventory and analytics services about every order.\n3. Rebuild a search index from the last 7 days of changes after a bug.\n4. Send each user's push notification exactly one worker at a time.",
+      "hints": [
+        "Does more than one party need each message?",
+        "Is replay from history required?",
+        "One consumer per message means competing consumers."
+      ],
+      "expected": "1 queue, 2 pub/sub, 3 log, 4 queue.",
+      "checklist": [
+        "I considered fan-out",
+        "I considered replay",
+        "I considered competing consumers"
+      ],
+      "solution": [
+        {
+          "t": "md",
+          "text": "1. **Work queue**: competing workers, remove on ack.\n2. **Pub/sub**: three independent subscriptions, each gets every event.\n3. **Log**: retained records can be replayed from an offset.\n4. **Work queue**: one worker per job (use an idempotency key so a retry does not notify twice)."
+        }
+      ],
+      "explanation": "Fan-out points to pub/sub, replay to a retained log, one-consumer-per-task to a queue.",
+      "extra": "Which of these would you implement with the same Kafka topic, and how?"
+    },
+    {
+      "id": "e2",
+      "title": "Partition assignment and ordering",
+      "difficulty": 2,
+      "kind": "code",
+      "objective": "Verify per-key ordering and consumer-group limits in code.",
+      "concepts": [
+        "partitions",
+        "consumer groups",
+        "ordering"
+      ],
+      "statement": "Using `zlib.crc32(key) % partitions`, write code that splits these events into 4 partitions, then checks that the events for each key are in their original relative order inside one partition. Then assign the 4 partitions to 3 consumers and report who owns what.",
+      "starter": {
+        "lang": "python",
+        "code": "import zlib\n\nevents = [('a', 1), ('b', 1), ('a', 2), ('c', 1), ('b', 2), ('a', 3)]\npartitions = {p: [] for p in range(4)}\n# your code: append each (key, seq) to its partition\n# then assert per-key sequences are increasing within the partition\n# then assign 4 partitions to ['c1', 'c2', 'c3']\n"
+      },
+      "hints": [
+        "partition = zlib.crc32(key.encode()) % 4.",
+        "Iterate events in order so each partition list preserves order.",
+        "Assign with p % len(consumers)."
+      ],
+      "expected": "Per-key sequences stay increasing; assignment is c1: [0, 3], c2: [1], c3: [2].",
+      "checklist": [
+        "Keys map to one partition",
+        "Per-key order is verified by an assertion",
+        "Partition 3 goes to c1 (3 mod 3 = 0)"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import zlib\n\nevents = [('a', 1), ('b', 1), ('a', 2), ('c', 1), ('b', 2), ('a', 3)]\npartitions = {p: [] for p in range(4)}\nfor key, seq in events:\n    partitions[zlib.crc32(key.encode()) % 4].append((key, seq))\n\nfor log in partitions.values():\n    for key in {k for k, _ in log}:\n        seqs = [s for k, s in log if k == key]\n        assert seqs == sorted(seqs)\n\nconsumers = ['c1', 'c2', 'c3']\nplan = {c: [] for c in consumers}\nfor p in range(4):\n    plan[consumers[p % len(consumers)]].append(p)\nprint(plan)   # {'c1': [0, 3], 'c2': [1], 'c3': [2]}"
+        }
+      ],
+      "explanation": "Appending in arrival order and hashing by key guarantees that all events for a key land in one list in the order they were published. With more partitions than consumers some consumers own several partitions.",
+      "extra": "What happens to the key-to-partition mapping if you change 4 partitions to 5?"
+    },
+    {
+      "id": "e3",
+      "title": "Fix the lossy consumer",
+      "difficulty": 2,
+      "kind": "debug",
+      "objective": "Convert an at-most-once consumer to an idempotent at-least-once one.",
+      "concepts": [
+        "commit order",
+        "idempotency"
+      ],
+      "statement": "This consumer loses messages on crash and would double-charge on replay. Rewrite it to process then commit, and make the processing idempotent using an in-memory set of processed event IDs (in real life this would be a table in the same transaction). Demonstrate with a replay of event e2.",
+      "starter": {
+        "lang": "python",
+        "code": "def handle(records, committed, charges):\n    for i, rec in enumerate(records):\n        committed['next'] = i + 1       # commit first\n        charges.append(rec['amount'])   # side effect\n",
+        "run": false
+      },
+      "hints": [
+        "Move the commit after the side effect.",
+        "Before charging, check whether rec['id'] is already in the processed set.",
+        "Replay by resetting the committed offset to simulate a crash."
+      ],
+      "expected": "Charges contain each amount once even after a replay.",
+      "checklist": [
+        "Commit happens after the side effect",
+        "Duplicates are skipped by event ID",
+        "I demonstrated a replay"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "def handle(records, committed, charges, processed):\n    for i in range(committed['next'], len(records)):\n        rec = records[i]\n        if rec['id'] not in processed:\n            charges.append(rec['amount'])      # side effect\n            processed.add(rec['id'])           # same transaction in a real system\n        committed['next'] = i + 1              # commit after processing\n\nrecords = [{'id': 'e1', 'amount': 10}, {'id': 'e2', 'amount': 20}, {'id': 'e3', 'amount': 30}]\ncommitted, charges, processed = {'next': 0}, [], set()\nhandle(records, committed, charges, processed)\ncommitted['next'] = 1                          # simulate a crash and replay from e2\nhandle(records, committed, charges, processed)\nprint(charges)                                 # [10, 20, 30]: no duplicates"
+        }
+      ],
+      "explanation": "Process-then-commit turns a crash into a replay; the processed-ID check turns a replay into a no-op. In a database, store the ID and the effect in one transaction.",
+      "extra": "What breaks if the ID is recorded after the charge in a separate transaction?"
+    },
+    {
+      "id": "e4",
+      "title": "Size a pub/sub service",
+      "difficulty": 2,
+      "kind": "code",
+      "objective": "Apply the repo's pub/sub estimation to new numbers.",
+      "concepts": [
+        "capacity",
+        "fan-out",
+        "references vs copies"
+      ],
+      "statement": "200 million events/day, average 3 matching subscriptions, 2 KB per event, peak factor 5, 40-byte delivery references. Compute: average and peak events/s, average and peak deliveries/s, payload stored per day if stored once, and payload per day if each subscription had its own copy, and reference storage per day.",
+      "starter": {
+        "lang": "python",
+        "code": "events = 200_000_000\nsubs = 3\npayload = 2_000\npeak = 5\nref = 40\n# compute eps_avg, eps_peak, del_avg, del_peak, once_gb, copies_gb, ref_gb\n"
+      },
+      "hints": [
+        "Events per second = events / 86,400.",
+        "Deliveries = events x subscriptions.",
+        "Stored once = events x payload."
+      ],
+      "expected": "2,315 and 11,574 events/s; 6,944 and 34,722 deliveries/s; 400 GB/day once; 1,200 GB/day with copies; 24 GB/day references.",
+      "checklist": [
+        "Peak applies the peak factor",
+        "Deliveries include fan-out",
+        "I compared once vs copies"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "events = 200_000_000\nsubs = 3\npayload = 2_000\npeak = 5\nref = 40\n\neps_avg = events / 86_400\neps_peak = eps_avg * peak\ndel_avg = eps_avg * subs\ndel_peak = del_avg * peak\nonce_gb = events * payload / 1e9\ncopies_gb = once_gb * subs\nref_gb = events * subs * ref / 1e9\n\nprint(round(eps_avg), round(eps_peak))     # 2315 11574\nprint(round(del_avg), round(del_peak))     # 6944 34722\nprint(once_gb, copies_gb, ref_gb)          # 400.0 1200.0 24.0"
+        }
+      ],
+      "explanation": "Storing the payload once and keeping small references per delivery uses 400 + 24 = 424 GB per day instead of 1,200 GB, which is the repo's argument for shared payloads.",
+      "extra": "Which part of this changes if one subscriber needs a month of independent retention?"
+    },
+    {
+      "id": "e5",
+      "title": "Design the checkout flow",
+      "difficulty": 3,
+      "kind": "design",
+      "objective": "Combine boundaries, sync vs async, outbox and saga.",
+      "concepts": [
+        "service boundaries",
+        "saga",
+        "outbox",
+        "idempotency"
+      ],
+      "statement": "Design checkout across Order, Inventory, Payment and Notification services. Decide: which calls are synchronous and which are events; who owns which data; the saga steps and their compensations; where you use an outbox; how every consumer stays idempotent; and what the user sees if payment fails after stock was reserved.",
+      "hints": [
+        "What must the user wait for?",
+        "Each service writes its own state and its event atomically.",
+        "List a compensation for each step except the last."
+      ],
+      "expected": "A flow with a synchronous payment decision, event-driven side effects, outbox per service, compensations and idempotent consumers.",
+      "checklist": [
+        "Each service owns its data",
+        "Compensations exist for reserve stock and place order",
+        "Outbox covers state plus event atomically",
+        "Consumers dedupe by event ID"
+      ],
+      "solution": [
+        {
+          "t": "md",
+          "text": "**Ownership:** Order owns orders; Inventory owns stock; Payment owns payments; Notification owns send history.\n\n**Flow:** 1) Order creates the order as `PENDING` and writes `OrderPlaced` to its outbox in the same transaction. 2) Inventory consumes it, reserves stock and emits `StockReserved` (or `StockFailed`) through its outbox. 3) Payment consumes `StockReserved`, charges with an idempotency key derived from the order ID and emits `PaymentSucceeded` or `PaymentFailed`. 4) Order consumes the result and marks the order `CONFIRMED` or `CANCELLED`. 5) Notification consumes the final events and emails the customer.\n\n**Compensations:** on `PaymentFailed`, Inventory releases the reserved stock (idempotently) and Order cancels. The user sees 'processing', then either a confirmation or 'payment failed, items released'.\n\n**Sync vs async:** the browser gets an immediate `202 Accepted` with an order ID; progress is polled or pushed. A synchronous call to a payment provider can sit inside the Payment service, but the services talk through events.\n\n**Idempotency:** every consumer records processed event IDs in the same transaction as its state change; every outgoing event has a stable ID."
+        }
+      ],
+      "explanation": "This is a choreographed saga: no central coordinator, each service reacts to events. The alternative is an orchestrator service that issues commands and tracks state, which is easier to reason about for long flows but is a new component to run. This design is my supplementary example, not from the repo.",
+      "extra": "What changes if you use an orchestrator instead of choreography, and what new failure mode appears?"
+    }
+  ],
+  "interview": [
+    {
+      "id": "i1",
+      "level": 1,
+      "type": "conceptual",
+      "question": "When would you use asynchronous messaging instead of a direct API call between services?",
+      "hint": "Does the caller need the answer now?",
+      "answer": "Use a direct call when the caller needs the result to continue. Use messaging when the work can happen later, several services care about the same event, or you want to buffer bursts and isolate failures. The costs are eventual consistency, duplicate delivery, ordering limits and harder debugging.",
+      "keyPoints": [
+        "Sync when the answer is needed now",
+        "Async for fan-out, buffering and isolation",
+        "Costs: eventual consistency, duplicates, ordering",
+        "Chains of sync calls multiply failure probability"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Async is always better because it is faster.",
+          "why": "It returns sooner but pushes complexity to consumers, and the user may need the result immediately."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What is the availability of five sync calls at 99.9% each?",
+          "a": "0.999^5, about 99.50%."
+        },
+        {
+          "q": "How do you tell the user the result of an async flow?",
+          "a": "Return 202 with an ID and let the client poll, or push the result with a webhook or websocket."
+        }
+      ]
+    },
+    {
+      "id": "i2",
+      "level": 1,
+      "type": "conceptual",
+      "question": "Explain the difference between a message queue, pub/sub and a log like Kafka.",
+      "hint": "Who receives each message and does it stay afterwards?",
+      "answer": "A **work queue** gives each message to one of several competing consumers and removes it on ack. **Pub/sub** copies each event to every subscription, each with its own cursor, ack and retry. A **log** appends records to partitions, keeps them for a retention period and lets each consumer group read independently by offset, so you can replay. Kafka is a log that can serve both queue-like and pub/sub-like use.",
+      "keyPoints": [
+        "Queue: competing consumers, delete on ack",
+        "Pub/sub: independent subscriptions",
+        "Log: retained, replayable, offset-based",
+        "Ordering per partition in a log"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Kafka deletes a message once a consumer reads it.",
+          "why": "Kafka retains records for a configured period regardless of consumption; consumers track offsets."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How does a consumer group differ from independent subscriptions?",
+          "a": "Consumers in one group share the partitions of a topic; different groups each receive all records."
+        }
+      ]
+    },
+    {
+      "id": "i3",
+      "level": 2,
+      "type": "conceptual",
+      "question": "Explain at-most-once, at-least-once and exactly-once delivery and how the commit order determines them.",
+      "hint": "Where does a crash leave the offset?",
+      "answer": "Commit before processing gives at-most-once: a crash loses the message. Process then commit gives at-least-once: a crash causes a replay and duplicates. Exactly-once is possible only inside a transactional read-process-write protocol where output records and consumed offsets commit atomically in the same system; it does not cover external side effects. For those, make consumers idempotent with event IDs or idempotency keys.",
+      "keyPoints": [
+        "Commit-then-process: at-most-once",
+        "Process-then-commit: at-least-once",
+        "Exactly-once only inside the broker transaction boundary",
+        "Idempotent consumers handle external effects"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Exactly-once delivery is just a config flag.",
+          "why": "A lost ack or crash after a side effect cannot be hidden by the broker for arbitrary external systems."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How do you make a payment consumer idempotent?",
+          "a": "Use the event ID as an idempotency key to the provider and store it with the payment in one transaction, so a replay finds the existing result."
+        },
+        {
+          "q": "Is idempotency enough for ordering problems?",
+          "a": "No. It handles duplicates, not out-of-order events; use keys for per-entity order or version checks."
+        }
+      ]
+    },
+    {
+      "id": "i4",
+      "level": 2,
+      "type": "scenario",
+      "question": "A consumer group's lag keeps growing. How do you investigate and fix it?",
+      "hint": "Producer rate, consumer rate, partitions, poison messages.",
+      "answer": "Compare produce rate with consume rate and look at per-partition lag. If lag is on one partition, suspect a hot key or a poison message blocking it: send repeat failures to a dead-letter queue. If lag is even, consumers are too slow: profile processing, batch work, add consumers up to the partition count, and if still limited add partitions (remembering that changes key mapping). Check for frequent rebalances, which stall consumption.",
+      "keyPoints": [
+        "Per-partition versus overall lag",
+        "Hot key or poison message",
+        "Consumers capped by partition count",
+        "Watch rebalance churn",
+        "Use a dead-letter queue"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Just add more consumers.",
+          "why": "Beyond the partition count extra consumers sit idle."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What does increasing partitions cost?",
+          "a": "Metadata, open files, rebalance time, and a change to the key-to-partition mapping that can break per-key order for new data."
+        }
+      ]
+    },
+    {
+      "id": "i5",
+      "level": 3,
+      "type": "scenario",
+      "question": "Your service updates its database and then publishes an event, and sometimes the event is missing. Why, and how do you fix it?",
+      "hint": "Two systems, no shared transaction.",
+      "answer": "It is the dual-write problem: a crash or broker outage between the database commit and the publish leaves them inconsistent. Fix with a transactional outbox: write the event to an outbox table in the same transaction as the state change, and have a relay publish unpublished rows. Publishing becomes at-least-once, so consumers dedupe by event ID. An alternative is change data capture on the database log.",
+      "keyPoints": [
+        "Dual writes cannot be atomic",
+        "Outbox table in the same transaction",
+        "Relay publishes, at-least-once",
+        "Consumers dedupe by event ID",
+        "CDC is an alternative relay"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Publish first, then write to the database.",
+          "why": "It only reverses the failure: an event may exist for a change that never committed."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What is the downside of the outbox?",
+          "a": "Extra table and relay to operate, slight delay, and duplicates that consumers must handle."
+        }
+      ]
+    },
+    {
+      "id": "i6",
+      "level": 3,
+      "type": "scenario",
+      "question": "How do you keep Order, Inventory and Payment consistent without a distributed transaction?",
+      "hint": "Local transactions plus compensation.",
+      "answer": "Use a saga: a sequence of local transactions, each followed by an event, with a compensating transaction for every step if a later one fails (release stock, cancel order). Choose choreography (services react to events) or orchestration (a coordinator drives the steps). Make steps and compensations idempotent, use outbox for atomic state-plus-event, and accept eventual consistency: other requests may see intermediate states.",
+      "keyPoints": [
+        "Saga = local transactions + compensations",
+        "Choreography vs orchestration",
+        "Idempotent steps and compensations",
+        "Outbox for atomic event publishing",
+        "No isolation between steps"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Use two-phase commit across all services.",
+          "why": "It couples availability and locks resources; the repo notes distributed transactions hurt scalability and autonomy."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What if a compensation fails?",
+          "a": "Retry it with backoff since it is idempotent, alert after a limit, and keep the saga state for manual intervention."
+        },
+        {
+          "q": "Choreography vs orchestration trade-off?",
+          "a": "Choreography has no central point but the flow is implicit and hard to trace; orchestration is explicit and easier to monitor but adds a coordinator."
+        }
+      ]
+    }
+  ],
+  "flashcards": [
+    {
+      "id": "f1",
+      "kind": "concept",
+      "front": "Kafka partition and consumer group rule",
+      "back": "Each partition is consumed by at most one consumer in a group, so a partition is read in order and parallelism is capped by the partition count."
+    },
+    {
+      "id": "f2",
+      "kind": "concept",
+      "front": "Ordering guarantee of a partitioned log",
+      "back": "Order within a partition only. Use a key so related events share a partition."
+    },
+    {
+      "id": "f3",
+      "kind": "concept",
+      "front": "At-least-once vs at-most-once",
+      "back": "Process then commit: crash replays (at-least-once). Commit then process: crash loses (at-most-once)."
+    },
+    {
+      "id": "f4",
+      "kind": "concept",
+      "front": "Where exactly-once ends",
+      "back": "Only within a transactional read-process-write inside the broker. External effects still need idempotency."
+    },
+    {
+      "id": "f5",
+      "kind": "definition",
+      "front": "Idempotent consumer",
+      "back": "Handling the same event twice has the same effect as once, for example via an inbox table with a unique event ID."
+    },
+    {
+      "id": "f6",
+      "kind": "definition",
+      "front": "Transactional outbox",
+      "back": "Write the event to an outbox table in the same DB transaction as the state change; a relay publishes it later."
+    },
+    {
+      "id": "f7",
+      "kind": "definition",
+      "front": "Saga",
+      "back": "A sequence of local transactions with compensating transactions to undo completed steps on failure."
+    },
+    {
+      "id": "f8",
+      "kind": "concept",
+      "front": "Work queue vs pub/sub vs log",
+      "back": "Queue: one consumer per message. Pub/sub: each subscription gets a copy. Log: retained, replayable by offset."
+    },
+    {
+      "id": "f9",
+      "kind": "concept",
+      "front": "Dead-letter queue",
+      "back": "A holding place for messages that exceeded retry limits, so a poison message does not block the stream."
+    },
+    {
+      "id": "f10",
+      "kind": "concept",
+      "front": "Data ownership rule",
+      "back": "Each microservice owns its data; others access it via APIs or events, never by sharing tables."
+    }
+  ]
+}

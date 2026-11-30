@@ -1,0 +1,1438 @@
+{
+  "id": "docker-images-compose",
+  "summary": "How to build images with Dockerfiles and the layer cache, persist data with volumes, connect containers with networks, share images through registries, and run multi-service apps with Compose.",
+  "minutes": 45,
+  "tags": [
+    "dockerfile",
+    "docker compose",
+    "volumes",
+    "networking",
+    "registries",
+    "image tags",
+    "layer cache"
+  ],
+  "sources": [
+    {
+      "path": "DOCKER/README.md",
+      "note": "Sections 5.8-5.12, 7, 9-12, 15-16: Dockerfile, registries, volumes, networking, Compose, troubleshooting"
+    },
+    {
+      "path": "DOCKER/simple_app_v2/Dockerfile",
+      "note": "Minimal Flask Dockerfile used in the worked example"
+    },
+    {
+      "path": "DOCKER/web_app_v2/Dockerfile",
+      "note": "Flask app image for the Compose stack"
+    },
+    {
+      "path": "DOCKER/web_app_v2/docker-compose.yml",
+      "note": "Flask plus PostgreSQL Compose file with health check, named volume and network"
+    },
+    {
+      "path": "DockerLearn/compose.yaml",
+      "note": "Compose file that builds and runs the nginx example"
+    },
+    {
+      "path": "DockerLearn/examples/nginx/Dockerfile",
+      "note": "Nginx Dockerfile with HEALTHCHECK"
+    },
+    {
+      "path": "DockerLearn/README.md",
+      "note": "Build, Compose, networking, storage and local registry sections"
+    },
+    {
+      "path": "Cloud-Learnings/09-containers/dockerfile.md",
+      "note": "Layer caching, ARG vs ENV, hardening checklist"
+    },
+    {
+      "path": "Cloud-Learnings/09-containers/docker-compose.md",
+      "note": "Compose concepts, env files, override files, commands"
+    },
+    {
+      "path": "Cloud-Learnings/09-containers/container-registries.md",
+      "note": "Docker Hub, ECR, GHCR and other registries"
+    }
+  ],
+  "recap": {
+    "summary": "A Dockerfile turns your app into a layered image; ordering instructions well lets Docker reuse cached layers. Containers are disposable, so data goes in volumes, containers talk over user-defined networks by name, and Compose describes a whole multi-service stack in one YAML file. Registries store and share the images.",
+    "keyPoints": [
+      "Copy dependency files and install them before copying the rest of the source so the dependency layer stays cached.",
+      "The last argument of docker build is the build context; use .dockerignore and keep secrets out of it.",
+      "EXPOSE only documents a port; publish it with -p HOST:CONTAINER. The app must bind to 0.0.0.0 inside the container.",
+      "Prefer exec form (JSON array) for CMD and ENTRYPOINT so the app receives signals.",
+      "Named volumes are for persistent data; bind mounts map a host path and suit development.",
+      "On a user-defined bridge network (and in Compose) containers reach each other by name; no host port needed.",
+      "Compose depends_on with condition: service_healthy waits for a health check; the top-level version field is obsolete.",
+      "docker compose down keeps named volumes; down -v deletes them."
+    ],
+    "definitions": [
+      {
+        "term": "Build context",
+        "meaning": "The directory sent to the builder; COPY can only use files inside it."
+      },
+      {
+        "term": "Layer cache",
+        "meaning": "Docker reuses a previous layer when the instruction and its inputs are unchanged."
+      },
+      {
+        "term": "Digest",
+        "meaning": "A content-addressed identifier (sha256) for one specific image manifest; unlike a tag it does not move."
+      },
+      {
+        "term": "Named volume",
+        "meaning": "Docker-managed persistent storage that outlives any one container."
+      },
+      {
+        "term": "Bind mount",
+        "meaning": "A host directory or file mapped into a container."
+      },
+      {
+        "term": "Compose service",
+        "meaning": "A definition of how to run one container (image or build, ports, environment, volumes) inside a Compose project."
+      }
+    ]
+  },
+  "sections": [
+    {
+      "id": "intro",
+      "kind": "intro",
+      "title": "From one container to a real stack",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "*Docker Fundamentals* showed what an image and a container are. This lesson covers how you **build** your own images (Dockerfile), where their **data** lives (volumes), how containers **talk** (networks), how images are **shared** (registries) and how several containers run **together** (Compose).\n\nThe repo gives you real files to follow: `DOCKER/simple_app_v2`, `DOCKER/web_app_v2` and the nginx example in `DockerLearn`."
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "title": "How to read this lesson",
+          "text": "Sections marked *repo* follow the repository notes and files. Sections marked *supplement* add background. Where I say I ran or reproduced something, I did so with Docker Engine 28.4.0 and Compose 5.6.1 on macOS (Docker Desktop)."
+        }
+      ]
+    },
+    {
+      "id": "why",
+      "kind": "why",
+      "title": "Why this matters",
+      "level": "beginner",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "- **Repeatable builds:** a Dockerfile is the written recipe, so anyone (or CI) gets the same image.\n- **Fast feedback:** understanding the layer cache turns multi-minute rebuilds into seconds.\n- **Safe data:** containers are disposable, so knowing where data lives prevents painful losses.\n- **Real apps have several parts:** an API, a database and a cache need networking and startup ordering, which Compose describes in one file."
+        }
+      ]
+    },
+    {
+      "id": "names",
+      "kind": "concepts",
+      "title": "Image names, tags and digests",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "An image reference has this shape: `[registry/][namespace/]repository[:tag][@digest]`. Examples from the notes: `python:3.12-slim`, `docker.io/library/nginx:latest`, `ghcr.io/example/my-api:1.2.0`."
+        },
+        {
+          "t": "compare",
+          "title": "Parts of an image reference",
+          "columns": [
+            "Part",
+            "Example",
+            "Meaning"
+          ],
+          "rows": [
+            {
+              "label": "Registry",
+              "cells": [
+                "Registry",
+                "`ghcr.io`",
+                "Where the image is stored; Docker Hub is the default when omitted"
+              ]
+            },
+            {
+              "label": "Namespace",
+              "cells": [
+                "Namespace",
+                "`example`",
+                "User or organization"
+              ]
+            },
+            {
+              "label": "Repository",
+              "cells": [
+                "Repository",
+                "`my-api`",
+                "The image name"
+              ]
+            },
+            {
+              "label": "Tag",
+              "cells": [
+                "Tag",
+                "`1.2.0`, `3.12-slim`",
+                "Human-readable version or variant label; a movable name"
+              ]
+            },
+            {
+              "label": "Digest",
+              "cells": [
+                "Digest",
+                "`@sha256:...`",
+                "Content-addressed id of one specific manifest; does not move"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "title": "latest is just a tag",
+          "text": "The notes stress that `latest` does not necessarily mean the newest stable version. And `docker search` searches repositories; it does not list tags. Use the registry's page (for example Docker Hub) to see tags."
+        }
+      ]
+    },
+    {
+      "id": "dockerfile",
+      "kind": "how",
+      "title": "Writing a Dockerfile",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "A **Dockerfile** is a text file of instructions for building an image. Each instruction produces a layer. This is the repo's minimal Flask Dockerfile, which I built unchanged:"
+        },
+        {
+          "t": "code",
+          "lang": "dockerfile",
+          "caption": "DOCKER/simple_app_v2/Dockerfile",
+          "file": "DOCKER/simple_app_v2/Dockerfile",
+          "code": "FROM python:3.12-slim\n\nWORKDIR /app\n\nCOPY requirements.txt .\n\nRUN pip install --no-cache-dir -r requirements.txt\n\nCOPY . .\n\nENTRYPOINT [\"python\", \"-m\", \"app\"]"
+        },
+        {
+          "t": "compare",
+          "title": "Common instructions (from the notes)",
+          "columns": [
+            "Instruction",
+            "Purpose"
+          ],
+          "rows": [
+            {
+              "label": "FROM",
+              "cells": [
+                "`FROM`",
+                "Select a base image and begin a build stage"
+              ]
+            },
+            {
+              "label": "WORKDIR",
+              "cells": [
+                "`WORKDIR`",
+                "Working directory for later instructions"
+              ]
+            },
+            {
+              "label": "COPY",
+              "cells": [
+                "`COPY`",
+                "Copy files from the build context (prefer over ADD for ordinary copying)"
+              ]
+            },
+            {
+              "label": "RUN",
+              "cells": [
+                "`RUN`",
+                "Run a command at build time"
+              ]
+            },
+            {
+              "label": "ENV / ARG",
+              "cells": [
+                "`ENV`, `ARG`",
+                "Environment variable in the image / build-time variable"
+              ]
+            },
+            {
+              "label": "EXPOSE",
+              "cells": [
+                "`EXPOSE`",
+                "Documents a port; does not publish it"
+              ]
+            },
+            {
+              "label": "USER",
+              "cells": [
+                "`USER`",
+                "User for later steps and default runtime user"
+              ]
+            },
+            {
+              "label": "CMD / ENTRYPOINT",
+              "cells": [
+                "`CMD`, `ENTRYPOINT`",
+                "Default command or arguments / the main executable"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "code",
+          "lang": "bash",
+          "caption": "Build and run (DOCKER/README.md section 9.3). The final dot is the build context.",
+          "code": "docker build -t flask-app:1.0 .\n\ndocker run --rm \\\n  --name flask-app \\\n  -p 5000:5000 \\\n  flask-app:1.0"
+        },
+        {
+          "t": "md",
+          "text": "The **build context** is the directory sent to the builder; `COPY` can only see files inside it. Use a `.dockerignore` (the notes list `.git`, `.venv`, `__pycache__`, `.env`, `.env.*` and similar) to keep it small and to keep secrets out of the image."
+        }
+      ]
+    },
+    {
+      "id": "cache",
+      "kind": "how",
+      "title": "The layer cache",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Docker reuses a layer if its instruction and inputs are unchanged. Once one layer changes, **every layer after it is rebuilt**. That is why the Dockerfile copies `requirements.txt` and installs dependencies *before* copying the rest of the source."
+        },
+        {
+          "t": "stepper",
+          "title": "Rebuild after editing app.py",
+          "diagram": {
+            "direction": "TB",
+            "nodes": [
+              {
+                "id": "from",
+                "label": "FROM python:3.12-slim",
+                "detail": "Base image layer; unchanged.",
+                "group": "cached"
+              },
+              {
+                "id": "req",
+                "label": "COPY requirements.txt .",
+                "detail": "Input file did not change, so this layer is reused.",
+                "group": "cached"
+              },
+              {
+                "id": "pip",
+                "label": "RUN pip install ...",
+                "detail": "Same instruction on a cached parent layer, so it is reused; no download happens.",
+                "group": "cached"
+              },
+              {
+                "id": "src",
+                "label": "COPY . .",
+                "detail": "app.py changed, so this layer is rebuilt.",
+                "group": "rebuilt"
+              },
+              {
+                "id": "ep",
+                "label": "ENTRYPOINT",
+                "detail": "Metadata only; takes effect on the final image.",
+                "group": "rebuilt"
+              }
+            ],
+            "edges": [
+              [
+                "from",
+                "req"
+              ],
+              [
+                "req",
+                "pip"
+              ],
+              [
+                "pip",
+                "src"
+              ],
+              [
+                "src",
+                "ep"
+              ]
+            ]
+          },
+          "steps": [
+            {
+              "title": "First build",
+              "text": "Every instruction runs and creates a layer, including the slow `pip install`.",
+              "highlight": [
+                "from",
+                "req",
+                "pip",
+                "src",
+                "ep"
+              ]
+            },
+            {
+              "title": "Edit app.py",
+              "text": "Only the application source changes; requirements.txt is untouched.",
+              "highlight": [
+                "src"
+              ]
+            },
+            {
+              "title": "Rebuild",
+              "text": "The FROM, `COPY requirements.txt` and `RUN pip install` layers are reported CACHED. I confirmed this on a copy of simple_app_v2: after appending a line to app.py, those layers were CACHED and only `COPY . .` re-ran.",
+              "highlight": [
+                "from",
+                "req",
+                "pip"
+              ]
+            },
+            {
+              "title": "Why order matters",
+              "text": "If `COPY . .` came before `pip install`, any source edit would invalidate the dependency layer and reinstall everything.",
+              "highlight": [
+                "src",
+                "pip"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "title": "A repo snippet that does not build",
+          "text": "`Cloud-Learnings/09-containers/dockerfile.md` (Layer Caching Best Practices) writes inline comments on instruction lines, for example `COPY requirements.txt .         # <- only this file invalidates pip cache`. In a Dockerfile a `#` only starts a comment at the beginning of a line; elsewhere it is passed as part of the instruction's arguments. I built a test Dockerfile with `COPY requirements.txt .   # only this file` and BuildKit failed with `cannot copy to non-directory`. Put comments on their own line."
+        },
+        {
+          "t": "reveal",
+          "prompt": "You add one new dependency to requirements.txt. Which layers rebuild?",
+          "hint": "Find the first layer whose input changed.",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "`COPY requirements.txt .` sees a changed file, so it and **everything after it** rebuild: `RUN pip install`, `COPY . .` and the rest. The base image layer is still cached."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "runtime",
+      "kind": "concepts",
+      "title": "Ports, binding and startup commands",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "tabs",
+          "tabs": [
+            {
+              "label": "EXPOSE vs -p",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "`EXPOSE 5000` documents the port the app uses; it does **not** publish it. Publish at run time with `-p HOST_PORT:CONTAINER_PORT`, for example `docker run -p 5000:5000 flask-app:1.0`."
+                }
+              ]
+            },
+            {
+              "label": "Bind 0.0.0.0",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "Inside a container the app must listen on `0.0.0.0`. Listening only on `127.0.0.1` makes it reachable only from inside that container. I reproduced this with `python -m http.server 5000 --bind 127.0.0.1` published as `-p 5056:5000`: `curl` returned `Empty reply from server`. With `--bind 0.0.0.0` it returned HTTP 200."
+                },
+                {
+                  "t": "code",
+                  "lang": "python",
+                  "run": false,
+                  "caption": "The repo's simple_app_v2/app.py binds correctly",
+                  "file": "DOCKER/simple_app_v2/app.py",
+                  "code": "if __name__ == '__main__':\n    app.run(host=\"0.0.0.0\", port=5000)"
+                }
+              ]
+            },
+            {
+              "label": "CMD vs ENTRYPOINT",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "`CMD` supplies the default command or arguments; `ENTRYPOINT` defines the main executable. They can be combined, and behaviour depends on shell versus exec form. The notes recommend **exec form** (a JSON array, like `CMD [\"python\", \"app.py\"]`) so the application receives signals correctly. The simple app uses `ENTRYPOINT [\"python\", \"-m\", \"app\"]`."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "Multi-stage builds (and a production-style example)",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "Multi-stage builds use several `FROM` lines: build tools stay in an early stage and only the needed artifacts are copied into the final image, reducing size and attack surface. `Cloud-Learnings/09-containers/dockerfile.md` has full Python, Node.js and Go examples, and a hardening checklist: minimal base image, non-root `USER`, pin versions or digests, add a `HEALTHCHECK`, never copy `.env` files, and scan images."
+            }
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "ARG vs ENV",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "`ARG` exists only at build time; `ENV` is available at build time and at run time. `dockerfile.md` warns that `ARG` values appear in `docker history`, so never use either for secrets."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "storage",
+      "kind": "concepts",
+      "title": "Storage: volumes and bind mounts",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Containers are replaceable, and removing a container removes its writable layer. Anything that must survive goes in a **volume** or **bind mount**."
+        },
+        {
+          "t": "compare",
+          "title": "Named volume vs bind mount",
+          "columns": [
+            "Named volume",
+            "Bind mount"
+          ],
+          "rows": [
+            {
+              "label": "Managed by",
+              "cells": [
+                "Docker",
+                "The host filesystem"
+              ]
+            },
+            {
+              "label": "Host path",
+              "cells": [
+                "Docker-managed",
+                "Explicit path you choose"
+              ]
+            },
+            {
+              "label": "Typical use",
+              "cells": [
+                "Databases, persistent application data",
+                "Source code and config in development"
+              ]
+            },
+            {
+              "label": "Portability",
+              "cells": [
+                "Easier to manage through Docker",
+                "Depends on host path and permissions"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "code",
+          "lang": "bash",
+          "caption": "Pattern from DockerLearn/README.md: a volume outlives its containers",
+          "file": "DockerLearn/README.md",
+          "code": "docker volume create app-data\ndocker run --rm --mount source=app-data,target=/data alpine \\\n  sh -c 'date > /data/created-at'\ndocker run --rm --mount source=app-data,target=/data alpine \\\n  cat /data/created-at"
+        },
+        {
+          "t": "md",
+          "text": "A volume cannot normally be removed while a container uses it. I tried `docker volume rm` while a container held the volume and got `volume is in use`; it succeeded after the container was removed."
+        },
+        {
+          "t": "reveal",
+          "prompt": "`docker run --rm -v \"$PWD:/app\" -w /app python:3.12-slim python app.py` is a bind mount. Why is it handy for development?",
+          "hint": "What happens when you edit app.py on the host?",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "The container sees the host directory directly, so source edits on the host are immediately visible inside. No image rebuild is needed for each change. The trade-off is that it depends on the host path and permissions."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "networking",
+      "kind": "concepts",
+      "title": "Networking",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Docker networks let containers talk to each other and to the outside. The drivers named in the notes: **bridge** (one host), **host** (share the host network namespace on supported Linux setups), **none**, and **overlay** (multi-host, Swarm). On a **user-defined bridge network** containers can reach each other by container name."
+        },
+        {
+          "t": "code",
+          "lang": "bash",
+          "caption": "DOCKER/README.md section 11.2",
+          "file": "DOCKER/README.md",
+          "code": "docker network create app-network\n\ndocker run -d \\\n  --name redis \\\n  --network app-network \\\n  redis:7-alpine\n\ndocker run --rm \\\n  --network app-network \\\n  alpine \\\n  ping -c 2 redis"
+        },
+        {
+          "t": "md",
+          "text": "I ran the same pattern: from a container on the same user-defined network, `ping redis` resolved to a private IP and replied. From a container **not** on that network, `ping` failed with `bad address`. Container-to-container traffic on a shared network uses the container's own port directly; **publishing** (`-p`) is only for reaching it from the host."
+        },
+        {
+          "t": "diagram",
+          "title": "Who can reach what",
+          "direction": "LR",
+          "nodes": [
+            {
+              "id": "browser",
+              "label": "Browser on host",
+              "detail": "Reaches the app only through a published port such as localhost:5000.",
+              "group": "outside"
+            },
+            {
+              "id": "api",
+              "label": "api container",
+              "detail": "Published with -p 5000:5000. Talks to the database by service name.",
+              "group": "net"
+            },
+            {
+              "id": "db",
+              "label": "postgres container",
+              "detail": "Reachable from api at postgres:5432 on the shared network; publishing is optional.",
+              "group": "net"
+            }
+          ],
+          "edges": [
+            [
+              "browser",
+              "api",
+              "-p 5000:5000"
+            ],
+            [
+              "api",
+              "db",
+              "postgres:5432 (network DNS)"
+            ]
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "tip",
+          "title": "localhost inside a container is the container itself",
+          "text": "The notes put it plainly: from Flask in a container, PostgreSQL is `postgres:5432` (the service name), not `localhost:5432`."
+        }
+      ]
+    },
+    {
+      "id": "compose",
+      "kind": "example",
+      "title": "Docker Compose",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "**Compose** defines a multi-container application in one YAML file. A **service** defines how to run a container; Compose creates a default network so services reach each other by service name; **volumes** persist data. This is the repo's smallest example, which builds the nginx image:"
+        },
+        {
+          "t": "code",
+          "lang": "yaml",
+          "caption": "DockerLearn/compose.yaml",
+          "file": "DockerLearn/compose.yaml",
+          "code": "name: docker-learning\n\nservices:\n  web:\n    build:\n      context: ./examples/nginx\n    image: docker-learning-nginx:local\n    ports:\n      - \"127.0.0.1:8080:80\"\n    restart: unless-stopped"
+        },
+        {
+          "t": "md",
+          "text": "Binding the published port to `127.0.0.1` keeps it reachable from your machine only. Now the two-service Flask and PostgreSQL stack:"
+        },
+        {
+          "t": "code",
+          "lang": "yaml",
+          "caption": "DOCKER/web_app_v2/docker-compose.yml (exactly as in the repo)",
+          "file": "DOCKER/web_app_v2/docker-compose.yml",
+          "code": "version: \"1.0\"\n\nservices:\n  app:\n    build: .\n    container_name: web_app_v2\n    ports:\n      - \"5000:5000\"\n    networks:\n      - web_app_v2\n    environment:\n      DATABASE_URL: postgresql+psycopg://admin:admin123@postgres:5432/student_db\n    depends_on:\n      postgres:\n        condition: service_healthy\n    restart: unless-stopped\n\n  postgres:\n    image: postgres:18.6-alpine\n    container_name: postgres_db\n    environment:\n      POSTGRES_USER: admin\n      POSTGRES_PASSWORD: admin123\n      POSTGRES_DB: student_db\n    ports:\n      - \"5432:5432\"\n    networks:\n      - web_app_v2\n    volumes:\n      - postgres_data:/var/lib/postgresql\n    healthcheck:\n      test: [\"CMD-SHELL\", \"pg_isready -U admin -d student_db\"]\n      interval: 5s\n      timeout: 5s\n      retries: 10\n    restart: unless-stopped\n\nvolumes:\n  postgres_data:\n\nnetworks:\n  web_app_v2:\n    driver: bridge"
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "title": "The repo's own compose file uses the obsolete version field",
+          "text": "`DOCKER/web_app_v2/docker-compose.yml` starts with `version: \"1.0\"`, but `DOCKER/README.md` section 16.8 says to remove that field. I ran `docker compose config` in that directory (Compose 5.6.1) and it warned: `the attribute version is obsolete, it will be ignored, please remove it`. It still works, but delete the line. The README's own Compose example (section 15.8) omits it."
+        },
+        {
+          "t": "stepper",
+          "title": "What docker compose up does for the stack",
+          "diagram": {
+            "direction": "LR",
+            "nodes": [
+              {
+                "id": "net",
+                "label": "Network",
+                "detail": "Compose creates the project network (here named web_app_v2).",
+                "group": "infra"
+              },
+              {
+                "id": "vol",
+                "label": "Volume postgres_data",
+                "detail": "Named volume for database files.",
+                "group": "infra"
+              },
+              {
+                "id": "pg",
+                "label": "postgres",
+                "detail": "Started first; its health check runs pg_isready.",
+                "group": "service"
+              },
+              {
+                "id": "app",
+                "label": "app",
+                "detail": "Waits for postgres to be healthy because of condition: service_healthy.",
+                "group": "service"
+              }
+            ],
+            "edges": [
+              [
+                "net",
+                "pg"
+              ],
+              [
+                "vol",
+                "pg"
+              ],
+              [
+                "pg",
+                "app",
+                "service_healthy"
+              ]
+            ]
+          },
+          "steps": [
+            {
+              "title": "Create network and volume",
+              "text": "Compose creates the declared network and named volume if they do not exist.",
+              "highlight": [
+                "net",
+                "vol"
+              ]
+            },
+            {
+              "title": "Start postgres",
+              "text": "The database container starts with the volume mounted and begins its health check every 5 seconds.",
+              "highlight": [
+                "pg",
+                "vol"
+              ]
+            },
+            {
+              "title": "Wait for healthy",
+              "text": "`depends_on` with `condition: service_healthy` holds the app back until `pg_isready` succeeds (up to 10 retries).",
+              "highlight": [
+                "pg",
+                "app"
+              ]
+            },
+            {
+              "title": "Start app",
+              "text": "The app starts and connects to `postgres:5432` using the service name.",
+              "highlight": [
+                "app"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "code",
+          "lang": "bash",
+          "caption": "Commands from the notes",
+          "code": "docker compose config          # validate and print the resolved config\ndocker compose up -d --build\ndocker compose ps\ndocker compose logs -f app\ndocker compose exec app sh\ndocker compose down            # removes containers and network, keeps named volumes\ndocker compose down -v         # also removes named volumes: DATA LOSS"
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "title": "Learning credentials only",
+          "text": "The examples hard-code `admin123`. The notes say not to commit real production passwords; use secrets or a secure configuration mechanism. Publishing PostgreSQL on `5432` to the host is also unnecessary for the app (it reaches the database over the network); remove it unless you need host access."
+        }
+      ]
+    },
+    {
+      "id": "registries",
+      "kind": "concepts",
+      "title": "Registries: sharing images",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "A registry stores and distributes images. Developers and CI push; servers pull. Docker Hub is the default; clouds and organizations run private ones."
+        },
+        {
+          "t": "code",
+          "lang": "bash",
+          "caption": "DOCKER/README.md section 5.9, and the local registry from DockerLearn/README.md",
+          "code": "docker login\ndocker tag my-app:1.0 username/my-app:1.0\ndocker push username/my-app:1.0\ndocker pull username/my-app:1.0\n\n# local development registry, bound to loopback only\ndocker run --name registry --restart=always -d -p 127.0.0.1:5000:5000 registry:2\ndocker image tag docker-learning-nginx:local localhost:5000/docker-learning-nginx:local\ndocker image push localhost:5000/docker-learning-nginx:local"
+        },
+        {
+          "t": "md",
+          "text": "`Cloud-Learnings/09-containers/container-registries.md` compares Docker Hub, Amazon ECR, Google Artifact Registry, Azure Container Registry, GitHub Container Registry and self-hosted Harbor, and covers image signing with Cosign. Per the DockerLearn notes, do not add an arbitrary remote registry to `insecure-registries`; configure TLS and authentication for any registry shared over a network."
+        }
+      ]
+    },
+    {
+      "id": "mistakes",
+      "kind": "mistakes",
+      "title": "Common mistakes",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The recurring problems are cache-busting instruction order, assuming EXPOSE publishes a port, binding to localhost inside a container, and deleting data with `down -v`. The interactive list below covers each."
+        }
+      ]
+    },
+    {
+      "id": "best-practices",
+      "kind": "best-practices",
+      "title": "Best practices",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "- Order Dockerfile instructions from least to most frequently changing.\n- Use `.dockerignore`; never put `.env` or secrets in the image.\n- Pin base images by version tag or digest; avoid `latest` in production.\n- Run as a non-root user and add a `HEALTHCHECK` (as the nginx example does).\n- Use exec-form `CMD` / `ENTRYPOINT`.\n- Keep persistent data in named volumes and back them up.\n- Use `docker compose` (v2), omit the `version` field, and add health checks with `condition: service_healthy`.\n- Publish only the ports the host needs, bound to `127.0.0.1` when local access is enough."
+        }
+      ]
+    },
+    {
+      "id": "advanced",
+      "kind": "advanced",
+      "title": "Going deeper",
+      "level": "advanced",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "expand",
+          "title": "Environment files and override files",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "`docker-compose.md` describes a committed `.env` for non-secret defaults, a git-ignored `.env.local` for developer overrides, and a `docker-compose.override.yml` for local-only changes. The DOCKER README's Compose example uses `${POSTGRES_USER:-admin}` style substitution with defaults."
+            }
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "Troubleshooting checklist (from DOCKER/README.md section 16)",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "- **Container exits immediately:** a container lives only while its main process runs; check `docker ps -a`, `docker logs`, and use a foreground process.\n- **Cannot connect to PostgreSQL from Flask in Compose:** use the service name, not `localhost`.\n- **Port already allocated:** another process or container uses the host port; change the host side of `-p`.\n- **Data disappeared:** was a volume used, or was it removed with `down -v`?"
+            }
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "Multi-platform images",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "`dockerfile.md` covers building for both x86 and ARM with BuildKit and inspecting the manifest. This matters when you build on an Apple silicon laptop and deploy to x86 servers."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "related",
+      "kind": "related",
+      "title": "Related topics",
+      "level": "beginner",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "*NGINX* is a natural next service to put in a Compose stack, *CI/CD and GitOps* shows images flowing from registry to deployment, and *Kubernetes Architecture* is what you use once one host is not enough."
+        }
+      ]
+    }
+  ],
+  "mistakes": [
+    {
+      "id": "m1",
+      "title": "Copying everything before installing dependencies",
+      "wrong": "COPY . . first, then RUN pip install, is the same as the other order.",
+      "why": "Any source edit invalidates the COPY layer and every layer after it, so dependencies reinstall each build.",
+      "fix": "COPY requirements.txt, RUN pip install, then COPY . ."
+    },
+    {
+      "id": "m2",
+      "title": "Thinking EXPOSE publishes a port",
+      "wrong": "EXPOSE 5000 makes the app reachable at localhost:5000.",
+      "why": "EXPOSE only documents the port.",
+      "fix": "Publish with -p 5000:5000 or ports: in Compose."
+    },
+    {
+      "id": "m3",
+      "title": "Binding the app to 127.0.0.1 in a container",
+      "wrong": "app.run(host='127.0.0.1') works because it worked on my laptop.",
+      "why": "Inside the container, 127.0.0.1 is the container only; published traffic arrives on another interface. I got Empty reply from server.",
+      "fix": "Bind to 0.0.0.0."
+    },
+    {
+      "id": "m4",
+      "title": "Using localhost to reach another container",
+      "wrong": "The app connects to localhost:5432 for the database container.",
+      "why": "localhost inside a container is that same container.",
+      "fix": "Use the Compose service name, such as postgres:5432."
+    },
+    {
+      "id": "m5",
+      "title": "Running docker compose down -v casually",
+      "wrong": "down -v just tidies up.",
+      "why": "It deletes named volumes, including database data.",
+      "fix": "Use plain down; use -v only to reset intentionally."
+    }
+  ],
+  "quiz": [
+    {
+      "id": "q1",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "The EXPOSE instruction in a Dockerfile publishes the port to the host.",
+      "answer": false,
+      "explain": "EXPOSE only documents the port the app listens on. Publishing requires -p (or ports: in Compose).",
+      "hint": "Which one is documentation and which one changes networking?"
+    },
+    {
+      "id": "q2",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "Why does the repo copy requirements.txt and run pip install before COPY . . ?",
+      "options": [
+        "pip cannot run after the source is copied",
+        "So the dependency layer stays cached when only application code changes",
+        "To make the final image smaller by deleting requirements.txt",
+        "Because COPY . . must always be last for security reasons"
+      ],
+      "answer": 1,
+      "explain": "A layer is rebuilt only when its inputs change. Dependencies change rarely, so keeping them before the source preserves the cache.",
+      "wrong": {
+        "0": "pip works fine after copying; order is about caching.",
+        "2": "The file stays in the image; size is not the reason.",
+        "3": "There is no such security rule; the reason is cache efficiency."
+      },
+      "hint": "Think about what happens to later layers after one layer changes."
+    },
+    {
+      "id": "q3",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 2,
+      "prompt": "In a Compose file with services app and postgres, what host should the app use to reach the database?",
+      "options": [
+        "localhost",
+        "127.0.0.1",
+        "postgres, the service name",
+        "The host machine's public IP"
+      ],
+      "answer": 2,
+      "explain": "Compose puts the services on a shared network where the service name resolves through Docker's DNS.",
+      "wrong": {
+        "0": "localhost inside a container is that container itself.",
+        "1": "Same as localhost.",
+        "3": "It would work only if the port were published, and it is needless and fragile."
+      },
+      "hint": "The notes say to use the service name."
+    },
+    {
+      "id": "q4",
+      "type": "mcq",
+      "kind": "code",
+      "difficulty": 2,
+      "prompt": "What happens when you build this Dockerfile?",
+      "code": {
+        "lang": "dockerfile",
+        "code": "FROM python:3.12-slim\nCOPY requirements.txt .   # install deps first\nRUN pip install -r requirements.txt"
+      },
+      "options": [
+        "It builds; the trailing text is ignored as a comment",
+        "It builds but caches nothing",
+        "It warns and continues",
+        "The build fails, because the # text on the instruction line is treated as part of COPY's arguments"
+      ],
+      "answer": 3,
+      "explain": "A # starts a comment only at the beginning of a line. On an instruction line it becomes extra arguments, so COPY gets a bad destination. I reproduced this error with BuildKit.",
+      "wrong": {
+        "0": "That is true only for comment lines on their own.",
+        "1": "The build does not succeed at all.",
+        "2": "It is an error, not a warning."
+      },
+      "hint": "Where can a Dockerfile comment start?"
+    },
+    {
+      "id": "q5",
+      "type": "mcq",
+      "kind": "debug",
+      "difficulty": 2,
+      "prompt": "A Flask container runs with -p 5000:5000, but curl localhost:5000 on the host returns 'Empty reply from server'. What is the likely bug?",
+      "code": {
+        "lang": "python",
+        "code": "if __name__ == '__main__':\n    app.run(host='127.0.0.1', port=5000)"
+      },
+      "options": [
+        "The app listens only on the container's loopback; bind to 0.0.0.0",
+        "EXPOSE is missing from the Dockerfile",
+        "The image must use ENTRYPOINT instead of CMD",
+        "The port must be 80 for Docker to publish it"
+      ],
+      "answer": 0,
+      "explain": "Published traffic does not arrive on the container's loopback interface. Binding to 0.0.0.0 makes the server reachable.",
+      "wrong": {
+        "1": "EXPOSE is documentation; -p already publishes the port.",
+        "2": "CMD vs ENTRYPOINT does not affect the listening address.",
+        "3": "Any port can be published."
+      },
+      "hint": "What does 127.0.0.1 mean inside a container?"
+    },
+    {
+      "id": "q6",
+      "type": "multi",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "Which statements are correct? Select all that apply.",
+      "options": [
+        "latest is just a tag name, not a guarantee of the newest stable version",
+        "docker search lists every tag of an image",
+        "A digest identifies the content of one specific image manifest",
+        "docker compose down also deletes named volumes by default"
+      ],
+      "answer": [
+        0,
+        2
+      ],
+      "explain": "The notes say latest is only a tag and a digest is content-addressed. docker search lists repositories, and down keeps named volumes unless -v is added.",
+      "wrong": {
+        "1": "docker search searches repositories and does not list tags.",
+        "3": "Named volumes survive down unless you pass -v."
+      },
+      "hint": "Two are warnings from the notes; two are common misbeliefs."
+    },
+    {
+      "id": "q7",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 2,
+      "prompt": "After a teammate ran `docker compose down -v` and `up`, the PostgreSQL tables were empty. Why?",
+      "options": [
+        "Compose rebuilt the image and dropped the tables",
+        "-v removed the named volume that held the database files",
+        "depends_on cleared the database",
+        "Port 5432 was published, which resets data"
+      ],
+      "answer": 1,
+      "explain": "Named volumes persist across down, but -v deletes them, taking the database files with them.",
+      "wrong": {
+        "0": "Rebuilding an image does not touch volumes.",
+        "2": "depends_on only orders startup.",
+        "3": "Publishing a port has no effect on stored data."
+      },
+      "hint": "What does the -v flag stand for?"
+    },
+    {
+      "id": "q8",
+      "type": "short",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "Which Dockerfile instruction documents the port an app listens on without publishing it?",
+      "accept": [
+        "expose"
+      ],
+      "modelAnswer": "EXPOSE",
+      "explain": "EXPOSE is documentation; -p publishes.",
+      "hint": "Six letters."
+    },
+    {
+      "id": "q9",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "For container A to reach container B on the same user-defined network, port B must be published to the host with -p.",
+      "answer": false,
+      "explain": "Containers on a shared Docker network reach each other's ports directly. Publishing is only for access from the host or outside.",
+      "hint": "Who is the client in this scenario?"
+    },
+    {
+      "id": "q10",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 3,
+      "prompt": "Your app container crashes at startup because PostgreSQL is not ready, even though depends_on lists postgres. What is the repo's fix?",
+      "options": [
+        "Increase restart: unless-stopped",
+        "Publish port 5432 on the host",
+        "Pin postgres to a newer tag",
+        "Add a healthcheck to postgres and use depends_on with condition: service_healthy"
+      ],
+      "answer": 3,
+      "explain": "Plain depends_on orders container start, not readiness. A health check plus condition: service_healthy makes Compose wait for pg_isready to succeed.",
+      "wrong": {
+        "0": "Restarting may eventually work but hides the ordering problem.",
+        "1": "Publishing a port does not make the database ready.",
+        "2": "A newer tag does not change startup ordering."
+      },
+      "hint": "Started is not the same as ready."
+    }
+  ],
+  "exercises": [
+    {
+      "id": "e1",
+      "title": "Write a Dockerfile for the Flask app",
+      "difficulty": 1,
+      "kind": "implementation",
+      "objective": "Build a cache-friendly image for a small Flask app.",
+      "concepts": [
+        "Dockerfile",
+        "layer cache",
+        "build context"
+      ],
+      "statement": "You have `app.py` (Flask, listening on `0.0.0.0:5000`) and `requirements.txt`. Write a Dockerfile based on `python:3.12-slim` that installs dependencies in a cache-friendly order and runs the app, then give the build and run commands.",
+      "starter": {
+        "lang": "dockerfile",
+        "code": "FROM python:3.12-slim\n\n# your instructions here\n"
+      },
+      "hints": [
+        "Set a working directory first.",
+        "Copy only requirements.txt before installing.",
+        "Use exec form for the start command."
+      ],
+      "expected": "A Dockerfile that reinstalls dependencies only when requirements.txt changes, and an app reachable on host port 5000.",
+      "checklist": [
+        "WORKDIR set",
+        "requirements.txt copied before the source",
+        "pip install runs before COPY . .",
+        "Exec-form command",
+        "Run command publishes -p 5000:5000"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "dockerfile",
+          "code": "FROM python:3.12-slim\n\nWORKDIR /app\n\nCOPY requirements.txt .\nRUN pip install --no-cache-dir -r requirements.txt\n\nCOPY . .\n\nEXPOSE 5000\n\nCMD [\"python\", \"app.py\"]"
+        },
+        {
+          "t": "code",
+          "lang": "bash",
+          "code": "docker build -t flask-app:1.0 .\ndocker run --rm --name flask-app -p 5000:5000 flask-app:1.0"
+        }
+      ],
+      "explanation": "This is the notes' basic Flask Dockerfile. Putting the dependency steps before COPY . . keeps them cached when only app code changes.",
+      "extra": "Add a .dockerignore that keeps .git, .venv and .env out of the build context."
+    },
+    {
+      "id": "e2",
+      "title": "Fix the broken Dockerfile",
+      "difficulty": 2,
+      "kind": "debug",
+      "objective": "Spot an invalid comment and a cache-busting order.",
+      "concepts": [
+        "Dockerfile comments",
+        "layer cache"
+      ],
+      "statement": "This Dockerfile fails to build, and even after you fix that it reinstalls dependencies on every source change. Find and fix both problems.",
+      "starter": {
+        "lang": "dockerfile",
+        "code": "FROM python:3.12-slim\nWORKDIR /app\nCOPY . .   # copy the source\nCOPY requirements.txt .   # then the deps file\nRUN pip install --no-cache-dir -r requirements.txt\nCMD [\"python\", \"app.py\"]"
+      },
+      "hints": [
+        "Where may a # comment start in a Dockerfile?",
+        "Which instruction should come first, COPY . . or the pip install?",
+        "Test with docker build and look for CACHED."
+      ],
+      "expected": "A Dockerfile that builds and keeps `RUN pip install` cached when only app.py changes.",
+      "checklist": [
+        "Comments are on their own lines or removed",
+        "requirements.txt copied before pip install",
+        "COPY . . comes after pip install"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "dockerfile",
+          "code": "FROM python:3.12-slim\nWORKDIR /app\n\n# copy the deps file first so pip install stays cached\nCOPY requirements.txt .\nRUN pip install --no-cache-dir -r requirements.txt\n\n# then the rest of the source\nCOPY . .\n\nCMD [\"python\", \"app.py\"]"
+        }
+      ],
+      "explanation": "Trailing # text is passed as arguments to COPY, which breaks the build. And `COPY . .` before the install means any source change invalidates the install layer. I built the fixed version successfully.",
+      "extra": "Why is `COPY . .` before `pip install` also a problem even when the comments are fixed?"
+    },
+    {
+      "id": "e3",
+      "title": "Design a Compose stack with a cache",
+      "difficulty": 3,
+      "kind": "design",
+      "objective": "Compose an API and Redis with correct networking, persistence and readiness.",
+      "concepts": [
+        "Compose",
+        "healthcheck",
+        "volumes",
+        "service discovery"
+      ],
+      "statement": "Write a `compose.yaml` with an `api` service (built from `.`, listening on 8000) and a `cache` service (`redis:7-alpine`). Requirements: the API is reachable from the host only on loopback port 8000; it reaches Redis by service name; Redis data persists in a named volume; the API starts only after Redis is healthy; nothing else is published to the host.",
+      "hints": [
+        "Redis can be health-checked with redis-cli ping.",
+        "The API's REDIS_URL host is the service name.",
+        "Bind the published port to 127.0.0.1."
+      ],
+      "expected": "A file that passes `docker compose config` and satisfies each requirement.",
+      "checklist": [
+        "Port bound to 127.0.0.1:8000:8000",
+        "REDIS_URL uses cache as host",
+        "Named volume declared and mounted at /data",
+        "depends_on with condition: service_healthy",
+        "No ports published for Redis",
+        "No version field"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "yaml",
+          "code": "services:\n  api:\n    build: .\n    ports:\n      - \"127.0.0.1:8000:8000\"\n    environment:\n      REDIS_URL: redis://cache:6379/0\n    depends_on:\n      cache:\n        condition: service_healthy\n    restart: unless-stopped\n\n  cache:\n    image: redis:7-alpine\n    volumes:\n      - cache-data:/data\n    healthcheck:\n      test: [\"CMD\", \"redis-cli\", \"ping\"]\n      interval: 5s\n      timeout: 3s\n      retries: 10\n\nvolumes:\n  cache-data:"
+        }
+      ],
+      "explanation": "I validated this file with `docker compose config`. The default Compose network lets api reach cache by name, so Redis needs no published port; the loopback binding limits host exposure; service_healthy gives readiness, not just start order.",
+      "extra": "How would you move the Redis password out of the file using an .env file?"
+    }
+  ],
+  "interview": [
+    {
+      "id": "i1",
+      "level": 1,
+      "type": "conceptual",
+      "question": "What is the difference between an image tag and a digest, and why does it matter?",
+      "hint": "Which one can move?",
+      "answer": "A tag (like `python:3.12-slim`) is a human-readable, movable label: the publisher can repoint it to new content. A digest (`@sha256:...`) is a content-addressed identifier of one exact image manifest and never changes. For repeatable deployments, pin by digest or at least a specific version tag, and avoid `latest` in production.",
+      "keyPoints": [
+        "Tags are movable",
+        "Digests are content-addressed",
+        "latest is just a tag name",
+        "Pin for reproducibility"
+      ],
+      "commonWrong": [
+        {
+          "answer": "latest always means the newest stable release.",
+          "why": "It is only a tag name chosen by the publisher."
+        }
+      ],
+      "followups": [
+        {
+          "q": "Does docker search show tags?",
+          "a": "No. It searches repositories; use the registry's tags page."
+        }
+      ]
+    },
+    {
+      "id": "i2",
+      "level": 2,
+      "type": "conceptual",
+      "question": "How does Docker's layer cache work, and how do you order a Dockerfile for it?",
+      "hint": "What invalidates a layer?",
+      "answer": "Each instruction creates a layer. Docker reuses a layer if the instruction and its inputs are unchanged; after the first changed layer, all later layers rebuild. So put rarely-changing steps first: base image, copy dependency manifest, install dependencies, then copy the source. A source edit then rebuilds only the last layers.",
+      "keyPoints": [
+        "Layer reused if inputs unchanged",
+        "Change invalidates later layers",
+        "Dependencies before source",
+        "Multi-stage builds for small images"
+      ],
+      "commonWrong": [
+        {
+          "answer": "COPY . . first is fine because Docker is smart.",
+          "why": "Any file change invalidates that layer and the install after it."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How do you reduce what changes the COPY layer?",
+          "a": "Use .dockerignore to exclude files like .git, caches and .env from the context."
+        },
+        {
+          "q": "How did you see the cache working?",
+          "a": "Rebuild and look for CACHED on the dependency layers in the build output."
+        }
+      ]
+    },
+    {
+      "id": "i3",
+      "level": 2,
+      "type": "conceptual",
+      "question": "Named volume or bind mount: when do you use each?",
+      "hint": "Production data vs development source.",
+      "answer": "Named volumes are Docker-managed and the usual choice for persistent application data such as database files; they are easy to manage and back up. Bind mounts map an explicit host path, so they suit development (live source edits) or when a container must access a specific host directory, at the cost of host-path and permission dependence.",
+      "keyPoints": [
+        "Volume: Docker-managed persistent data",
+        "Bind mount: explicit host path",
+        "Dev vs production use",
+        "Portability and permissions"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Write to the container filesystem; it persists across restarts.",
+          "why": "The writable layer is removed with the container."
+        }
+      ],
+      "followups": [
+        {
+          "q": "Can you delete a volume that is in use?",
+          "a": "Not normally; Docker reports volume is in use until the container is removed."
+        }
+      ]
+    },
+    {
+      "id": "i4",
+      "level": 3,
+      "type": "scenario",
+      "question": "Your Compose app crashes on first start because the database is not ready. How do you fix it properly?",
+      "hint": "Started versus ready.",
+      "answer": "`depends_on` alone only orders container start. Define a `healthcheck` on the database (for PostgreSQL, `pg_isready`) and use `depends_on: db: condition: service_healthy` so Compose waits for readiness. For extra robustness the app should also retry its initial connection, since a database can become unavailable later. Connect by service name, not localhost.",
+      "keyPoints": [
+        "depends_on orders start only",
+        "Healthcheck plus service_healthy",
+        "Use the service name",
+        "App-side retries"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Add sleep 10 to the app's start command.",
+          "why": "It is a guess that fails on slow starts and wastes time on fast ones."
+        }
+      ],
+      "followups": [
+        {
+          "q": "Why not publish the database port?",
+          "a": "The app reaches it over the Compose network; publishing exposes it to the host unnecessarily."
+        }
+      ]
+    },
+    {
+      "id": "i5",
+      "level": 3,
+      "type": "debugging",
+      "question": "A container starts and immediately exits, or runs but is unreachable from the host. Walk me through your debugging.",
+      "hint": "Main process, logs, binding address, port mapping.",
+      "answer": "**Exits immediately:** a container lives only while its main process runs. Check `docker ps -a`, `docker logs <name>` and `docker inspect`; ensure the main app runs in the foreground as `CMD` or `ENTRYPOINT`, not as an untracked background process.\n\n**Unreachable:** confirm the port is published (`-p HOST:CONTAINER`, since EXPOSE does not publish), the app binds to `0.0.0.0` (not `127.0.0.1`; that gives an empty reply), and for container-to-container calls use the service name on a shared network, not `localhost`.",
+      "keyPoints": [
+        "Container lives while main process runs",
+        "docker ps -a, logs, inspect",
+        "Publish with -p",
+        "Bind 0.0.0.0",
+        "Service names, not localhost"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Add EXPOSE to the Dockerfile.",
+          "why": "EXPOSE does not publish the port."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How do you check which port mappings exist?",
+          "a": "`docker ps` shows them, and `docker inspect` gives full detail."
+        }
+      ]
+    },
+    {
+      "id": "i6",
+      "level": 2,
+      "type": "conceptual",
+      "question": "What is the difference between CMD and ENTRYPOINT, and why prefer exec form?",
+      "hint": "Default arguments versus main executable.",
+      "answer": "`ENTRYPOINT` defines the main executable; `CMD` supplies the default command or arguments and is easy to override at `docker run`. They can be combined, with behaviour depending on form. Exec form (`[\"python\", \"app.py\"]`) runs the program directly as PID 1 so it receives signals such as SIGTERM from `docker stop`; shell form wraps it in a shell.",
+      "keyPoints": [
+        "ENTRYPOINT is the executable",
+        "CMD is the default command or args",
+        "Exec form receives signals",
+        "Behaviour depends on form"
+      ],
+      "commonWrong": [
+        {
+          "answer": "They are identical.",
+          "why": "ENTRYPOINT is not replaced by trailing docker run arguments; CMD is."
+        }
+      ],
+      "followups": [
+        {
+          "q": "Where did the signals point come from?",
+          "a": "The DOCKER notes recommend exec form so the application receives signals correctly."
+        }
+      ]
+    }
+  ],
+  "flashcards": [
+    {
+      "id": "f1",
+      "kind": "definition",
+      "front": "Build context",
+      "back": "The directory passed as the last argument to docker build; COPY can only use files inside it."
+    },
+    {
+      "id": "f2",
+      "kind": "concept",
+      "front": "Why copy requirements.txt before the source?",
+      "back": "So the pip install layer stays cached when only application code changes."
+    },
+    {
+      "id": "f3",
+      "kind": "concept",
+      "front": "EXPOSE vs -p",
+      "back": "EXPOSE only documents a port; -p HOST:CONTAINER publishes it."
+    },
+    {
+      "id": "f4",
+      "kind": "concept",
+      "front": "Which address must a containerized server bind to?",
+      "back": "0.0.0.0. Binding 127.0.0.1 makes it reachable only inside the container."
+    },
+    {
+      "id": "f5",
+      "kind": "concept",
+      "front": "Named volume vs bind mount",
+      "back": "Volume: Docker-managed persistent data. Bind mount: explicit host path, handy for development."
+    },
+    {
+      "id": "f6",
+      "kind": "concept",
+      "front": "How do containers find each other on a user-defined network?",
+      "back": "By container (or Compose service) name through Docker's DNS; no host port publishing needed."
+    },
+    {
+      "id": "f7",
+      "kind": "concept",
+      "front": "depends_on with a health check",
+      "back": "condition: service_healthy makes Compose wait until the dependency's health check passes."
+    },
+    {
+      "id": "f8",
+      "kind": "concept",
+      "front": "docker compose down vs down -v",
+      "back": "down removes containers and network and keeps named volumes; down -v also deletes the volumes (data loss)."
+    },
+    {
+      "id": "f9",
+      "kind": "concept",
+      "front": "Why is the Compose version field removed?",
+      "back": "Modern Compose uses the Compose Specification and treats the top-level version as obsolete; it warns and ignores it."
+    },
+    {
+      "id": "f10",
+      "kind": "definition",
+      "front": "Image digest",
+      "back": "A content-addressed sha256 identifier of one image manifest; unlike a tag it never changes."
+    },
+    {
+      "id": "f11",
+      "kind": "concept",
+      "front": "Where can a Dockerfile comment start?",
+      "back": "Only at the beginning of a line; a trailing # on an instruction line becomes part of its arguments."
+    }
+  ]
+}

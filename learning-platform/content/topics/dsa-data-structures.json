@@ -1,0 +1,1447 @@
+{
+  "id": "dsa-data-structures",
+  "summary": "The core structures interviews rely on (arrays, linked lists, stacks, queues, trees, BSTs, heaps): what each costs, when to pick it, and the patterns behind the repo's problem lists.",
+  "minutes": 45,
+  "tags": [
+    "arrays",
+    "linked list",
+    "stack",
+    "queue",
+    "binary tree",
+    "BST",
+    "heap",
+    "priority queue"
+  ],
+  "sources": [
+    {
+      "path": "Interview_PREP/interview_room.md",
+      "note": "Problem lists for Array, LinkedList, Stack, Queue, Binary Tree, Binary Search Tree, Heap and Priority Queue"
+    },
+    {
+      "path": "Interview_PREP/README.md",
+      "note": "Interview practice loop and the pointer to the DS and algorithms notes"
+    }
+  ],
+  "recap": {
+    "summary": "Each structure makes one operation cheap and others expensive: arrays give O(1) indexing, linked lists O(1) splicing, stacks LIFO, queues FIFO, BSTs ordered lookup and heaps fast min or max. Interview problems are mostly a known pattern (hash map, two pointers, stack, BFS queue, recursion, heap) applied to one of these.",
+    "keyPoints": [
+      "Python list: O(1) index and amortized O(1) append, but insert(0) and pop(0) are O(n); use collections.deque for queues.",
+      "Linked-list problems are pointer problems: dummy head, prev/cur/next, and slow/fast pointers.",
+      "A stack answers 'most recent unmatched thing' questions: parentheses, next greater element, min stack.",
+      "A queue gives breadth-first order: level-order traversal, rotting oranges, binary numbers 1 to n.",
+      "BST inorder traversal is sorted, but a BST check must use ranges from all ancestors, not just the parent.",
+      "BST operations are O(h): O(log n) when balanced and O(n) when the tree degenerates into a chain.",
+      "heapq is a min-heap: push and pop are O(log n), peek is O(1), heapify is O(n).",
+      "Top-k and running-median problems use a heap of size k or two heaps."
+    ],
+    "definitions": [
+      {
+        "term": "Amortized O(1)",
+        "meaning": "Average cost per operation over a long sequence, even though an occasional operation (like a dynamic-array resize) is O(n)."
+      },
+      {
+        "term": "LIFO / FIFO",
+        "meaning": "Last-in-first-out (stack) and first-in-first-out (queue) removal order."
+      },
+      {
+        "term": "Binary search tree",
+        "meaning": "A binary tree where every node's left subtree holds smaller values and its right subtree holds larger values."
+      },
+      {
+        "term": "Heap",
+        "meaning": "A complete binary tree where each parent is ordered against its children (smaller for a min-heap), so the minimum is always at the root."
+      },
+      {
+        "term": "Priority queue",
+        "meaning": "An abstract structure that always removes the highest-priority item next; a heap is the usual implementation."
+      }
+    ]
+  },
+  "sections": [
+    {
+      "id": "intro",
+      "kind": "intro",
+      "title": "What the repo covers",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The repository's `Interview_PREP/interview_room.md` is a curated problem list. It groups problems by data structure and gives a count you can use as a study plan:\n\n- **Array** (12 problems), **LinkedList** (16), **Stack** (7), **Queue** (5)\n- **Binary Tree** (25), **Binary Search Tree** (5), **Heap and Priority Queue** (5)\n\nThe file only lists problem names and links; it contains no code. This lesson explains the structures behind those lists and adds Python implementations of representative problems. Everything in the code blocks was written for this lesson and executed to check the output."
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "text": "Sections marked *repo* follow the problem lists in the repository. Sections marked *supplement* add explanation and code that the repo does not contain.",
+          "title": "How to read this lesson"
+        }
+      ]
+    },
+    {
+      "id": "why",
+      "kind": "why",
+      "title": "Why data structures matter",
+      "level": "beginner",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "A data structure is a way of organising data so that the operations you need are cheap. The same task can be O(n^2) with one structure and O(n) with another: finding two numbers that sum to a target is a nested loop on a list, but a single pass with a hash map.\n\n- **Interviews** test whether you pick the right structure and can explain its cost.\n- **Real systems** use them everywhere: call stacks, task queues, database indexes (tree-like), schedulers (heaps).\n- **Complexity talk** becomes concrete: you can say *why* `list.pop(0)` is slow."
+        },
+        {
+          "t": "reveal",
+          "prompt": "A teammate stores a job queue in a Python list and calls `jobs.pop(0)` for each job. With 1,000,000 jobs, what is the problem and the fix?",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "`pop(0)` removes the first item and shifts every remaining item left, so each call is O(n) and draining the queue is O(n^2). Use `collections.deque` and `popleft()`, which is O(1)."
+            }
+          ],
+          "hint": "What has to happen to the other elements when the first one is removed?"
+        }
+      ]
+    },
+    {
+      "id": "choose",
+      "kind": "concepts",
+      "title": "Choosing a structure",
+      "level": "beginner",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Start from the operation you need most. The table gives typical costs for the Python versions you will use in interviews."
+        },
+        {
+          "t": "compare",
+          "title": "Structures at a glance",
+          "columns": [
+            "Array / list",
+            "Linked list",
+            "BST",
+            "Heap"
+          ],
+          "rows": [
+            {
+              "label": "Access by index",
+              "cells": [
+                "O(1)",
+                "O(n)",
+                "not supported",
+                "not supported (only the min or max, O(1))"
+              ]
+            },
+            {
+              "label": "Search by value",
+              "cells": [
+                "O(n)",
+                "O(n)",
+                "O(h)",
+                "O(n)"
+              ]
+            },
+            {
+              "label": "Insert / delete",
+              "cells": [
+                "O(n) in the middle; O(1) amortized at the end",
+                "O(1) once you hold the node",
+                "O(h)",
+                "O(log n)"
+              ]
+            },
+            {
+              "label": "Special strength",
+              "cells": [
+                "Cache-friendly, random access",
+                "Cheap splice and reorder",
+                "Sorted order and range queries",
+                "Fast min or max"
+              ]
+            },
+            {
+              "label": "Python tool",
+              "cells": [
+                "list",
+                "custom Node class",
+                "custom TreeNode",
+                "heapq"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "md",
+          "text": "Stacks and queues are usage patterns rather than separate layouts: a stack is a `list` used at one end (O(1) push and pop), and a queue should be a `collections.deque` (O(1) at both ends)."
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "text": "h is the tree height: about log n for a balanced tree and n for a chain. The linked-list and tree costs assume you already hold the node or pointer; finding it still costs a search."
+        },
+        {
+          "t": "diagram",
+          "title": "Which structure fits the need?",
+          "direction": "TB",
+          "nodes": [
+            {
+              "id": "need",
+              "label": "What do you need?",
+              "detail": "Start from the operation your problem repeats most often.",
+              "group": "start"
+            },
+            {
+              "id": "lifo",
+              "label": "Stack",
+              "detail": "Last item in is the first out. Use for matching, undo and 'most recent unresolved' questions.",
+              "group": "linear"
+            },
+            {
+              "id": "fifo",
+              "label": "Queue / deque",
+              "detail": "First item in is the first out. Use for breadth-first order and scheduling.",
+              "group": "linear"
+            },
+            {
+              "id": "minmax",
+              "label": "Heap",
+              "detail": "Repeatedly take the smallest or largest item. Use for top-k and merging sorted streams.",
+              "group": "tree"
+            },
+            {
+              "id": "sorted",
+              "label": "BST",
+              "detail": "Keep items ordered while inserting, so lookups and range queries are fast when balanced.",
+              "group": "tree"
+            },
+            {
+              "id": "index",
+              "label": "Array / list",
+              "detail": "Fast access by position; best default when order of storage matters.",
+              "group": "linear"
+            },
+            {
+              "id": "splice",
+              "label": "Linked list",
+              "detail": "Cheap re-linking when you already hold the node; rarely the right choice in Python outside interviews.",
+              "group": "linear"
+            }
+          ],
+          "edges": [
+            [
+              "need",
+              "lifo",
+              "most recent first"
+            ],
+            [
+              "need",
+              "fifo",
+              "oldest first"
+            ],
+            [
+              "need",
+              "minmax",
+              "min or max next"
+            ],
+            [
+              "need",
+              "sorted",
+              "ordered lookups"
+            ],
+            [
+              "need",
+              "index",
+              "by position"
+            ],
+            [
+              "need",
+              "splice",
+              "splice nodes"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "arrays",
+      "kind": "concepts",
+      "title": "Arrays: the default workhorse",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The repo's 12 array problems (missing number, subarray with given sum, 2 Sum, majority element, merge intervals, next permutation and more) are almost all solved with one of four tools: a **hash map** for fast lookup, **two pointers or a sliding window**, **sorting first**, or **prefix sums**. The problem names come from the repo; the solutions below are supplement code."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "def two_sum(nums, target):\n    seen = {}                      # value -> index where we saw it\n    for i, x in enumerate(nums):\n        if target - x in seen:     # O(1) average lookup\n            return [seen[target - x], i]\n        seen[x] = i\n    return []\n\ndef missing_number(nums):          # nums holds 0..n with one value missing\n    n = len(nums)\n    return n * (n + 1) // 2 - sum(nums)\n\ndef subarray_with_sum(nums, target):   # non-negative numbers only\n    lo = cur = 0\n    for hi, x in enumerate(nums):\n        cur += x                       # grow the window on the right\n        while cur > target and lo <= hi:\n            cur -= nums[lo]            # shrink it from the left\n            lo += 1\n        if cur == target and lo <= hi:\n            return [lo, hi]\n    return None\n\nprint(two_sum([2, 7, 11, 15], 9))                       # [0, 1]\nprint(missing_number([3, 0, 1]))                        # 2\nprint(subarray_with_sum([1, 4, 20, 3, 10, 5], 33))      # [2, 4]",
+          "caption": "Hash map for 2 Sum, arithmetic for missing number, sliding window for subarray with given sum (non-negative values)"
+        },
+        {
+          "t": "reveal",
+          "prompt": "Why does `subarray_with_sum` only work for non-negative numbers? What would you use if negatives were allowed?",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "The window logic assumes that adding an element never decreases the sum and removing one never increases it. With negatives, shrinking the window can increase the sum, so you cannot decide which end to move. Use a **prefix-sum hash map** instead: store the first index of each prefix sum and look for `prefix - target`. That is O(n) for any integers."
+            }
+          ],
+          "hint": "What does the `while cur > target` shrink step assume about the numbers you remove?"
+        }
+      ]
+    },
+    {
+      "id": "linked-lists",
+      "kind": "how",
+      "title": "Linked lists and pointer thinking",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "A linked list stores each value in a node that points to the next node. You cannot jump to index i; you must walk. In return, re-linking is cheap. Almost every one of the repo's 16 LinkedList problems (reverse, middle, remove n-th from end, loop detection, merge k lists) is solved with three habits:\n\n1. a **dummy head** node so that removing or inserting at the head is not a special case,\n2. **prev / cur / next** pointers, saving `next` before you overwrite it,\n3. **slow and fast pointers** that move at different speeds."
+        },
+        {
+          "t": "stepper",
+          "title": "Reversing 1 -> 2 -> 3",
+          "diagram": {
+            "direction": "LR",
+            "nodes": [
+              {
+                "id": "a",
+                "label": "1",
+                "detail": "First node; its next pointer is flipped first.",
+                "group": "list"
+              },
+              {
+                "id": "b",
+                "label": "2",
+                "detail": "Middle node.",
+                "group": "list"
+              },
+              {
+                "id": "c",
+                "label": "3",
+                "detail": "Last node; becomes the new head.",
+                "group": "list"
+              },
+              {
+                "id": "nil",
+                "label": "None",
+                "detail": "End marker; also the starting value of prev.",
+                "group": "end"
+              }
+            ],
+            "edges": [
+              [
+                "a",
+                "b",
+                "next"
+              ],
+              [
+                "b",
+                "c",
+                "next"
+              ],
+              [
+                "c",
+                "nil",
+                "next"
+              ]
+            ]
+          },
+          "steps": [
+            {
+              "title": "Start",
+              "text": "prev is None, cur is node 1. We will flip each link to point backwards.",
+              "highlight": [
+                "a"
+              ]
+            },
+            {
+              "title": "Flip node 1",
+              "text": "Save nxt = node 2, set 1.next = None (prev), then prev = node 1 and cur = node 2.",
+              "highlight": [
+                "a",
+                "b"
+              ]
+            },
+            {
+              "title": "Flip node 2",
+              "text": "Save nxt = node 3, set 2.next = node 1, then prev = node 2 and cur = node 3.",
+              "highlight": [
+                "b",
+                "c"
+              ]
+            },
+            {
+              "title": "Flip node 3",
+              "text": "Set 3.next = node 2. cur becomes None, so the loop ends.",
+              "highlight": [
+                "c",
+                "nil"
+              ]
+            },
+            {
+              "title": "Return prev",
+              "text": "prev is node 3, the new head of 3 -> 2 -> 1. The whole pass was O(n) time and O(1) space.",
+              "highlight": [
+                "c"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "class Node:\n    def __init__(self, val, next=None):\n        self.val = val\n        self.next = next\n\ndef from_list(values):\n    dummy = tail = Node(0)         # dummy head avoids special cases\n    for v in values:\n        tail.next = Node(v)\n        tail = tail.next\n    return dummy.next\n\ndef to_list(head):\n    out = []\n    while head:\n        out.append(head.val)\n        head = head.next\n    return out\n\ndef reverse(head):\n    prev, cur = None, head\n    while cur:\n        nxt = cur.next             # 1. remember the rest of the list\n        cur.next = prev            # 2. flip this link\n        prev = cur                 # 3. advance prev\n        cur = nxt                  # 4. advance cur\n    return prev\n\ndef middle(head):\n    slow = fast = head\n    while fast and fast.next:\n        slow = slow.next           # 1 step\n        fast = fast.next.next      # 2 steps\n    return slow\n\ndef has_cycle(head):\n    slow = fast = head\n    while fast and fast.next:\n        slow = slow.next\n        fast = fast.next.next\n        if slow is fast:\n            return True\n    return False\n\nprint(to_list(reverse(from_list([1, 2, 3, 4]))))        # [4, 3, 2, 1]\nprint(middle(from_list([1, 2, 3, 4, 5])).val)           # 3\nprint(middle(from_list([1, 2, 3, 4])).val)              # 3 (second middle)\nloop = from_list([1, 2, 3])\nloop.next.next.next = loop.next                          # 3 points back to 2\nprint(has_cycle(loop), has_cycle(from_list([1, 2, 3])))  # True False",
+          "caption": "Reverse, find the middle, and detect a cycle (Floyd's slow/fast pointers)"
+        },
+        {
+          "t": "callout",
+          "tone": "tip",
+          "text": "If you write `cur.next = prev` before saving `cur.next`, you lose the rest of the list. Always save `nxt = cur.next` first."
+        }
+      ]
+    },
+    {
+      "id": "stacks-queues",
+      "kind": "how",
+      "title": "Stacks and queues",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "A **stack** removes the most recent item (LIFO); a **queue** removes the oldest (FIFO). The repo lists 7 stack problems (valid parentheses, next greater element, trapping rain water, largest rectangle in a histogram, min stack) and 5 queue problems (binary numbers 1 to n, rotting oranges, sliding window maximum)."
+        },
+        {
+          "t": "tabs",
+          "tabs": [
+            {
+              "label": "Stack",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "Use a stack whenever the answer depends on the **most recent unresolved item**: a closing bracket must match the latest opener, and the next greater element is resolved for everything still waiting on the stack."
+                },
+                {
+                  "t": "code",
+                  "lang": "python",
+                  "code": "def is_valid(s):\n    pairs = {\")\": \"(\", \"]\": \"[\", \"}\": \"{\"}\n    stack = []\n    for ch in s:\n        if ch in \"([{\":\n            stack.append(ch)                       # push openers\n        elif not stack or stack.pop() != pairs[ch]:\n            return False                           # closer with no matching opener\n    return not stack                               # leftover openers are invalid\n\nclass MinStack:\n    def __init__(self):\n        self.items = []\n        self.mins = []                             # mins[i] = minimum of items[0..i]\n    def push(self, x):\n        self.items.append(x)\n        self.mins.append(x if not self.mins else min(x, self.mins[-1]))\n    def pop(self):\n        self.mins.pop()\n        return self.items.pop()\n    def get_min(self):\n        return self.mins[-1]\n\ndef next_greater(nums):\n    res = [-1] * len(nums)\n    stack = []                                     # indexes still waiting for a bigger value\n    for i, x in enumerate(nums):\n        while stack and nums[stack[-1]] < x:\n            res[stack.pop()] = x\n        stack.append(i)\n    return res\n\nprint(is_valid(\"({[]})\"), is_valid(\"(]\"), is_valid(\"((\"))   # True False False\nm = MinStack()\nfor x in (5, 3, 7, 3):\n    m.push(x)\nprint(m.get_min()); m.pop(); print(m.get_min())              # 3 then 3\nprint(next_greater([4, 5, 2, 25]))                           # [5, 25, 25, -1]",
+                  "caption": "Valid parentheses, min stack, next greater element"
+                }
+              ]
+            },
+            {
+              "label": "Queue",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "Use a queue when you must process things in the order they were discovered. Breadth-first search, level-order traversal and rotting oranges all work this way. In Python use `collections.deque`, not a list."
+                },
+                {
+                  "t": "code",
+                  "lang": "python",
+                  "code": "from collections import deque\n\ndef binary_numbers(n):             # repo Queue problem 1: \"1\" to n in binary\n    q = deque([\"1\"])\n    out = []\n    for _ in range(n):\n        s = q.popleft()            # O(1) at the front\n        out.append(s)\n        q.append(s + \"0\")          # children are enqueued behind\n        q.append(s + \"1\")\n    return out\n\nprint(binary_numbers(5))           # ['1', '10', '11', '100', '101']\n\nq = deque([1, 2, 3])\nq.appendleft(0); q.append(4)       # both ends are O(1)\nprint(list(q), q.popleft(), q.pop())   # [0, 1, 2, 3, 4] 0 4",
+                  "caption": "deque as a queue: generate binary numbers 1 to n"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "t": "reveal",
+          "prompt": "In `next_greater`, the inner loop is a `while` inside a `for`. Why is the total cost still O(n) and not O(n^2)?",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "Every index is pushed once and popped at most once, so the inner loop does at most n pops across the entire run. Total work is about 2n steps. This 'each element enters and leaves once' argument is how you prove amortized O(n) for stack and deque patterns."
+            }
+          ],
+          "hint": "Count pushes and pops over the whole run instead of per iteration."
+        }
+      ]
+    },
+    {
+      "id": "trees",
+      "kind": "how",
+      "title": "Binary trees and BSTs",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "A **binary tree** node has up to two children. The repo lists 25 binary-tree problems (height, traversals, diameter, views, LCA, path sums) and 5 BST problems (insert, delete, LCA, inorder successor, k-th smallest). Two traversal families solve most of them:\n\n- **Depth-first** (recursion or an explicit stack): preorder, inorder, postorder.\n- **Breadth-first** (a queue): level order, views, zigzag.\n\nA **BST** adds the rule: left subtree < node < right subtree. That makes its **inorder traversal sorted**."
+        },
+        {
+          "t": "stepper",
+          "title": "Inorder traversal of a BST (left, node, right)",
+          "diagram": {
+            "direction": "TB",
+            "nodes": [
+              {
+                "id": "n8",
+                "label": "8",
+                "detail": "Root.",
+                "group": "tree"
+              },
+              {
+                "id": "n3",
+                "label": "3",
+                "detail": "Left child of 8.",
+                "group": "tree"
+              },
+              {
+                "id": "n10",
+                "label": "10",
+                "detail": "Right child of 8.",
+                "group": "tree"
+              },
+              {
+                "id": "n1",
+                "label": "1",
+                "detail": "Left child of 3.",
+                "group": "tree"
+              },
+              {
+                "id": "n6",
+                "label": "6",
+                "detail": "Right child of 3.",
+                "group": "tree"
+              }
+            ],
+            "edges": [
+              [
+                "n8",
+                "n3",
+                "left"
+              ],
+              [
+                "n8",
+                "n10",
+                "right"
+              ],
+              [
+                "n3",
+                "n1",
+                "left"
+              ],
+              [
+                "n3",
+                "n6",
+                "right"
+              ]
+            ]
+          },
+          "steps": [
+            {
+              "title": "The tree",
+              "text": "Root 8 has children 3 and 10; node 3 has children 1 and 6.",
+              "highlight": [
+                "n8",
+                "n3",
+                "n10",
+                "n1",
+                "n6"
+              ]
+            },
+            {
+              "title": "Go left to the bottom",
+              "text": "From 8 go to 3, then to 1. Node 1 has no left child, so we visit 1 first.",
+              "highlight": [
+                "n8",
+                "n3",
+                "n1"
+              ]
+            },
+            {
+              "title": "Back up",
+              "text": "After 1, visit its parent 3, then go to its right child 6 and visit it.",
+              "highlight": [
+                "n3",
+                "n6"
+              ]
+            },
+            {
+              "title": "Finish",
+              "text": "Left subtree of 8 is done, so visit 8, then its right child 10. Output: 1, 3, 6, 8, 10, which is sorted.",
+              "highlight": [
+                "n8",
+                "n10"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "from collections import deque\n\nclass TreeNode:\n    def __init__(self, val, left=None, right=None):\n        self.val, self.left, self.right = val, left, right\n\ndef bst_insert(root, val):\n    if root is None:\n        return TreeNode(val)\n    if val < root.val:\n        root.left = bst_insert(root.left, val)\n    else:\n        root.right = bst_insert(root.right, val)\n    return root\n\ndef inorder(root):                 # left, node, right\n    return inorder(root.left) + [root.val] + inorder(root.right) if root else []\n\ndef level_order(root):             # breadth-first, one list per level\n    out, q = [], deque([root] if root else [])\n    while q:\n        level = []\n        for _ in range(len(q)):\n            n = q.popleft()\n            level.append(n.val)\n            if n.left: q.append(n.left)\n            if n.right: q.append(n.right)\n        out.append(level)\n    return out\n\ndef height(root):\n    return 0 if root is None else 1 + max(height(root.left), height(root.right))\n\ndef is_valid_bst(root, lo=float(\"-inf\"), hi=float(\"inf\")):\n    if root is None:\n        return True\n    if not (lo < root.val < hi):   # every node must fit the range set by ALL ancestors\n        return False\n    return is_valid_bst(root.left, lo, root.val) and is_valid_bst(root.right, root.val, hi)\n\nroot = None\nfor v in [8, 3, 10, 1, 6]:\n    root = bst_insert(root, v)\nprint(inorder(root))               # [1, 3, 6, 8, 10]  (sorted)\nprint(level_order(root))           # [[8], [3, 10], [1, 6]]\nprint(height(root), is_valid_bst(root))   # 3 True",
+          "caption": "Insert into a BST, inorder and level-order traversal, height, and a correct BST validity check"
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "text": "Checking only `node.left.val < node.val < node.right.val` at every node does not validate a BST. In the tree 5 -> (1, 7 -> (4, None)) every parent-child pair is fine, yet 4 sits in the right subtree of 5. Pass a (lo, hi) range down, as `is_valid_bst` does.",
+          "title": "Common trap in the repo's 'Check if a Binary Tree is BST' problem"
+        }
+      ]
+    },
+    {
+      "id": "heaps",
+      "kind": "how",
+      "title": "Heaps and priority queues",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "A **heap** keeps the smallest item at index 0 of a list and restores order in O(log n) after every push or pop. Python's `heapq` is a **min-heap**; for a max-heap push negated values. The repo's five heap problems (median in a stream, top K frequent, k-th largest in a stream, sort a K-sorted array, k-th smallest in a sorted matrix) share one idea: **you only ever need the extreme of a collection, so do not sort all of it**."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import heapq\n\nh = []\nfor x in [5, 1, 8, 3]:\n    heapq.heappush(h, x)           # O(log n)\nprint(h[0])                        # 1  (peek the minimum in O(1))\nprint(heapq.heappop(h), heapq.heappop(h))   # 1 3\n\nclass KthLargest:                  # repo Heap problem 3: keep only the k largest values\n    def __init__(self, k, nums):\n        self.k, self.heap = k, []\n        for x in nums:\n            self.add(x)\n    def add(self, x):\n        heapq.heappush(self.heap, x)\n        if len(self.heap) > self.k:\n            heapq.heappop(self.heap)   # drop the smallest of the k+1\n        return self.heap[0]            # the k-th largest overall\n\nkl = KthLargest(3, [4, 5, 8, 2])\nprint(kl.add(3), kl.add(5), kl.add(10))   # 4 5 5",
+          "caption": "heapq basics and a k-th largest tracker that holds only k items"
+        },
+        {
+          "t": "expand",
+          "title": "Running median with two heaps",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "Keep the smaller half in a max-heap and the larger half in a min-heap, with sizes differing by at most one. The median is the top of the larger heap or the mean of both tops. Each insert is O(log n) and each median read is O(1)."
+            },
+            {
+              "t": "code",
+              "lang": "python",
+              "code": "import heapq\n\nclass MedianFinder:                # repo Heap problem 1: median in a stream\n    def __init__(self):\n        self.low = []              # max-heap of the smaller half (stored as negatives)\n        self.high = []             # min-heap of the larger half\n    def add(self, x):\n        heapq.heappush(self.low, -x)\n        heapq.heappush(self.high, -heapq.heappop(self.low))   # move the largest of low up\n        if len(self.high) > len(self.low):                    # keep low >= high in size\n            heapq.heappush(self.low, -heapq.heappop(self.high))\n    def median(self):\n        if len(self.low) > len(self.high):\n            return float(-self.low[0])\n        return (-self.low[0] + self.high[0]) / 2\n\nmf = MedianFinder()\nfor x in [5, 2, 8, 1]:\n    mf.add(x)\n    print(mf.median(), end=\" \")    # 5.0 3.5 5.0 3.5\nprint()"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "practice-map",
+      "kind": "example",
+      "title": "From repo problems to techniques",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Use this map to decide how to attack a problem from the repo's lists. The problems are named in the repo; the technique column is this lesson's annotation."
+        },
+        {
+          "t": "compare",
+          "title": "Repo problem to technique",
+          "columns": [
+            "Technique",
+            "Typical cost"
+          ],
+          "rows": [
+            {
+              "label": "2 Sum (Array)",
+              "cells": [
+                "Hash map of value to index",
+                "O(n) time, O(n) space"
+              ]
+            },
+            {
+              "label": "Subarray with given sum (Array)",
+              "cells": [
+                "Sliding window (non-negative) or prefix-sum map",
+                "O(n)"
+              ]
+            },
+            {
+              "label": "Reverse a linked list (LinkedList)",
+              "cells": [
+                "prev / cur / next",
+                "O(n) time, O(1) space"
+              ]
+            },
+            {
+              "label": "Detect loop (LinkedList)",
+              "cells": [
+                "Slow and fast pointers",
+                "O(n) time, O(1) space"
+              ]
+            },
+            {
+              "label": "Valid parentheses (Stack)",
+              "cells": [
+                "Stack of openers",
+                "O(n)"
+              ]
+            },
+            {
+              "label": "Rotting oranges (Queue)",
+              "cells": [
+                "Multi-source BFS with a queue",
+                "O(rows x cols)"
+              ]
+            },
+            {
+              "label": "Height, diameter (Binary Tree)",
+              "cells": [
+                "Recursion returning a value from children",
+                "O(n)"
+              ]
+            },
+            {
+              "label": "Kth smallest (BST)",
+              "cells": [
+                "Inorder traversal, stop at k",
+                "O(h + k)"
+              ]
+            },
+            {
+              "label": "Top K frequent (Heap)",
+              "cells": [
+                "Counter plus a heap of size k",
+                "O(n log k)"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "text": "Some links in `Interview_PREP/interview_room.md` do not match their labels. Binary Tree #9 and #11 are labelled InterviewBit but point to leetcode.com; BST #4 is labelled LeetCode but points to practice.geeksforgeeks.org; Array #11 labels an interviewbit.com URL as GFG; and Binary Tree #14 ('two Binary Tree are mirror image') links to a GFG page named check-mirror-in-n-ary-tree. I verified these by reading the file, not by opening the URLs.",
+          "title": "Check the repo note"
+        }
+      ]
+    },
+    {
+      "id": "mistakes",
+      "kind": "mistakes",
+      "title": "Common mistakes",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The usual errors are using a list as a queue, losing pointers while editing a linked list, validating a BST locally, and sorting when a heap would do. The interactive list covers each one."
+        }
+      ]
+    },
+    {
+      "id": "best-practices",
+      "kind": "best-practices",
+      "title": "Best practices",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "- Say the operation costs out loud before choosing a structure.\n- Use a **dummy head** for linked-list edits and test on empty, one-node and two-node lists.\n- Use `deque` for queues and `heapq` for priority queues; do not hand-roll them in production code.\n- For trees, decide whether the answer flows **down** (pass parameters) or **up** (return values).\n- Follow the repo's practice loop in `Interview_PREP/README.md`: clarify constraints, state brute force, optimise, test edge cases aloud, then give time and space complexity."
+        }
+      ]
+    },
+    {
+      "id": "advanced",
+      "kind": "advanced",
+      "title": "Going deeper",
+      "level": "advanced",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "expand",
+          "title": "Why Floyd's cycle detection works, and finding the loop start",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "If there is a loop, the fast pointer gains one node on the slow pointer per step, so it must land on it inside the loop. After they meet, the distance from the head to the loop start equals the distance from the meeting point to the loop start (going around the loop). So one pointer from the head and one from the meeting point, moving one step at a time, meet exactly at the loop start."
+            },
+            {
+              "t": "code",
+              "lang": "python",
+              "code": "class Node:\n    def __init__(self, val, next=None):\n        self.val, self.next = val, next\n\ndef cycle_start(head):\n    slow = fast = head\n    while fast and fast.next:\n        slow, fast = slow.next, fast.next.next\n        if slow is fast:               # they met inside the loop\n            p = head\n            while p is not slow:       # walk from head and from the meeting point\n                p, slow = p.next, slow.next\n            return p                   # one step at a time: they meet at the loop start\n    return None\n\na, b, c, d = Node(1), Node(2), Node(3), Node(4)\na.next, b.next, c.next, d.next = b, c, d, b    # 4 points back to 2\nprint(cycle_start(a).val, cycle_start(Node(9)))   # 2 None"
+            }
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "Sliding window maximum with a monotonic deque",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "Keep a deque of indexes whose values decrease from front to back. Before pushing a new index, pop smaller values from the back, because they can never be a maximum while the new value is in the window. The front is always the current maximum. Each index enters and leaves once, so the cost is O(n)."
+            },
+            {
+              "t": "code",
+              "lang": "python",
+              "code": "from collections import deque\n\ndef max_sliding_window(nums, k):   # repo Queue problem 5\n    dq, out = deque(), []          # dq holds indexes; their values decrease front to back\n    for i, x in enumerate(nums):\n        while dq and nums[dq[-1]] <= x:\n            dq.pop()               # smaller values can never be a window maximum again\n        dq.append(i)\n        if dq[0] <= i - k:\n            dq.popleft()           # front index slid out of the window\n        if i >= k - 1:\n            out.append(nums[dq[0]])\n    return out\n\nprint(max_sliding_window([1, 3, -1, -3, 5, 3, 6, 7], 3))   # [3, 3, 5, 5, 6, 7]"
+            }
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "Balanced trees and heap build cost",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "A plain BST built from sorted input becomes a chain of height n, so search is O(n). Self-balancing trees (AVL, red-black) keep h = O(log n) with rotations. Separately, `heapq.heapify` builds a heap in O(n), not O(n log n), because most nodes sit near the bottom and sift down only a short way."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "related",
+      "kind": "related",
+      "title": "Related topics",
+      "level": "beginner",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Sorting and binary search build on arrays; heap sort uses the heap from this lesson. Dynamic programming, the next topic, usually stores its table in arrays and recurses over trees or sequences. *Python for Interviews* covers the language features (`deque`, `heapq`, `Counter`) used here."
+        }
+      ]
+    }
+  ],
+  "mistakes": [
+    {
+      "id": "m1",
+      "title": "Using a list as a queue",
+      "wrong": "`jobs.pop(0)` is fine for a queue.",
+      "why": "`pop(0)` shifts every remaining element, so it is O(n) per call and O(n^2) to drain n items.",
+      "fix": "Use `collections.deque` and `popleft()` for O(1) removals from the front."
+    },
+    {
+      "id": "m2",
+      "title": "Overwriting a pointer before saving it",
+      "wrong": "`cur.next = prev` first, then `cur = cur.next` when reversing a list.",
+      "why": "After the first assignment `cur.next` is `prev`, so you walk backwards and lose the rest of the list.",
+      "fix": "Save `nxt = cur.next` first, flip the link, then move prev and cur."
+    },
+    {
+      "id": "m3",
+      "title": "Validating a BST by comparing only parent and child",
+      "wrong": "If every node is between its direct children, the tree is a BST.",
+      "why": "A value deep in the right subtree can still be smaller than a distant ancestor.",
+      "fix": "Carry a (lo, hi) range down the recursion, or check that inorder output is strictly increasing."
+    },
+    {
+      "id": "m4",
+      "title": "Sorting everything for a top-k question",
+      "wrong": "Sort the whole array and take the last k items.",
+      "why": "That is O(n log n) and needs all data in memory; it cannot work on a stream.",
+      "fix": "Keep a min-heap of size k: O(n log k) time and O(k) space."
+    },
+    {
+      "id": "m5",
+      "title": "Assuming BST operations are always O(log n)",
+      "wrong": "A BST gives O(log n) search.",
+      "why": "Insertions in sorted order build a chain, so operations degrade to O(n).",
+      "fix": "State the cost as O(h), and mention balanced trees when the input order is unknown."
+    }
+  ],
+  "quiz": [
+    {
+      "id": "q1",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "In Python, `my_list.pop(0)` on a list of n items takes O(n) time.",
+      "answer": true,
+      "explain": "Removing the first element shifts every remaining element one position left, so the cost grows with n.",
+      "hint": "What happens to the other elements?"
+    },
+    {
+      "id": "q2",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "An editor needs an undo feature that always reverses the most recent action first. Which structure fits?",
+      "options": [
+        "Queue",
+        "Stack",
+        "Min-heap",
+        "Binary search tree"
+      ],
+      "answer": 1,
+      "explain": "Undo needs last-in-first-out order, which is exactly a stack.",
+      "wrong": {
+        "0": "A queue removes the oldest action first, which is the opposite of undo.",
+        "2": "A heap removes the smallest priority, not the most recent item.",
+        "3": "A BST orders by key, not by time of insertion."
+      },
+      "hint": "Which structure removes the newest item first?"
+    },
+    {
+      "id": "q3",
+      "type": "mcq",
+      "kind": "code",
+      "difficulty": 2,
+      "prompt": "What does this code print?",
+      "code": {
+        "lang": "python",
+        "code": "import heapq\nh = []\nfor x in [5, 1, 8, 3]:\n    heapq.heappush(h, x)\nprint(heapq.heappop(h), heapq.heappop(h), h[0])"
+      },
+      "options": [
+        "1 3 5",
+        "8 5 3",
+        "1 3 8",
+        "5 1 3"
+      ],
+      "answer": 0,
+      "explain": "The two pops return the smallest items, 1 and then 3. The heap then holds 5 and 8, and `h[0]` is the smaller of them, 5. Arguments are evaluated left to right, so the output is `1 3 5`.",
+      "wrong": {
+        "1": "That would be a max-heap order; heapq is a min-heap.",
+        "2": "After removing 1 and 3 the smallest remaining item is 5, not 8.",
+        "3": "heappop does not return items in insertion order."
+      },
+      "hint": "heappop always returns the smallest item."
+    },
+    {
+      "id": "q4",
+      "type": "mcq",
+      "kind": "debug",
+      "difficulty": 2,
+      "prompt": "This function should reverse a singly linked list but returns a list with only one node. What is the bug?",
+      "code": {
+        "lang": "python",
+        "code": "def reverse(head):\n    prev = None\n    cur = head\n    while cur:\n        cur.next = prev\n        prev = cur\n        cur = cur.next\n    return prev"
+      },
+      "options": [
+        "The loop should be `while cur.next:`",
+        "`prev` should start as `head`",
+        "It should return `cur` instead of `prev`",
+        "`cur.next` is overwritten before it is saved, so the traversal cannot continue"
+      ],
+      "answer": 3,
+      "explain": "`cur.next = prev` overwrites the only link to the rest of the list. The next line then sets `cur = cur.next`, which is `prev`, so the loop ends. Save `nxt = cur.next` before flipping and move with `cur = nxt`.",
+      "wrong": {
+        "0": "That would skip the last node and still lose the link.",
+        "1": "prev must start as None so the old head becomes the tail.",
+        "2": "cur is None when the loop ends; prev is the new head."
+      },
+      "hint": "Trace the first loop iteration and see where cur ends up."
+    },
+    {
+      "id": "q5",
+      "type": "multi",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "Select all true statements about a binary search tree.",
+      "options": [
+        "Inorder traversal visits the keys in sorted order",
+        "Search is O(log n) when the tree is balanced",
+        "Inserting keys in sorted order always produces a balanced tree",
+        "Preorder traversal visits the keys in sorted order"
+      ],
+      "answer": [
+        0,
+        1
+      ],
+      "explain": "Inorder traversal of a BST is sorted, and balanced search is O(log n). Sorted-order insertion creates a chain, and preorder is not sorted.",
+      "wrong": {
+        "2": "Sorted insertion makes every new key the right child of the previous one, a chain of height n.",
+        "3": "Preorder visits the node before its children, so the root comes first, which is not sorted order."
+      },
+      "hint": "Think about both the BST rule and the shape of the tree."
+    },
+    {
+      "id": "q6",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 2,
+      "prompt": "A service receives a stream of millions of scores and must always report the 3 highest so far, using minimal memory. What do you use?",
+      "options": [
+        "Append everything to a list and sort on each query",
+        "A max-heap of all scores",
+        "A min-heap capped at size 3",
+        "A stack that keeps the latest 3 scores"
+      ],
+      "answer": 2,
+      "explain": "A min-heap capped at size 3 stores only the 3 largest; its root is the smallest of them, so any new score only needs comparing with the root. Cost is O(log 3) per score and O(3) memory.",
+      "wrong": {
+        "0": "Sorting repeatedly is O(n log n) per query and stores everything.",
+        "1": "A max-heap of all scores keeps all of them, so memory grows with the stream.",
+        "3": "A stack keeps the latest scores, not the highest."
+      },
+      "hint": "You only need the extreme few, never the full order."
+    },
+    {
+      "id": "q7",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 3,
+      "prompt": "`heapq.heapify(lst)` on n items takes O(n log n) time.",
+      "answer": false,
+      "explain": "heapify builds the heap bottom-up in O(n). Pushing the items one by one would be O(n log n), but heapify is faster because most nodes sift down only a short distance.",
+      "hint": "Compare heapify with n separate heappush calls."
+    },
+    {
+      "id": "q8",
+      "type": "short",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "Which standard-library class gives O(1) appends and pops at both ends of a sequence?",
+      "accept": [
+        "deque"
+      ],
+      "modelAnswer": "collections.deque",
+      "explain": "`collections.deque` is a double-ended queue implemented for O(1) operations at either end.",
+      "hint": "It lives in the collections module."
+    },
+    {
+      "id": "q9",
+      "type": "mcq",
+      "kind": "debug",
+      "difficulty": 3,
+      "prompt": "A function validates a BST by checking, at each node, `left.val < node.val < right.val` for existing children. Which tree does it wrongly accept?",
+      "code": {
+        "lang": "python",
+        "code": "def looks_valid(n):\n    if n is None:\n        return True\n    if n.left and n.left.val >= n.val:\n        return False\n    if n.right and n.right.val <= n.val:\n        return False\n    return looks_valid(n.left) and looks_valid(n.right)"
+      },
+      "options": [
+        "A tree with a single node",
+        "A tree where every left child is smaller and every right child larger, with a balanced shape",
+        "A tree with only left children in decreasing order",
+        "Root 5 with left child 1 and right child 7, where 7 has a left child 4"
+      ],
+      "answer": 3,
+      "explain": "The tree 5 -> (left 1, right 7 with left child 4) passes every local check, but 4 is in the right subtree of 5 and is smaller than 5. Only a range check catches it.",
+      "wrong": {
+        "0": "A single node is a valid BST and is accepted correctly.",
+        "1": "A valid BST would pass; the question asks about a wrongly accepted one.",
+        "2": "A left chain with decreasing values is a valid BST and is accepted correctly."
+      },
+      "hint": "The mistake is that a node must obey ALL ancestors."
+    },
+    {
+      "id": "q10",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 3,
+      "prompt": "You must detect whether a singly linked list has a cycle while using O(1) extra memory. Which approach satisfies this?",
+      "options": [
+        "Store every visited node in a hash set",
+        "Slow and fast pointers moving at different speeds",
+        "Reverse the list and compare it to the original",
+        "Sort the node values and look for duplicates"
+      ],
+      "answer": 1,
+      "explain": "Floyd's algorithm moves a slow pointer one step and a fast pointer two steps; if there is a cycle they must meet. It uses two pointers, so O(1) space.",
+      "wrong": {
+        "0": "A visited set works but uses O(n) extra memory.",
+        "2": "Reversing and comparing does not detect cycles and the reversal would loop forever on a cycle.",
+        "3": "Duplicate values are not cycles, and sorting needs O(n) memory."
+      },
+      "hint": "A set of visited nodes costs O(n) memory."
+    }
+  ],
+  "exercises": [
+    {
+      "id": "e1",
+      "title": "Valid parentheses",
+      "difficulty": 1,
+      "kind": "implementation",
+      "objective": "Use a stack to check bracket matching.",
+      "concepts": [
+        "stack",
+        "strings"
+      ],
+      "statement": "Repo Stack problem 1. Implement `is_valid(s)` for strings made of `()[]{}`. Return True only if every bracket is closed by the same type in the correct order.",
+      "starter": {
+        "lang": "python",
+        "code": "def is_valid(s):\n    pass\n\nassert is_valid('({[]})')\nassert is_valid('')\nassert not is_valid('(]')\nassert not is_valid('((')\nassert not is_valid(')')"
+      },
+      "hints": [
+        "Push openers; what must the top of the stack be when you see a closer?",
+        "Handle a closer when the stack is empty.",
+        "At the end the stack must be empty."
+      ],
+      "expected": "The asserts pass.",
+      "checklist": [
+        "Handles an empty string",
+        "Rejects `(]` and `(`",
+        "Rejects a closer with nothing to match",
+        "Runs in O(n)"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "def is_valid(s):\n    pairs = {')': '(', ']': '[', '}': '{'}\n    stack = []\n    for ch in s:\n        if ch in '([{':\n            stack.append(ch)\n        elif not stack or stack.pop() != pairs[ch]:\n            return False\n    return not stack\n\nassert is_valid('({[]})')\nassert is_valid('')\nassert not is_valid('(]')\nassert not is_valid('((')\nassert not is_valid(')')\nprint('ok')"
+        }
+      ],
+      "explanation": "Each closer must match the most recent unmatched opener, which is the top of the stack. An empty stack at a closer or leftover openers at the end mean the string is invalid.",
+      "extra": "Return the length of the longest valid parentheses substring (repo Stack problem 2)."
+    },
+    {
+      "id": "e2",
+      "title": "Fix the head-removal bug",
+      "difficulty": 2,
+      "kind": "debug",
+      "objective": "Find and fix a pointer bug using a dummy node.",
+      "concepts": [
+        "linked list",
+        "dummy head",
+        "two pointers"
+      ],
+      "statement": "Repo LinkedList problem 2 is 'Remove n-th node from end'. This version fails when the node to remove is the head, for example `[1, 2]` with n = 2, or `[1]` with n = 1. Fix it.",
+      "starter": {
+        "lang": "python",
+        "code": "class Node:\n    def __init__(self, val, next=None):\n        self.val, self.next = val, next\n\ndef remove_nth_from_end(head, n):\n    fast = slow = head\n    for _ in range(n):\n        fast = fast.next\n    while fast and fast.next:\n        fast = fast.next\n        slow = slow.next\n    slow.next = slow.next.next      # breaks when the head must be removed\n    return head"
+      },
+      "hints": [
+        "Where does `slow` stop when n equals the list length?",
+        "What does `slow.next` point to if slow is the last node of the list?",
+        "A dummy node before the head means the node before the target always exists."
+      ],
+      "expected": "`to_list(remove_nth_from_end(from_list(x), n))` equals the list with the n-th item from the end removed, including the head cases.",
+      "checklist": [
+        "Works when removing the head",
+        "Works for a one-node list",
+        "Uses one pass",
+        "Uses O(1) extra space"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "class Node:\n    def __init__(self, val, next=None):\n        self.val, self.next = val, next\n\ndef from_list(values):\n    dummy = tail = Node(0)\n    for v in values:\n        tail.next = Node(v)\n        tail = tail.next\n    return dummy.next\n\ndef to_list(head):\n    out = []\n    while head:\n        out.append(head.val)\n        head = head.next\n    return out\n\ndef remove_nth_from_end(head, n):\n    dummy = Node(0, head)          # fix: dummy node before the head\n    fast = slow = dummy\n    for _ in range(n):\n        fast = fast.next           # fast starts n nodes ahead\n    while fast.next:\n        fast = fast.next\n        slow = slow.next           # slow stops just before the target\n    slow.next = slow.next.next\n    return dummy.next\n\nassert to_list(remove_nth_from_end(from_list([1, 2, 3, 4, 5]), 2)) == [1, 2, 3, 5]\nassert to_list(remove_nth_from_end(from_list([1, 2]), 2)) == [2]\nassert to_list(remove_nth_from_end(from_list([1]), 1)) == []\nprint('ok')"
+        }
+      ],
+      "explanation": "Without a dummy node, `slow` stops on the target, so you have no pointer to the node before it, and removing the head needs a special case. A dummy node guarantees a predecessor exists for every position.",
+      "extra": "Do the same task by first computing the length. Compare the number of passes."
+    },
+    {
+      "id": "e3",
+      "title": "Choose the structure",
+      "difficulty": 2,
+      "kind": "scenario",
+      "objective": "Justify a structure from requirements.",
+      "concepts": [
+        "structure choice",
+        "complexity"
+      ],
+      "statement": "For each requirement name the structure and the cost that makes it right:\n\n1. Process print jobs in arrival order.\n2. Check whether a username is already taken (millions of names).\n3. Always serve the support ticket with the highest priority next.\n4. Reverse a string character by character.",
+      "hints": [
+        "Which end do items leave from?",
+        "Which operation must be O(1)?",
+        "Is it order of arrival or order of priority?"
+      ],
+      "expected": "Four short answers with a cost for each.",
+      "checklist": [
+        "Each answer names a structure",
+        "Each answer states the operation cost that justified it",
+        "I explained why the obvious alternative is worse"
+      ],
+      "solution": [
+        {
+          "t": "md",
+          "text": "1. **Queue** (`deque`): FIFO, O(1) enqueue and dequeue; a list's `pop(0)` would be O(n).\n2. **Hash set**: O(1) average membership; a list scan is O(n) per check. (A hash set is the only structure here that is not in the repo's lists.)\n3. **Heap / priority queue** (`heapq`): O(log n) push and pop, O(1) peek; sorting after every insert is O(n log n).\n4. **Stack**: push each character then pop them all, giving LIFO order (in Python `s[::-1]` is simpler)."
+        }
+      ],
+      "explanation": "Each pick follows from the access pattern: order of arrival (queue), key lookup (hash set), priority (heap), most recent first (stack).",
+      "extra": "Which structure would you choose for 'the 10 most recent searches without duplicates'?"
+    },
+    {
+      "id": "e4",
+      "title": "Design a running median",
+      "difficulty": 3,
+      "kind": "design",
+      "objective": "Combine two heaps to maintain a median in O(log n) per insert.",
+      "concepts": [
+        "heap",
+        "median",
+        "design"
+      ],
+      "statement": "Repo Heap problem 1. Design a class with `add(x)` and `median()` that handles a stream. State the invariant that makes `median()` O(1). Then implement and test it against a sorted-list reference.",
+      "hints": [
+        "Split the data into a smaller half and a larger half.",
+        "The tops of the two halves are the middle elements.",
+        "Python has only a min-heap; how do you get a max-heap?"
+      ],
+      "expected": "A `MedianFinder` whose output equals the median of a sorted copy after every insert.",
+      "checklist": [
+        "Two heaps with sizes differing by at most one",
+        "Max-heap simulated with negated values",
+        "`median()` handles odd and even counts",
+        "Tested against sorted()"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import heapq\nimport random\n\nclass MedianFinder:\n    def __init__(self):\n        self.low = []    # max-heap (negated) of the smaller half\n        self.high = []   # min-heap of the larger half\n    def add(self, x):\n        heapq.heappush(self.low, -x)\n        heapq.heappush(self.high, -heapq.heappop(self.low))\n        if len(self.high) > len(self.low):\n            heapq.heappush(self.low, -heapq.heappop(self.high))\n    def median(self):\n        if len(self.low) > len(self.high):\n            return float(-self.low[0])\n        return (-self.low[0] + self.high[0]) / 2\n\nfor _ in range(300):\n    data = [random.randrange(100) for _ in range(random.randrange(1, 20))]\n    mf = MedianFinder()\n    for i, x in enumerate(data):\n        mf.add(x)\n        s = sorted(data[:i + 1])\n        n = len(s)\n        want = float(s[n // 2]) if n % 2 else (s[n // 2 - 1] + s[n // 2]) / 2\n        assert mf.median() == want\nprint('ok')"
+        }
+      ],
+      "explanation": "The invariant is: every item in `low` is <= every item in `high`, and len(low) is len(high) or len(high) + 1. Pushing through both heaps preserves the first rule, and the rebalance step preserves the second.",
+      "extra": "How would you change the design to support removing an old value (sliding-window median)?"
+    }
+  ],
+  "interview": [
+    {
+      "id": "i1",
+      "level": 1,
+      "type": "conceptual",
+      "question": "Compare an array and a linked list. When would you pick each?",
+      "hint": "Think about indexing, inserting and memory layout.",
+      "answer": "**Array (Python list):** O(1) access by index, amortized O(1) append, O(n) insert or delete in the middle, contiguous memory that is cache-friendly.\n\n**Linked list:** O(n) access, O(1) insert or delete once you hold the node, extra memory per pointer, poor cache locality.\n\nPick an array by default. Pick a linked list when you do many splices at known positions (for example an LRU cache's doubly linked list) and do not need indexing.",
+      "keyPoints": [
+        "Indexing cost",
+        "Insert and delete cost",
+        "Memory and cache locality",
+        "A concrete use for each"
+      ],
+      "commonWrong": [
+        {
+          "answer": "A linked list is always faster for insertion.",
+          "why": "It is O(1) only if you already have the node; finding the position is O(n)."
+        }
+      ],
+      "followups": [
+        {
+          "q": "Why is append to a Python list O(1) amortized?",
+          "a": "The list over-allocates capacity, so most appends write into free space; an occasional resize copies n items, but averaged over many appends the cost per append is constant."
+        },
+        {
+          "q": "Why is a linked list slower than an array in practice even for sequential scans?",
+          "a": "Nodes are scattered in memory, so the CPU cache is used badly, and every step follows a pointer."
+        }
+      ]
+    },
+    {
+      "id": "i2",
+      "level": 1,
+      "type": "coding",
+      "question": "Given a string of brackets `()[]{}`, decide whether it is valid.",
+      "hint": "What should the most recently opened bracket match?",
+      "answer": "Use a stack.\n\n```python\ndef is_valid(s):\n    pairs = {')': '(', ']': '[', '}': '{'}\n    stack = []\n    for ch in s:\n        if ch in '([{':\n            stack.append(ch)\n        elif not stack or stack.pop() != pairs[ch]:\n            return False\n    return not stack\n```\nO(n) time and O(n) space. Edge cases: empty string, only closers, leftover openers.",
+      "keyPoints": [
+        "Stack of open brackets",
+        "Check the top on each closer",
+        "Empty stack at the end",
+        "Edge cases named"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Count the number of each bracket type and compare.",
+          "why": "Counts cannot detect wrong order such as `([)]`."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What changes if the string can contain other characters?",
+          "a": "Ignore characters that are not brackets."
+        }
+      ]
+    },
+    {
+      "id": "i3",
+      "level": 2,
+      "type": "coding",
+      "question": "Reverse a singly linked list, iteratively and then recursively. What are the complexities?",
+      "hint": "Save the next pointer before overwriting it.",
+      "answer": "Iterative: keep `prev`, `cur`, `nxt`; flip `cur.next = prev` and advance. O(n) time, O(1) space.\n\n```python\ndef reverse_rec(head):\n    if head is None or head.next is None:\n        return head\n    new_head = reverse_rec(head.next)\n    head.next.next = head   # make the next node point back\n    head.next = None\n    return new_head\n```\nRecursive: O(n) time, O(n) space for the call stack, which can hit the recursion limit on long lists.",
+      "keyPoints": [
+        "Save next before flipping",
+        "Return prev as the new head",
+        "Iterative is O(1) space",
+        "Recursive uses O(n) stack"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Swap the values in the nodes instead of re-linking.",
+          "why": "That needs random access to the far end, which a singly linked list lacks."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How would you reverse in groups of k (repo LinkedList problem 7)?",
+          "a": "Reverse each block of k nodes with the same loop, connect the tail of the previous block to the new block head, and leave a final block shorter than k as is."
+        },
+        {
+          "q": "Why prefer the iterative version in Python?",
+          "a": "It avoids the recursion limit and the O(n) stack."
+        }
+      ]
+    },
+    {
+      "id": "i4",
+      "level": 2,
+      "type": "scenario",
+      "question": "How do you detect a cycle in a linked list, and how do you find where it starts?",
+      "hint": "Two pointers, different speeds.",
+      "answer": "Floyd's tortoise and hare: slow moves one step, fast moves two. If they meet, there is a cycle; if fast reaches None, there is not. To find the start, reset one pointer to the head and advance both one step at a time from the head and the meeting point; they meet at the loop start. O(n) time, O(1) space, compared with O(n) space for a visited set.",
+      "keyPoints": [
+        "Slow and fast pointers",
+        "Meeting proves a cycle",
+        "Reset-to-head trick for the start",
+        "O(1) space"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Mark visited nodes by modifying them.",
+          "why": "It mutates the input and still needs a field per node."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How do you find the loop's length (repo LinkedList problem 9)?",
+          "a": "After the pointers meet, keep one fixed and move the other until it returns to the meeting node, counting steps."
+        },
+        {
+          "q": "Why must they meet?",
+          "a": "Inside the loop fast gains exactly one node per step on slow, so the gap shrinks by one each step and reaches zero."
+        }
+      ]
+    },
+    {
+      "id": "i5",
+      "level": 2,
+      "type": "conceptual",
+      "question": "How do you check whether a binary tree is a valid BST?",
+      "hint": "What range must each node respect?",
+      "answer": "Pass the allowed range down: the root can be anything, the left subtree must stay below the root, and the right subtree above it, narrowing (lo, hi) as you go. O(n) time and O(h) stack space. Alternatively run an inorder traversal and check that values are strictly increasing.\n\nA check that compares only a node with its direct children is wrong because a deep node can violate an ancestor.",
+      "keyPoints": [
+        "Range check from all ancestors",
+        "Or inorder strictly increasing",
+        "O(n) time, O(h) space",
+        "Mention duplicates policy"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Compare each node with its left and right child.",
+          "why": "This misses violations deeper in the tree."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How would you handle duplicates?",
+          "a": "Decide the rule (for example duplicates go right) and make the bounds inclusive on that side only."
+        },
+        {
+          "q": "What is the cost of search in a BST?",
+          "a": "O(h): O(log n) if balanced, O(n) for a chain."
+        }
+      ]
+    },
+    {
+      "id": "i6",
+      "level": 3,
+      "type": "scenario",
+      "question": "Support `add(x)` and `median()` over a stream of numbers. Target O(log n) add and O(1) median.",
+      "hint": "You only need the middle one or two elements.",
+      "answer": "Use two heaps: a max-heap for the smaller half and a min-heap for the larger half, with sizes differing by at most one. Add to the max-heap, move its top to the min-heap, and rebalance. The median is the larger heap's top or the average of both tops. This is the repo's Heap problem 1; code is in the lesson and exercise 4.",
+      "keyPoints": [
+        "Two heaps for two halves",
+        "Invariant on sizes",
+        "O(log n) add, O(1) median",
+        "Max-heap via negation in Python"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Keep a sorted list and insert with bisect.",
+          "why": "Insertion into a list is still O(n) because elements shift."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How do you support deleting an arbitrary old element?",
+          "a": "Use lazy deletion: record removals in a hash map and discard stale tops when they surface, keeping separate logical sizes."
+        },
+        {
+          "q": "What if the values are small integers in a known range?",
+          "a": "A counting array with a pointer to the median can be O(1) per update."
+        }
+      ]
+    },
+    {
+      "id": "i7",
+      "level": 3,
+      "type": "debugging",
+      "question": "Your sliding-window-maximum solution is O(n*k) and times out. What is the fix?",
+      "hint": "What values can never be the maximum again?",
+      "answer": "Use a monotonic decreasing deque of indexes. Before appending index i, pop smaller values from the back; pop the front when it falls out of the window; the front is the maximum. Each index is pushed and popped at most once, so the cost is O(n). A heap with lazy deletion also works at O(n log n).",
+      "keyPoints": [
+        "Monotonic deque of indexes",
+        "Pop smaller values from the back",
+        "Drop expired indexes from the front",
+        "Amortized O(n)"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Use max() on each window.",
+          "why": "That is O(k) per window and O(n*k) overall, the version that timed out."
+        }
+      ],
+      "followups": [
+        {
+          "q": "Why store indexes and not values?",
+          "a": "You need the index to know when an item leaves the window."
+        }
+      ]
+    }
+  ],
+  "flashcards": [
+    {
+      "id": "f1",
+      "kind": "concept",
+      "front": "Cost of `list.pop(0)` and the fix?",
+      "back": "O(n), because every element shifts. Use `collections.deque.popleft()` for O(1)."
+    },
+    {
+      "id": "f2",
+      "kind": "definition",
+      "front": "Stack",
+      "back": "A LIFO collection: push and pop at one end. Used for matching, undo, and next-greater-element problems."
+    },
+    {
+      "id": "f3",
+      "kind": "definition",
+      "front": "Queue",
+      "back": "A FIFO collection. In Python use `collections.deque`. Drives breadth-first traversal."
+    },
+    {
+      "id": "f4",
+      "kind": "concept",
+      "front": "Three habits for linked-list problems",
+      "back": "Dummy head, prev/cur/next (save next before flipping), slow and fast pointers."
+    },
+    {
+      "id": "f5",
+      "kind": "concept",
+      "front": "Floyd's cycle detection in one line",
+      "back": "Slow moves 1, fast moves 2; they meet iff there is a cycle. O(n) time, O(1) space."
+    },
+    {
+      "id": "f6",
+      "kind": "concept",
+      "front": "BST property and inorder",
+      "back": "Left < node < right for every node; inorder traversal yields sorted order."
+    },
+    {
+      "id": "f7",
+      "kind": "concept",
+      "front": "Correct BST validity check",
+      "back": "Carry a (lo, hi) range from all ancestors, or check inorder is strictly increasing."
+    },
+    {
+      "id": "f8",
+      "kind": "concept",
+      "front": "Cost of BST operations",
+      "back": "O(h): O(log n) when balanced, O(n) when the tree is a chain."
+    },
+    {
+      "id": "f9",
+      "kind": "concept",
+      "front": "heapq basics",
+      "back": "Min-heap on a list. push and pop O(log n), peek h[0] O(1), heapify O(n). Negate values for a max-heap."
+    },
+    {
+      "id": "f10",
+      "kind": "concept",
+      "front": "Top-k pattern",
+      "back": "Keep a min-heap of size k: O(n log k) time, O(k) space, works on streams."
+    }
+  ]
+}

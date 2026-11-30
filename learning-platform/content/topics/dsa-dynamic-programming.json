@@ -1,0 +1,1266 @@
+{
+  "id": "dsa-dynamic-programming",
+  "summary": "Dynamic programming turns exponential recursion into polynomial time by remembering subproblem answers: Fibonacci, LCS, coin change, edit distance, LIS, plus Kadane-style subarray problems.",
+  "minutes": 55,
+  "tags": [
+    "dynamic programming",
+    "memoization",
+    "tabulation",
+    "LCS",
+    "knapsack",
+    "subarray",
+    "kadane"
+  ],
+  "sources": [
+    {
+      "path": "DS_ALGO/README.md",
+      "note": "Dynamic Programming (Fibonacci, LCS, coin change, edit distance, LIS), Subarray (max subarray, max product) and the Competitive Programming section"
+    },
+    {
+      "path": "Interview_PREP/interview_room.md",
+      "note": "The 24-problem Dynamic Programming list"
+    }
+  ],
+  "recap": {
+    "summary": "Dynamic programming is recursion plus remembering results. It applies when a problem has overlapping subproblems and optimal substructure. You can solve it top-down with memoization or bottom-up with a table, and then often shrink the table to save memory.",
+    "keyPoints": [
+      "The repo's one-line definition: dynamic programming is recursion plus optimization (caching).",
+      "Define the state in words, write the recurrence, set base cases, pick an evaluation order, then identify the answer cell.",
+      "Memoization is top-down and computes only needed states; tabulation is bottom-up and avoids recursion depth limits.",
+      "LCS and edit distance fill an (n+1) x (m+1) table in O(n*m) time; LCS of AGGTAB and GXTXAYB is 4.",
+      "Coin change: coins in the outer loop counts combinations; amounts in the outer loop counts ordered sequences.",
+      "LIS is O(n^2) with 'best ending at i' and O(n log n) with a tails array and binary search.",
+      "Kadane's algorithm: extend the current run or start fresh; track both max and min for the product version.",
+      "In Python never use `if not memo[i]` as a cache check, because a legitimate stored 0 looks like 'not computed'."
+    ],
+    "definitions": [
+      {
+        "term": "Overlapping subproblems",
+        "meaning": "The same smaller problem is needed again and again, so caching its answer saves work."
+      },
+      {
+        "term": "Optimal substructure",
+        "meaning": "The best answer to the whole problem can be built from the best answers to its subproblems."
+      },
+      {
+        "term": "Memoization",
+        "meaning": "Top-down DP: write the natural recursion and cache each result the first time it is computed."
+      },
+      {
+        "term": "Tabulation",
+        "meaning": "Bottom-up DP: fill a table from the smallest subproblems upward in an order that respects dependencies."
+      },
+      {
+        "term": "State",
+        "meaning": "The minimum set of parameters that identifies a subproblem, for example (i, j) for 'LCS of the first i and first j characters'."
+      }
+    ]
+  },
+  "sections": [
+    {
+      "id": "intro",
+      "kind": "intro",
+      "title": "What dynamic programming is",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The repo's `DS_ALGO/README.md` states it in one line: *Dynamic Programming is nothing but recursion + optimization*. It names two methods: **memoization** (top to bottom) and **tabulation** (bottom to up).\n\nThe notes work through Fibonacci, Longest Common Subsequence, Coin Change, Edit Distance and Longest Increasing Subsequence, then a Subarray section (maximum subarray and maximum product subarray). `Interview_PREP/interview_room.md` lists 24 DP interview problems from Climbing Stairs to Palindrome Partitioning."
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "text": "The repo's `## Back Tracking` heading in `DS_ALGO/README.md` is empty: it has no content under it. This lesson mentions backtracking only to contrast it with DP.",
+          "title": "Repo note"
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "text": "I ran every DP and subarray snippet in the repo notes. The README's stated outputs are right (LCS of AGGTAB and GXTXAYB is 4, coin change of [1,2,3] for 5 is 5 ways, LIS of the example is 5). But several implementations have real bugs, flagged in warning callouts below. The code blocks in this lesson are corrected versions and were all executed.",
+          "title": "Read the repo code with care"
+        }
+      ]
+    },
+    {
+      "id": "why",
+      "kind": "why",
+      "title": "Why it matters",
+      "level": "beginner",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Many optimisation and counting problems have a simple recursive definition that is exponentially slow, because it solves the same sub-question many times. DP removes that repetition.\n\n- **Interviews:** DP is the classic 'hard round' topic; the repo lists 24 problems.\n- **Real systems:** diff tools (edit distance, LCS), spell checkers, route and resource planning, and text alignment all use it.\n- **Thinking skill:** it forces you to define a state precisely, which is useful in any design problem."
+        },
+        {
+          "t": "reveal",
+          "prompt": "`fib(n) = fib(n-1) + fib(n-2)` written recursively takes about 1.6^n calls. If fib(40) takes a second, roughly how long would fib(80) take?",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "The growth factor is about 1.6 per extra n, so adding 40 multiplies the time by about 1.6^40, which is roughly 230 million. One second becomes years. With memoization the same call is 80 additions. That gap is the entire point of DP."
+            }
+          ],
+          "hint": "Each +1 in n multiplies the work by about 1.6. How many times do you apply that?"
+        }
+      ]
+    },
+    {
+      "id": "when",
+      "kind": "concepts",
+      "title": "When does DP apply?",
+      "level": "beginner",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Two properties together signal DP:\n\n1. **Overlapping subproblems:** the recursion revisits the same arguments.\n2. **Optimal substructure:** the best answer is made from best sub-answers.\n\nIf subproblems do not overlap (merge sort), plain divide and conquer is enough. If you must list every solution rather than count or optimise (all permutations), you want backtracking, which DP cannot make faster."
+        },
+        {
+          "t": "diagram",
+          "title": "Fibonacci call tree for fib(4): repeated work",
+          "direction": "TB",
+          "nodes": [
+            {
+              "id": "f4",
+              "label": "fib(4)",
+              "detail": "The original question.",
+              "group": "root"
+            },
+            {
+              "id": "f3",
+              "label": "fib(3)",
+              "detail": "Needs fib(2) and fib(1).",
+              "group": "call"
+            },
+            {
+              "id": "f2r",
+              "label": "fib(2)",
+              "detail": "Computed here as the right child of fib(4).",
+              "group": "repeat"
+            },
+            {
+              "id": "f2l",
+              "label": "fib(2)",
+              "detail": "Computed again under fib(3): the same subproblem, repeated work.",
+              "group": "repeat"
+            },
+            {
+              "id": "f1",
+              "label": "fib(1)",
+              "detail": "Base case, returns 1.",
+              "group": "base"
+            },
+            {
+              "id": "f1b",
+              "label": "fib(1)",
+              "detail": "Another base case; its own copy in the tree.",
+              "group": "base"
+            }
+          ],
+          "edges": [
+            [
+              "f4",
+              "f3"
+            ],
+            [
+              "f4",
+              "f2r"
+            ],
+            [
+              "f3",
+              "f2l"
+            ],
+            [
+              "f3",
+              "f1"
+            ],
+            [
+              "f2r",
+              "f1b"
+            ]
+          ],
+          "caption": "fib(2) appears twice. For larger n the repeats multiply, which is why the plain recursion is exponential."
+        },
+        {
+          "t": "compare",
+          "title": "Memoization versus tabulation",
+          "columns": [
+            "Memoization (top-down)",
+            "Tabulation (bottom-up)"
+          ],
+          "rows": [
+            {
+              "label": "Style",
+              "cells": [
+                "Natural recursion plus a cache",
+                "Loops that fill a table in order"
+              ]
+            },
+            {
+              "label": "Work done",
+              "cells": [
+                "Only the states the answer needs",
+                "Every state in the table"
+              ]
+            },
+            {
+              "label": "Recursion depth",
+              "cells": [
+                "Can hit Python's recursion limit (about 1000 by default)",
+                "None"
+              ]
+            },
+            {
+              "label": "Space tricks",
+              "cells": [
+                "Hard to shrink",
+                "Often reducible, e.g. keep only the last row"
+              ]
+            },
+            {
+              "label": "Easiest when",
+              "cells": [
+                "You can write the recurrence but not the order",
+                "You know the dependency order"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "recipe",
+      "kind": "how",
+      "title": "A five-step recipe",
+      "level": "beginner",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Use the same steps for every problem in this lesson:\n\n1. **State:** say in words what `dp[...]` means (for example, 'LCS length of the first i and first j characters').\n2. **Recurrence:** how does a state depend on smaller states?\n3. **Base cases:** the smallest states you can answer directly.\n4. **Order:** an order in which every dependency is already computed.\n5. **Answer:** which cell holds the final answer, and the time and space cost."
+        },
+        {
+          "t": "stepper",
+          "title": "Filling one cell of an LCS table",
+          "diagram": {
+            "direction": "LR",
+            "nodes": [
+              {
+                "id": "diag",
+                "label": "dp[i-1][j-1]",
+                "detail": "Diagonal cell: both strings one character shorter.",
+                "group": "dep"
+              },
+              {
+                "id": "up",
+                "label": "dp[i-1][j]",
+                "detail": "Cell above: s1 one character shorter.",
+                "group": "dep"
+              },
+              {
+                "id": "left",
+                "label": "dp[i][j-1]",
+                "detail": "Cell to the left: s2 one character shorter.",
+                "group": "dep"
+              },
+              {
+                "id": "cell",
+                "label": "dp[i][j]",
+                "detail": "The cell being computed from its three neighbours.",
+                "group": "result"
+              }
+            ],
+            "edges": [
+              [
+                "diag",
+                "cell",
+                "+1 if equal"
+              ],
+              [
+                "up",
+                "cell",
+                "max if differ"
+              ],
+              [
+                "left",
+                "cell",
+                "max if differ"
+              ]
+            ]
+          },
+          "steps": [
+            {
+              "title": "The cell",
+              "text": "dp[i][j] is the LCS length of the first i characters of s1 and the first j of s2.",
+              "highlight": [
+                "cell"
+              ]
+            },
+            {
+              "title": "Characters equal",
+              "text": "If s1[i-1] == s2[j-1], both characters extend the best earlier answer: dp[i][j] = dp[i-1][j-1] + 1.",
+              "highlight": [
+                "diag",
+                "cell"
+              ]
+            },
+            {
+              "title": "Characters differ",
+              "text": "Otherwise drop one character from either string and take the better: dp[i][j] = max(dp[i-1][j], dp[i][j-1]).",
+              "highlight": [
+                "up",
+                "left",
+                "cell"
+              ]
+            },
+            {
+              "title": "Order",
+              "text": "Row by row, left to right, so up, left and diagonal are already filled. The answer is the bottom-right cell.",
+              "highlight": [
+                "cell"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "fib",
+      "kind": "code",
+      "title": "Fibonacci: recursion, memo, table",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The repo shows Fibonacci three ways: plain recursion, memoization and tabulation. The ideas are right, but the two DP versions as written have defects, so here are corrected versions."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "def fib_memo(n, memo=None):            # top-down: recursion + a cache\n    if memo is None:\n        memo = {}\n    if n < 2:\n        return n\n    if n not in memo:\n        memo[n] = fib_memo(n - 1, memo) + fib_memo(n - 2, memo)\n    return memo[n]\n\ndef fib_tab(n):                        # bottom-up: fill a table in order\n    if n < 2:\n        return n\n    dp = [0] * (n + 1)                 # n + 1 slots: indexes 0..n\n    dp[1] = 1\n    for i in range(2, n + 1):\n        dp[i] = dp[i - 1] + dp[i - 2]\n    return dp[n]\n\ndef fib_o1(n):                         # keep only the last two values\n    a, b = 0, 1\n    for _ in range(n):\n        a, b = b, a + b\n    return a\n\nprint([fib_memo(i) for i in range(10)])   # [0, 1, 1, 2, 3, 5, 8, 13, 21, 34]\nprint(fib_tab(50), fib_o1(50))            # 12586269025 12586269025",
+          "caption": "Corrected top-down, bottom-up and O(1)-space Fibonacci"
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "text": "The tabulation version in `DS_ALGO/README.md` allocates `DP = [None for _ in range(n)]`, then writes `DP[n]`. I ran it for n = 0, 1, 2 and 5 and every call raised `IndexError: list assignment index out of range`, because the table needs n + 1 slots (and n < 2 needs a special case). The memoized version allocates a fixed 1000-slot list, so any n >= 1000 raises IndexError; its `if not memo[n]` check also treats a stored 0 as missing, which is harmless for Fibonacci but becomes costly in LCS (below).",
+          "title": "Check the repo note"
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "def fib(n):\n    DP = [None for _ in range(n)]\n    DP[0] = 0\n    DP[1] = 1\n    for i in range(2, n + 1):\n        DP[i] = DP[i - 1] + DP[i - 2]\n    return DP[n]",
+          "caption": "The repo's tabulation approach, which fails for every n (kept here to study the bug)",
+          "run": false
+        }
+      ]
+    },
+    {
+      "id": "lcs",
+      "kind": "example",
+      "title": "Longest Common Subsequence",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "A **subsequence** keeps order but may skip characters. LCS asks for the longest subsequence shared by two strings; the README's example is `AGGTAB` and `GXTXAYB`, with answer 4 (`GTAB`). The repo gives recursion, memoization and tabulation. I confirmed all three print 4."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "def lcs_memo(s1, s2):\n    memo = {}                              # key present means \"already solved\"\n    def go(i, j):                          # LCS of s1[:i] and s2[:j]\n        if i == 0 or j == 0:\n            return 0\n        if (i, j) not in memo:\n            if s1[i - 1] == s2[j - 1]:\n                memo[(i, j)] = 1 + go(i - 1, j - 1)\n            else:\n                memo[(i, j)] = max(go(i - 1, j), go(i, j - 1))\n        return memo[(i, j)]\n    return go(len(s1), len(s2))\n\ndef lcs_tab(s1, s2):\n    n, m = len(s1), len(s2)\n    dp = [[0] * (m + 1) for _ in range(n + 1)]\n    for i in range(1, n + 1):\n        for j in range(1, m + 1):\n            if s1[i - 1] == s2[j - 1]:\n                dp[i][j] = dp[i - 1][j - 1] + 1\n            else:\n                dp[i][j] = max(dp[i - 1][j], dp[i][j - 1])\n    return dp[n][m]\n\nprint(lcs_memo(\"AGGTAB\", \"GXTXAYB\"), lcs_tab(\"AGGTAB\", \"GXTXAYB\"))   # 4 4\nprint(lcs_memo(\"a\" * 30, \"b\" * 30))   # 0, and instant: the memo really works",
+          "caption": "Memoized (dictionary cache) and tabulated LCS, O(n*m) time"
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "text": "In the repo's `lcsMemorization`, the cache check is `if not memo[m][n]`. A stored result of 0 counts as 'not computed', so every zero-valued cell is recomputed. The answer stays correct, but the speed does not: for two 12-letter strings with no common letters (`'a'*12` and `'b'*12`) I counted 5,408,311 calls, versus 289 for a working memo. Use `is None` or a dictionary with `in`.",
+          "title": "Verified bug in the repo memoization"
+        },
+        {
+          "t": "demo",
+          "id": "dp-grid"
+        },
+        {
+          "t": "reveal",
+          "prompt": "Why does the table have n + 1 rows and m + 1 columns instead of n and m?",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "Row 0 and column 0 represent the empty prefix, whose LCS with anything is 0. They are the base cases, and they let the loop use `dp[i-1][j-1]` for i = 1 or j = 1 without index checks."
+            }
+          ],
+          "hint": "What is the LCS of the empty string and any other string?"
+        },
+        {
+          "t": "expand",
+          "title": "Recovering the subsequence itself",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "The table gives the length. To get the string, walk back from `dp[n][m]`: if the characters match, take the character and move diagonally; otherwise move toward the neighbour with the larger value."
+            },
+            {
+              "t": "code",
+              "lang": "python",
+              "code": "def lcs_string(s1, s2):\n    n, m = len(s1), len(s2)\n    dp = [[0] * (m + 1) for _ in range(n + 1)]\n    for i in range(1, n + 1):\n        for j in range(1, m + 1):\n            if s1[i - 1] == s2[j - 1]:\n                dp[i][j] = dp[i - 1][j - 1] + 1\n            else:\n                dp[i][j] = max(dp[i - 1][j], dp[i][j - 1])\n    out, i, j = [], n, m                   # walk back from the corner\n    while i and j:\n        if s1[i - 1] == s2[j - 1]:\n            out.append(s1[i - 1]); i -= 1; j -= 1\n        elif dp[i - 1][j] >= dp[i][j - 1]:\n            i -= 1\n        else:\n            j -= 1\n    return \"\".join(reversed(out))\n\nprint(lcs_string(\"AGGTAB\", \"GXTXAYB\"))    # GTAB"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "coins",
+      "kind": "example",
+      "title": "Coin change: counting ways and minimum coins",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The repo's coin change counts the number of ways to make a sum from unlimited coins: `[1, 2, 3]` and sum 5 gives 5 ways (`1+1+1+1+1`, `1+1+1+2`, `1+2+2`, `1+1+3`, `2+3`). The interview list has the sibling problem, 'minimum number of coins' (#13). Two small changes switch the question."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "def count_ways(coins, amount):       # combinations: {1,2} and {2,1} are the same way\n    dp = [0] * (amount + 1)\n    dp[0] = 1                        # one way to make 0: take nothing\n    for c in coins:                  # coins OUTER\n        for a in range(c, amount + 1):\n            dp[a] += dp[a - c]\n    return dp[amount]\n\ndef count_orderings(coins, amount):  # permutations: {1,2} and {2,1} differ\n    dp = [0] * (amount + 1)\n    dp[0] = 1\n    for a in range(1, amount + 1):   # amounts OUTER\n        for c in coins:\n            if c <= a:\n                dp[a] += dp[a - c]\n    return dp[amount]\n\ndef min_coins(coins, amount):        # fewest coins, or -1 if impossible\n    INF = float(\"inf\")\n    dp = [0] + [INF] * amount\n    for a in range(1, amount + 1):\n        for c in coins:\n            if c <= a and dp[a - c] + 1 < dp[a]:\n                dp[a] = dp[a - c] + 1\n    return dp[amount] if dp[amount] != INF else -1\n\nprint(count_ways([1, 2, 3], 5))        # 5   (the repo's \"solution is 5\")\nprint(count_orderings([1, 2, 3], 5))   # 13\nprint(min_coins([1, 2, 5], 11), min_coins([2], 3), min_coins([1, 3, 4], 6))   # 3 -1 2",
+          "caption": "Three coin problems; the loop order decides what is counted"
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "text": "The repo's function names its amount parameter `sum`, which shadows Python's built-in `sum`. It is harmless in that snippet but a habit to avoid. I verified that its recursive and DP versions both return 5 for the README example.",
+          "title": "Style note"
+        },
+        {
+          "t": "reveal",
+          "prompt": "Why does putting coins in the OUTER loop count each combination once, while putting amounts in the outer loop counts each ordering?",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "With coins outer, you finish all uses of coin 1 before introducing coin 2, so every combination is built in one fixed order of coin types. With amounts outer, at each amount any coin can be the last one added, so `1+2` and `2+1` are built by different paths and counted separately."
+            }
+          ],
+          "hint": "Think about whether the order of coin types is fixed or free when a total is built."
+        }
+      ]
+    },
+    {
+      "id": "edit-lis",
+      "kind": "example",
+      "title": "Edit distance and increasing subsequence",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "**Edit distance** is the fewest single-character insertions, deletions and replacements that turn one string into another. The repo's example turns `sit` into `kiit` in 2 steps, which I confirmed. **Longest Increasing Subsequence (LIS)** finds the longest strictly increasing subsequence; the repo's example `[10, 22, 9, 33, 21, 50, 41, 60]` gives 5 (`10, 22, 33, 50, 60`), also confirmed."
+        },
+        {
+          "t": "tabs",
+          "tabs": [
+            {
+              "label": "Edit distance",
+              "blocks": [
+                {
+                  "t": "code",
+                  "lang": "python",
+                  "code": "def edit_distance(a, b):\n    n, m = len(a), len(b)\n    dp = [[0] * (m + 1) for _ in range(n + 1)]\n    for i in range(n + 1):\n        dp[i][0] = i                       # delete all i characters\n    for j in range(m + 1):\n        dp[0][j] = j                       # insert all j characters\n    for i in range(1, n + 1):\n        for j in range(1, m + 1):\n            if a[i - 1] == b[j - 1]:\n                dp[i][j] = dp[i - 1][j - 1]          # characters match: no cost\n            else:\n                dp[i][j] = 1 + min(dp[i - 1][j],     # delete from a\n                                   dp[i][j - 1],     # insert into a\n                                   dp[i - 1][j - 1]) # replace\n    return dp[n][m]\n\nprint(edit_distance(\"sit\", \"kiit\"))        # 2  (the repo's example)\nprint(edit_distance(\"kitten\", \"sitting\"))  # 3",
+                  "caption": "O(n*m) time and space; the repo's recurrence, with clearer indexing"
+                }
+              ]
+            },
+            {
+              "label": "LIS",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "The clean state is **best[i] = LIS that ends exactly at index i**. The faster version keeps `tails[k]`, the smallest possible tail of an increasing subsequence of length k+1, and uses binary search."
+                },
+                {
+                  "t": "code",
+                  "lang": "python",
+                  "code": "import bisect\n\ndef lis_n2(a):                       # best[i] = longest increasing subsequence ENDING at i\n    best = [1] * len(a)\n    for i in range(len(a)):\n        for j in range(i):\n            if a[j] < a[i]:\n                best[i] = max(best[i], best[j] + 1)\n    return max(best, default=0)\n\ndef lis_nlogn(a):                    # tails[k] = smallest tail of any increasing run of length k+1\n    tails = []\n    for x in a:\n        i = bisect.bisect_left(tails, x)\n        if i == len(tails):\n            tails.append(x)\n        else:\n            tails[i] = x\n    return len(tails)\n\nar = [10, 22, 9, 33, 21, 50, 41, 60]\nprint(lis_n2(ar), lis_nlogn(ar))     # 5 5\nprint(lis_n2([1, 2, 3]), lis_n2([3, 9, 0, 1, 9]))   # 3 3",
+                  "caption": "O(n^2) DP and O(n log n) patience-style version"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "text": "The repo's two LIS functions give the right answer for the README example but are wrong in general. `LISDP([1, 2, 3])` returns 2 (should be 3), and `LISRecursion([3, 9, 0, 1, 9])` returns 4 (should be 3). I ran them against a brute-force check on 500 random lists: the recursion was wrong on 80 and the DP on 127. The fix is the 'best ending at i' state shown above.",
+          "title": "Verified bug in the repo LIS code"
+        }
+      ]
+    },
+    {
+      "id": "subarray",
+      "kind": "example",
+      "title": "Subarray problems: Kadane's algorithm",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "A **subarray** is a contiguous slice. **Maximum subarray** asks for the contiguous slice with the largest sum; the README uses `[-2, 1, -3, 4, -1, 2, 1, -5, 4]`, whose answer is 6 (`[4, -1, 2, 1]`). The DP idea (Kadane) is: at each element, either extend the best run ending at the previous element, or start a new run here.\n\n**Maximum product subarray** needs a twist: a negative number can turn the smallest product into the largest, so track both a running maximum and minimum."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "def max_subarray(a):                 # Kadane: extend the current run, or start fresh\n    cur = best = a[0]\n    for x in a[1:]:\n        cur = max(x, cur + x)\n        best = max(best, cur)\n    return best\n\ndef max_subarray_range(a):           # also return the subarray itself\n    cur = best = a[0]\n    start = bs = be = 0\n    for i in range(1, len(a)):       # start at 1: a[0] is already counted in cur\n        if a[i] > cur + a[i]:\n            cur, start = a[i], i\n        else:\n            cur += a[i]\n        if cur > best:\n            best, bs, be = cur, start, i\n    return best, a[bs:be + 1]\n\ndef max_product(a):                  # track max AND min: a negative can flip them\n    hi = lo = best = a[0]\n    for x in a[1:]:\n        if x < 0:\n            hi, lo = lo, hi\n        hi = max(x, hi * x)\n        lo = min(x, lo * x)\n        best = max(best, hi)\n    return best\n\nnums = [-2, 1, -3, 4, -1, 2, 1, -5, 4]\nprint(max_subarray(nums), max_subarray_range(nums))     # 6 (6, [4, -1, 2, 1])\nprint(max_subarray_range([2, -3, 3]), max_subarray([-3, -1, -2]))   # (3, [3]) -1\nprint(max_product([2, 3, -2, 4]), max_product([-2, 0, -1]), max_product([-2, 3, -4]))   # 6 0 24",
+          "caption": "Kadane's algorithm, with the subarray, plus the max-product variant"
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "text": "The README's `maxSubarray` (the version that returns the subarray) loops `for i in range(n)` although `c_sum` already holds `ar[0]`, so a positive first element is counted twice. For `[2, -3, 3]` it returns `[2]` instead of `[3]`. Start the loop at index 1, as above. The README's `sumMaxSubarray` (sum only) and `maxProdSubarray` are correct: I checked both against brute force on thousands of random arrays.",
+          "title": "Verified bug in the repo code"
+        }
+      ]
+    },
+    {
+      "id": "mistakes",
+      "kind": "mistakes",
+      "title": "Common mistakes",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Most DP bugs come from an unclear state definition, a wrong loop order or table size, and truthiness checks on cached values. The interactive list covers each one."
+        }
+      ]
+    },
+    {
+      "id": "best-practices",
+      "kind": "best-practices",
+      "title": "Best practices",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "- Write the state in a comment before the code: `# dp[i][j] = LCS of s1[:i], s2[:j]`.\n- Test on the empty input, one element, and an input with no valid answer.\n- Compare against a brute-force solver on small random inputs, as the exercises do.\n- Use `is None` or `in`, never truthiness, to test a cache.\n- Prefer tabulation when n could exceed Python's recursion limit.\n- Once it works, reduce space: Fibonacci needs two values, and a row-by-row table needs two rows."
+        }
+      ]
+    },
+    {
+      "id": "advanced",
+      "kind": "advanced",
+      "title": "Going deeper",
+      "level": "advanced",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "expand",
+          "title": "The repo's competitive-programming section: more Kadane variants",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "The `Competitive Programming` part of `DS_ALGO/README.md` repeats Kadane's idea for max subarray sum, the circular variant and stock profit. I ran them and found two more bugs: `maxProfitNaive` calls a function spelled `maxProftNaive`, so it raises `NameError` (with the typo fixed it returns 17, matching the greedy `maxProfit`), and `maxCircularSubarraySum` returns 0 for an all-negative array such as `[-3, -1, -2]` instead of -1, because `total - min_sum` becomes 0 when the whole array is the minimum subarray."
+            },
+            {
+              "t": "code",
+              "lang": "python",
+              "code": "def max_profit(prices):               # unlimited transactions: sum every rise\n    return sum(max(0, b - a) for a, b in zip(prices, prices[1:]))\n\ndef max_circular(a):                  # max subarray of a circular array\n    def kadane(arr, pick):\n        cur = best = arr[0]\n        for x in arr[1:]:\n            cur = pick(x, cur + x)\n            best = pick(best, cur)\n        return best\n    best = kadane(a, max)\n    if best < 0:                      # all negative: wrapping would pick nothing\n        return best\n    return max(best, sum(a) - kadane(a, min))\n\nprint(max_profit([2, 3, 4, 1, 5, 9, 2, 9]))   # 17\nprint(max_circular([5, -2, 3, 4]), max_circular([-3, -1, -2]))   # 12 -1"
+            }
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "Space optimisation",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "If `dp[i][j]` depends only on row i-1 and the current row, keep two rows: O(m) memory instead of O(n*m). The cost is that you can no longer walk back to recover the answer string without extra work. For 0/1 knapsack-style problems, one array updated in descending order replaces the 2D table (see exercise 4)."
+            }
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "DP versus greedy versus backtracking",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "Greedy commits to a local choice and is correct only when a proof shows local choices are safe (the stock profit with unlimited transactions is one). DP considers all choices but caches. Backtracking enumerates all solutions with pruning and is the tool when you must list them. A useful sanity check: min coins for `[1, 3, 4]` and amount 6 is 2 (3+3), but greedy largest-first gives 3 (4+1+1)."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "related",
+      "kind": "related",
+      "title": "Related topics",
+      "level": "beginner",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "DP builds on recursion and the divide-and-conquer idea in *Sorting and Searching*, and it stores its tables in the arrays from *Core Data Structures*. The 24-problem list in `Interview_PREP/interview_room.md` is a good practice order."
+        }
+      ]
+    }
+  ],
+  "mistakes": [
+    {
+      "id": "m1",
+      "title": "Using truthiness to test a cache",
+      "wrong": "`if not memo[n]:` means 'not computed yet'.",
+      "why": "A legitimate stored value of 0 (or an empty result) is falsy, so those states are recomputed. In the repo's LCS memo this turns O(n*m) into exponential time.",
+      "fix": "Initialise with None and test `is None`, or use a dict and `in`."
+    },
+    {
+      "id": "m2",
+      "title": "Table one slot too small",
+      "wrong": "A table of size n holds answers for 0..n.",
+      "why": "Indexes run 0..n, so you need n + 1 slots; the repo's tabulated Fibonacci raises IndexError for every n.",
+      "fix": "Allocate n + 1 (or (n+1) x (m+1)) and handle n < 2 separately."
+    },
+    {
+      "id": "m3",
+      "title": "Defining the state loosely",
+      "wrong": "`dp[i]` is the answer for the first i items.",
+      "why": "For LIS, 'best in the first i items' does not tell you whether you can extend it with the next item, which is the bug in the repo's LISDP.",
+      "fix": "State exactly what dp[i] means; for LIS use 'longest run ending at i'."
+    },
+    {
+      "id": "m4",
+      "title": "Wrong loop order for coin change",
+      "wrong": "Loop order does not matter in coin change.",
+      "why": "Coins-outer counts combinations; amounts-outer counts ordered sequences (5 versus 13 for [1,2,3] and 5).",
+      "fix": "Decide whether order matters, then choose the loop nesting."
+    },
+    {
+      "id": "m5",
+      "title": "Assuming greedy works",
+      "wrong": "Always take the largest coin.",
+      "why": "With coins [1,3,4] and amount 6, greedy gives 4+1+1 (three coins) but the best is 3+3 (two).",
+      "fix": "Use DP unless you can prove the greedy choice is safe."
+    }
+  ],
+  "quiz": [
+    {
+      "id": "q1",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "With memoization, computing fib(n) takes O(n) time.",
+      "answer": true,
+      "explain": "Each distinct argument from 0 to n is computed once and then looked up, so the total work is linear in n.",
+      "hint": "How many distinct values of n are there?"
+    },
+    {
+      "id": "q2",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "What is the running time of the plain recursive `fib(n)` with no caching?",
+      "options": [
+        "O(n)",
+        "O(n^2)",
+        "Exponential in n",
+        "O(log n)"
+      ],
+      "answer": 2,
+      "explain": "Each call makes two more calls, and the same arguments are recomputed repeatedly, so the time is exponential (about 1.6^n, bounded by 2^n).",
+      "wrong": {
+        "0": "That is the cost with memoization, not without.",
+        "1": "Quadratic growth would need far fewer repeated calls than this tree has.",
+        "3": "log n would mean halving the problem, but each call only reduces n by 1 or 2 and branches in two."
+      },
+      "hint": "Draw the call tree for fib(5)."
+    },
+    {
+      "id": "q3",
+      "type": "mcq",
+      "kind": "code",
+      "difficulty": 2,
+      "prompt": "What does this print?",
+      "code": {
+        "lang": "python",
+        "code": "def edit_distance(a, b):\n    n, m = len(a), len(b)\n    dp = [[0] * (m + 1) for _ in range(n + 1)]\n    for i in range(n + 1):\n        dp[i][0] = i\n    for j in range(m + 1):\n        dp[0][j] = j\n    for i in range(1, n + 1):\n        for j in range(1, m + 1):\n            if a[i - 1] == b[j - 1]:\n                dp[i][j] = dp[i - 1][j - 1]\n            else:\n                dp[i][j] = 1 + min(dp[i - 1][j], dp[i][j - 1], dp[i - 1][j - 1])\n    return dp[n][m]\n\nprint(edit_distance('sit', 'kiit'))"
+      },
+      "options": [
+        "1",
+        "2",
+        "3",
+        "4"
+      ],
+      "answer": 1,
+      "explain": "The cheapest way is replace s with k and insert an i: s-i-t becomes k-i-i-t. That is 2 operations, matching the repo's example.",
+      "wrong": {
+        "0": "One operation cannot fix a length difference of 1 and a differing first letter at the same time.",
+        "2": "3 operations would also work, but the minimum is 2.",
+        "3": "4 is the length of kiit, not the distance."
+      },
+      "hint": "Try replacing one letter and inserting one letter."
+    },
+    {
+      "id": "q4",
+      "type": "mcq",
+      "kind": "debug",
+      "difficulty": 2,
+      "prompt": "This tabulated Fibonacci raises an error for every n. What is the fix?",
+      "code": {
+        "lang": "python",
+        "code": "def fib(n):\n    DP = [None for _ in range(n)]\n    DP[0] = 0\n    DP[1] = 1\n    for i in range(2, n + 1):\n        DP[i] = DP[i - 1] + DP[i - 2]\n    return DP[n]"
+      },
+      "options": [
+        "Start the loop at range(1, n)",
+        "Initialise DP with 1s instead of None",
+        "Use `DP[n - 1]` as the return value",
+        "Allocate n + 1 slots and handle n < 2 separately"
+      ],
+      "answer": 3,
+      "explain": "DP is created with n slots (indexes 0..n-1) but the loop writes DP[n] and DP[1] needs n >= 2. It needs n + 1 slots and a separate case for n < 2.",
+      "wrong": {
+        "0": "Starting at 1 would still index past the end and would overwrite DP[1].",
+        "1": "The values are not the problem; the missing slot is.",
+        "2": "Returning DP[n-1] returns fib(n-1), the wrong value."
+      },
+      "hint": "Which indexes does the loop write, and how many slots exist?"
+    },
+    {
+      "id": "q5",
+      "type": "multi",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "Coins are [1, 2, 3] and the amount is 5. Select all true statements.",
+      "options": [
+        "With coins in the outer loop, the DP counts 5 combinations",
+        "With coins in the outer loop, the DP counts 13 ordered sequences",
+        "With amounts in the outer loop, the DP counts 13 ordered sequences",
+        "The minimum number of coins needed is 5"
+      ],
+      "answer": [
+        0,
+        2
+      ],
+      "explain": "Coins-outer loops count combinations (5). Amounts-outer loops count ordered sequences (13). The minimum number of coins is 2 (2+3), not 5.",
+      "wrong": {
+        "1": "Coins-outer counts each combination once: 5, not 13.",
+        "3": "Five coins would be 1+1+1+1+1; the minimum is 2 using 2 and 3."
+      },
+      "hint": "Combinations ignore order; sequences do not."
+    },
+    {
+      "id": "q6",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 2,
+      "prompt": "A recursive edit-distance function for two 2,000-character strings never finishes. What is the most effective fix?",
+      "options": [
+        "Memoize on (i, j) or fill an (n+1) x (m+1) table",
+        "Rewrite the same recursion in a faster language",
+        "Sort both strings first",
+        "Use a greedy match of the first differing character"
+      ],
+      "answer": 0,
+      "explain": "Edit distance has only (n+1)*(m+1), about 4 million, distinct (i, j) states, so caching each (i, j) result makes the recursion O(n*m).",
+      "wrong": {
+        "1": "A constant-factor speedup cannot beat an exponential number of calls.",
+        "2": "Sorting changes the strings and destroys the edit distance.",
+        "3": "Greedy handling of one mismatch is not correct; the best edit depends on later characters."
+      },
+      "hint": "How many distinct (i, j) pairs exist?"
+    },
+    {
+      "id": "q7",
+      "type": "tf",
+      "kind": "debug",
+      "difficulty": 3,
+      "prompt": "In the repo's `lcsMemorization`, the check `if not memo[m][n]` makes the memo effective for every cell, including cells whose answer is 0.",
+      "code": {
+        "lang": "python",
+        "code": "def lcs_repo_memo_check(s1, s2):\n    n, m = len(s1), len(s2)\n    memo = [[None] * (n + 1) for _ in range(m + 1)]\n    def lcs(n, m):\n        if not memo[m][n]:               # 0 is falsy: a stored 0 looks \"not computed\"\n            if m == 0 or n == 0:\n                memo[m][n] = 0\n            elif s1[n - 1] == s2[m - 1]:\n                memo[m][n] = 1 + lcs(n - 1, m - 1)\n            else:\n                memo[m][n] = max(lcs(n - 1, m), lcs(n, m - 1))\n        return memo[m][n]\n    return lcs(n, m)\n\nprint(lcs_repo_memo_check(\"a\" * 8, \"b\" * 8))   # 0, but only after about 25,000 calls"
+      },
+      "answer": false,
+      "explain": "False. A stored 0 is falsy, so zero-valued cells are recomputed on every visit, which can make the memoized function exponential even though it returns the right answer.",
+      "hint": "What does `not 0` evaluate to?"
+    },
+    {
+      "id": "q8",
+      "type": "short",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "What is the time complexity of the LCS table for strings of length n and m? Answer in Big-O.",
+      "accept": [
+        "n*m",
+        "nm",
+        "m*n",
+        "mn",
+        "n x m",
+        "n times m"
+      ],
+      "modelAnswer": "O(n*m): about n*m cells, each filled in constant time.",
+      "explain": "There are (n+1)*(m+1) cells and each is filled in O(1), so the time is O(n*m).",
+      "hint": "Count the cells and the work per cell."
+    },
+    {
+      "id": "q9",
+      "type": "mcq",
+      "kind": "code",
+      "difficulty": 3,
+      "prompt": "The repo's `maxSubarray` starts with `c_sum = m_sum = ar[0]` and then loops `for i in range(n)` (from index 0). For `ar = [2, -3, 3]`, which subarray does it return? (A correct solution returns [3].)",
+      "code": {
+        "lang": "python",
+        "code": "def max_subarray(ar):\n    n = len(ar)\n    c_sum = m_sum = ar[0]\n    c_start = 0\n    st = end = 0\n    for i in range(n):\n        x = ar[i]\n        if x > c_sum + x:\n            c_sum = x\n            c_start = i\n        else:\n            c_sum += x\n        if c_sum > m_sum:\n            m_sum = c_sum\n            st = c_start\n            end = i\n    return ar[st:end + 1]\n\nprint(max_subarray([2, -3, 3]))"
+      },
+      "options": [
+        "[3]",
+        "[2]",
+        "[2, -3, 3]",
+        "[-3, 3]"
+      ],
+      "answer": 1,
+      "explain": "Because index 0 is processed again, `c_sum` becomes 4 (2 counted twice) and `m_sum` records 4 at index 0; nothing later beats it, so it returns [2].",
+      "wrong": {
+        "0": "That is the correct answer, but the double count of ar[0] prevents the code from finding it.",
+        "2": "The sum 2 + (-3) + 3 = 2 is lower than the inflated 4.",
+        "3": "The sum is 0, which is lower than the inflated 4."
+      },
+      "hint": "What happens to c_sum at i = 0 when ar[0] is positive?"
+    },
+    {
+      "id": "q10",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 3,
+      "prompt": "In the maximum product subarray algorithm, why do we track the running minimum as well as the maximum?",
+      "options": [
+        "A negative number turns the smallest product into the largest",
+        "Zeros reset the maximum and minimum to the same value",
+        "The minimum is needed to detect integer overflow",
+        "The minimum is used to find the starting index"
+      ],
+      "answer": 0,
+      "explain": "A negative number multiplies the smallest (most negative) product into the largest, so the minimum can become the next maximum.",
+      "wrong": {
+        "1": "Zeros are handled by max(x, hi * x), not by the minimum.",
+        "2": "Python integers do not overflow and overflow is not the reason.",
+        "3": "Start indexes are not what the minimum is for; it exists to carry negative products forward."
+      },
+      "hint": "What happens when you multiply the most negative product by a negative number?"
+    }
+  ],
+  "exercises": [
+    {
+      "id": "e1",
+      "title": "Climbing stairs",
+      "difficulty": 1,
+      "kind": "implementation",
+      "objective": "Turn a recurrence into code with O(1) space.",
+      "concepts": [
+        "recurrence",
+        "base cases"
+      ],
+      "statement": "Repo DP problem 1. You can climb 1 or 2 steps at a time. Return the number of distinct ways to reach step n (n >= 1). Write the recurrence first, then implement it.",
+      "starter": {
+        "lang": "python",
+        "code": "def climb_stairs(n):\n    pass\n\nassert [climb_stairs(n) for n in range(1, 6)] == [1, 2, 3, 5, 8]"
+      },
+      "hints": [
+        "To stand on step n, which two steps could you have come from?",
+        "Which famous sequence is that?",
+        "Only the last two values are needed."
+      ],
+      "expected": "`climb_stairs(1..5)` returns `[1, 2, 3, 5, 8]`.",
+      "checklist": [
+        "I wrote the recurrence in words",
+        "Base cases for n = 1 and n = 2 are right",
+        "Uses O(1) extra space"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "def climb_stairs(n):\n    a, b = 1, 1                       # ways to stand on step 0 and step 1\n    for _ in range(n - 1):\n        a, b = b, a + b\n    return b\n\nassert [climb_stairs(n) for n in range(1, 6)] == [1, 2, 3, 5, 8]\nprint(\"ok\")"
+        }
+      ],
+      "explanation": "ways(n) = ways(n-1) + ways(n-2), because the last move was either one or two steps. It is Fibonacci shifted by one, so two variables are enough.",
+      "extra": "Allow steps of 1, 2 or 3. What changes in the recurrence?"
+    },
+    {
+      "id": "e2",
+      "title": "Fix the repo's LIS",
+      "difficulty": 2,
+      "kind": "debug",
+      "objective": "Locate a wrong state definition and repair it.",
+      "concepts": [
+        "LIS",
+        "state definition",
+        "debugging"
+      ],
+      "statement": "The repo's `LISDP` gives the right answer for the README example but returns 2 for `[1, 2, 3]`. Find the cause and write a version that matches a brute-force checker on random lists.",
+      "starter": {
+        "lang": "python",
+        "code": "def lis_dp(ar, n):\n    DP = [1 for _ in range(n + 1)]\n    for i in range(1, n + 1, 1):\n        for j in range(i - 1, -1, -1):\n            if ar[i - 1] > ar[j]:\n                DP[i] = max(DP[i], 1 + DP[j])\n            else:\n                DP[i] = max(DP[i], DP[j])\n    return DP[n]\n\nprint(lis_dp([1, 2, 3], 3))   # prints 2, but the answer is 3"
+      },
+      "hints": [
+        "What does DP[i] mean in the repo code? Does it say anything about the last element of the subsequence?",
+        "The second loop mixes ar[i-1] with ar[j] and DP[j]: do the indexes refer to the same element?",
+        "Define best[i] as the longest increasing subsequence that ends exactly at index i."
+      ],
+      "expected": "`lis` passes the asserts and the random comparison.",
+      "checklist": [
+        "I can state what dp[i] means",
+        "The solution compares only a[j] < a[i] for j < i",
+        "The random brute-force test passes"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "def lis(a):\n    best = [1] * len(a)               # best[i]: longest run that ENDS at index i\n    for i in range(len(a)):\n        for j in range(i):\n            if a[j] < a[i]:\n                best[i] = max(best[i], best[j] + 1)\n    return max(best, default=0)\n\nimport random\ndef brute(a):\n    from itertools import combinations\n    out = 0\n    for r in range(len(a) + 1):\n        for c in combinations(a, r):\n            if all(x < y for x, y in zip(c, c[1:])):\n                out = max(out, r)\n    return out\n\nassert lis([1, 2, 3]) == 3\nassert lis([10, 22, 9, 33, 21, 50, 41, 60]) == 5\nassert lis([]) == 0\nfor _ in range(300):\n    a = [random.randrange(8) for _ in range(random.randrange(0, 9))]\n    assert lis(a) == brute(a), a\nprint(\"ok\")"
+        }
+      ],
+      "explanation": "The repo's DP stores the best answer for a prefix and ties it to shifted indexes (DP[j] belongs to the prefix of length j, but ar[j] is the element after it). That cannot know whether the subsequence ends below the new element. Defining the state as 'ends exactly at i' makes the extension test a[j] < a[i] valid.",
+      "extra": "Return the subsequence itself, not just its length. Store the predecessor index of each best[i]."
+    },
+    {
+      "id": "e3",
+      "title": "House robber",
+      "difficulty": 2,
+      "kind": "implementation",
+      "objective": "Derive a take-or-skip recurrence and verify it by brute force.",
+      "concepts": [
+        "recurrence",
+        "take or skip",
+        "testing"
+      ],
+      "statement": "Repo DP problem 11. Given non-negative house values, choose a set with no two adjacent houses and maximise the total. Implement it in O(n) time and O(1) space and check it against a brute force over all subsets.",
+      "hints": [
+        "For house i you either skip it or take it. What do you add when you take it?",
+        "If you take house i, which previous best value is allowed?",
+        "Only two previous best values are needed."
+      ],
+      "expected": "`house_robber([2, 7, 9, 3, 1])` is 12 and random tests match the brute force.",
+      "checklist": [
+        "Handles an empty list",
+        "Uses O(1) space",
+        "Matches brute force on random input"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import random\n\ndef house_robber(a):\n    prev2, prev1 = 0, 0               # best loot up to i-2 and i-1\n    for x in a:\n        prev2, prev1 = prev1, max(prev1, prev2 + x)\n    return prev1\n\ndef brute(a):\n    best = 0\n    for mask in range(1 << len(a)):\n        if mask & (mask >> 1):        # two adjacent houses chosen\n            continue\n        best = max(best, sum(a[i] for i in range(len(a)) if mask >> i & 1))\n    return best\n\nassert house_robber([2, 7, 9, 3, 1]) == 12\nassert house_robber([]) == 0\nfor _ in range(300):\n    a = [random.randrange(10) for _ in range(random.randrange(0, 10))]\n    assert house_robber(a) == brute(a)\nprint(\"ok\")"
+        }
+      ],
+      "explanation": "best(i) = max(best(i-1), best(i-2) + a[i]): skip house i, or take it and add the best from two houses back.",
+      "extra": "Make the street circular (house 0 and the last house are adjacent). Try solving it twice on slices."
+    },
+    {
+      "id": "e4",
+      "title": "Design: partition equal subset sum",
+      "difficulty": 3,
+      "kind": "design",
+      "objective": "Choose a state and a loop order for a subset-sum DP.",
+      "concepts": [
+        "subset sum",
+        "0/1 knapsack",
+        "loop direction"
+      ],
+      "statement": "Repo DP problem 18. Given positive integers, can you split them into two groups with equal sums? Define the state, transition and base case, then implement it with a one-dimensional array. Explain why the inner loop must go downward.",
+      "hints": [
+        "If a split exists, what must one group sum to?",
+        "Define dp[s] as 'some subset reaches sum s'.",
+        "Updating dp[s] from dp[s - x] must not reuse the same number x twice in one pass."
+      ],
+      "expected": "Asserts pass: [1,5,11,5] is True, [1,2,3,5] is False, and random tests match brute force.",
+      "checklist": [
+        "Odd total handled up front",
+        "State is written in words",
+        "Inner loop goes downward and I can say why"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import random\n\ndef can_partition(nums):\n    total = sum(nums)\n    if total % 2:\n        return False\n    target = total // 2\n    dp = [False] * (target + 1)       # dp[s]: can some subset sum to s?\n    dp[0] = True\n    for x in nums:\n        for s in range(target, x - 1, -1):    # go DOWN so each number is used once\n            dp[s] = dp[s] or dp[s - x]\n    return dp[target]\n\ndef brute(nums):\n    total = sum(nums)\n    return any(2 * sum(c for k, c in enumerate(nums) if m >> k & 1) == total\n               for m in range(1 << len(nums)))\n\nassert can_partition([1, 5, 11, 5]) is True\nassert can_partition([1, 2, 3, 5]) is False\nfor _ in range(300):\n    a = [random.randrange(1, 9) for _ in range(random.randrange(1, 9))]\n    assert can_partition(a) == brute(a), a\nprint(\"ok\")"
+        }
+      ],
+      "explanation": "If the total is odd, the answer is False. Otherwise the target is total / 2, and dp[s] says whether some subset reaches s. Going downward means dp[s - x] still refers to the state before x was considered, so each number is used at most once; going upward would allow reusing x, turning it into unbounded coin change.",
+      "extra": "Return the actual two groups, not just True or False."
+    }
+  ],
+  "interview": [
+    {
+      "id": "i1",
+      "level": 1,
+      "type": "conceptual",
+      "question": "What is dynamic programming, and how is memoization different from tabulation?",
+      "hint": "Recursion plus what?",
+      "answer": "Dynamic programming is recursion plus optimisation: it solves a problem by combining answers to overlapping subproblems and stores each answer so it is computed once.\n\n- **Memoization (top-down):** write the natural recursion, add a cache.\n- **Tabulation (bottom-up):** fill a table from the smallest subproblems upward.\n\nIt applies when a problem has overlapping subproblems and optimal substructure.",
+      "keyPoints": [
+        "Overlapping subproblems",
+        "Optimal substructure",
+        "Top-down cache versus bottom-up table",
+        "Complexity improves from exponential to polynomial"
+      ],
+      "commonWrong": [
+        {
+          "answer": "DP is the same as divide and conquer.",
+          "why": "Divide and conquer splits into independent subproblems; DP reuses overlapping ones."
+        }
+      ],
+      "followups": [
+        {
+          "q": "When do you prefer tabulation?",
+          "a": "When recursion depth could be large or when you want to reduce space by keeping only the last rows."
+        },
+        {
+          "q": "How do you recognise a DP problem?",
+          "a": "The recursion revisits the same arguments, and the question asks for a count, a min or max, or a yes/no over choices."
+        }
+      ]
+    },
+    {
+      "id": "i2",
+      "level": 1,
+      "type": "coding",
+      "question": "Count the ways to climb n stairs taking 1 or 2 steps. Optimise the space.",
+      "hint": "Which two previous values do you need?",
+      "answer": "ways(n) = ways(n-1) + ways(n-2). Keep two variables:\n\n```python\ndef climb_stairs(n):\n    a, b = 1, 1\n    for _ in range(n - 1):\n        a, b = b, a + b\n    return b\n```\nO(n) time, O(1) space.",
+      "keyPoints": [
+        "Recurrence from the last move",
+        "Base cases",
+        "Rolling two variables",
+        "O(n) time, O(1) space"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Plain recursion is fine.",
+          "why": "It is exponential; fib(40) already makes hundreds of millions of calls."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What if the steps can be 1, 2 or 3?",
+          "a": "ways(n) = ways(n-1) + ways(n-2) + ways(n-3); keep three variables."
+        }
+      ]
+    },
+    {
+      "id": "i3",
+      "level": 2,
+      "type": "coding",
+      "question": "Given coin denominations, find (a) the number of ways to make an amount and (b) the minimum number of coins.",
+      "hint": "Does order matter? What is the empty case?",
+      "answer": "(a) Counting combinations: `dp[0] = 1`; for each coin, for a from coin to amount, `dp[a] += dp[a - coin]`.\n(b) Minimum coins: `dp[0] = 0`, others infinity; `dp[a] = min(dp[a - c] + 1)`. Return -1 if still infinite.\n\nBoth are O(amount * number of coins). Code is in the lesson.",
+      "keyPoints": [
+        "Distinct states by amount",
+        "Base cases dp[0]",
+        "Loop order controls combinations versus orderings",
+        "Impossible amounts return -1"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Greedily take the largest coin.",
+          "why": "With [1,3,4] and 6, greedy uses 3 coins but 3+3 uses 2."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What changes if you put the amount loop outside?",
+          "a": "It counts ordered sequences instead of combinations (13 instead of 5 for [1,2,3] and 5)."
+        },
+        {
+          "q": "Space optimisation?",
+          "a": "Both already use a single 1D array of size amount + 1."
+        }
+      ]
+    },
+    {
+      "id": "i4",
+      "level": 2,
+      "type": "coding",
+      "question": "Find the length of the longest common subsequence of two strings, and then reconstruct it.",
+      "hint": "State: prefixes of both strings.",
+      "answer": "dp[i][j] = LCS of s1[:i] and s2[:j]. If the characters match, dp[i][j] = dp[i-1][j-1] + 1, else max(dp[i-1][j], dp[i][j-1]). O(n*m) time and space. To reconstruct, walk back from dp[n][m]: on a match take the character and go diagonally; otherwise go toward the larger neighbour. Code is in the lesson.",
+      "keyPoints": [
+        "State from two prefixes",
+        "Match and mismatch transitions",
+        "(n+1) x (m+1) table with zero row and column",
+        "Reconstruct by walking back"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Greedily match the first common character.",
+          "why": "Taking an early match can block a longer subsequence."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How would you reduce the space?",
+          "a": "Keep two rows, giving O(min(n, m)) if you iterate over the shorter string, but then reconstruction needs extra work."
+        },
+        {
+          "q": "How is edit distance related?",
+          "a": "Same table shape; the transitions add insert, delete and replace costs."
+        }
+      ]
+    },
+    {
+      "id": "i5",
+      "level": 2,
+      "type": "coding",
+      "question": "Find the contiguous subarray with the largest sum, and return its indexes. What about an all-negative array?",
+      "hint": "Extend the run or start over?",
+      "answer": "Kadane: `cur = max(x, cur + x)`, `best = max(best, cur)`. Track the start index where cur restarts and record start and end whenever best improves. Initialise cur and best with the first element (not 0), so an all-negative array returns its largest element. O(n) time, O(1) space.",
+      "keyPoints": [
+        "Extend or restart rule",
+        "Track start index",
+        "Initialise with a[0], not 0",
+        "O(n) and O(1)"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Start best at 0.",
+          "why": "That returns 0 for an all-negative array, but the correct answer is the largest element."
+        }
+      ],
+      "followups": [
+        {
+          "q": "Maximum product subarray?",
+          "a": "Track both max and min products, swapping them when the next number is negative."
+        },
+        {
+          "q": "What if the array is circular?",
+          "a": "Answer is max(Kadane max, total - Kadane min), except when all numbers are negative, where you return the plain Kadane max."
+        }
+      ]
+    },
+    {
+      "id": "i6",
+      "level": 3,
+      "type": "coding",
+      "question": "Find the length of the longest strictly increasing subsequence in O(n log n).",
+      "hint": "Keep the smallest possible tail for each length.",
+      "answer": "Maintain `tails`, where tails[k] is the smallest tail of an increasing subsequence of length k+1. For each x, binary search the first tail >= x (bisect_left): replace it, or append if none. The length of tails is the LIS length.\n\n```python\nimport bisect\ndef lis(a):\n    tails = []\n    for x in a:\n        i = bisect.bisect_left(tails, x)\n        if i == len(tails):\n            tails.append(x)\n        else:\n            tails[i] = x\n    return len(tails)\n```\nNote that `tails` is not itself a valid subsequence.",
+      "keyPoints": [
+        "tails array invariant",
+        "Binary search per element",
+        "O(n log n)",
+        "bisect_left for strict, bisect_right for non-decreasing"
+      ],
+      "commonWrong": [
+        {
+          "answer": "The tails array is the LIS.",
+          "why": "It only has the right length; its values can come from different subsequences."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How do you handle non-strict (non-decreasing) sequences?",
+          "a": "Use bisect_right so equal values extend the subsequence."
+        },
+        {
+          "q": "What is the O(n^2) alternative?",
+          "a": "best[i] = 1 + max(best[j]) over j < i with a[j] < a[i]."
+        }
+      ]
+    },
+    {
+      "id": "i7",
+      "level": 3,
+      "type": "debugging",
+      "question": "Your memoized DP returns the right answers but is far too slow on inputs with many zero-valued results. What do you check first?",
+      "hint": "How does the code decide that a state is already computed?",
+      "answer": "Check the cache test. `if not memo[i][j]:` treats a stored 0 as 'not computed', so all zero-valued states are recomputed and the recursion can become exponential. Use `memo[i][j] is None` (initialise with None) or a dictionary with `in`. I saw this in a real notes file: the memoized LCS made 5.4 million calls for two 12-letter strings with no common letters.",
+      "keyPoints": [
+        "Truthiness versus None",
+        "Zero and empty results are valid answers",
+        "Count calls to confirm",
+        "Use `is None` or `in`"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Increase the recursion limit.",
+          "why": "That hides the symptom and does nothing about the repeated work."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How would you prove the fix works?",
+          "a": "Add a call counter and check the call count is about the number of states."
+        }
+      ]
+    }
+  ],
+  "flashcards": [
+    {
+      "id": "f1",
+      "kind": "definition",
+      "front": "Dynamic programming (repo wording)",
+      "back": "Recursion plus optimisation: cache the answers to overlapping subproblems so each is computed once."
+    },
+    {
+      "id": "f2",
+      "kind": "definition",
+      "front": "Memoization versus tabulation",
+      "back": "Memoization: top-down recursion with a cache. Tabulation: bottom-up table filled in dependency order."
+    },
+    {
+      "id": "f3",
+      "kind": "concept",
+      "front": "Two properties that signal DP",
+      "back": "Overlapping subproblems and optimal substructure."
+    },
+    {
+      "id": "f4",
+      "kind": "concept",
+      "front": "Five-step DP recipe",
+      "back": "State, recurrence, base cases, evaluation order, answer cell (plus complexity)."
+    },
+    {
+      "id": "f5",
+      "kind": "concept",
+      "front": "LCS recurrence",
+      "back": "Match: dp[i][j] = dp[i-1][j-1] + 1. Else max(dp[i-1][j], dp[i][j-1]). Time O(n*m). LCS(AGGTAB, GXTXAYB) = 4."
+    },
+    {
+      "id": "f6",
+      "kind": "concept",
+      "front": "Coin change loop order",
+      "back": "Coins outer counts combinations (5 for [1,2,3], sum 5). Amounts outer counts ordered sequences (13)."
+    },
+    {
+      "id": "f7",
+      "kind": "concept",
+      "front": "Edit distance recurrence",
+      "back": "Match: copy dp[i-1][j-1]. Else 1 + min(delete, insert, replace). Base: dp[i][0] = i, dp[0][j] = j."
+    },
+    {
+      "id": "f8",
+      "kind": "concept",
+      "front": "LIS in O(n log n)",
+      "back": "Keep tails[k], the smallest tail of a length-(k+1) increasing run; binary search each element; answer is len(tails)."
+    },
+    {
+      "id": "f9",
+      "kind": "concept",
+      "front": "Kadane's algorithm",
+      "back": "cur = max(x, cur + x); best = max(best, cur). Initialise with a[0] to handle all-negative arrays."
+    },
+    {
+      "id": "f10",
+      "kind": "concept",
+      "front": "Why track min in max-product subarray",
+      "back": "A negative number flips the smallest product into the largest."
+    },
+    {
+      "id": "f11",
+      "kind": "concept",
+      "front": "Why `if not memo[i]` is a bug",
+      "back": "A cached 0 is falsy, so it looks uncomputed and is recomputed. Use `is None` or `in`."
+    }
+  ]
+}

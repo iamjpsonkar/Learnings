@@ -1,0 +1,345 @@
+{
+  "id": "cloud-foundations",
+  "summary": "What the cloud is, IaaS/PaaS/SaaS/FaaS, deployment models, regions and zones, shared responsibility, billing, new-account safety, and a tour of core services across AWS, Azure and GCP.",
+  "minutes": 45,
+  "tags": ["cloud", "iaas", "paas", "saas", "regions", "shared responsibility", "billing", "iam", "cidr"],
+  "sources": [
+    { "path": "Cloud-Learnings/00-foundations/cloud-concepts.md", "note": "NIST characteristics, cloud versus traditional IT, trade-offs" },
+    { "path": "Cloud-Learnings/00-foundations/service-models.md", "note": "IaaS, PaaS, SaaS, FaaS" },
+    { "path": "Cloud-Learnings/00-foundations/deployment-models.md", "note": "Public, private, hybrid, multi-cloud" },
+    { "path": "Cloud-Learnings/00-foundations/regions-zones-geography.md", "note": "Regions, availability zones, edge, data transfer" },
+    { "path": "Cloud-Learnings/00-foundations/shared-responsibility.md", "note": "Shared responsibility model and common customer failures" },
+    { "path": "Cloud-Learnings/00-foundations/billing-basics.md", "note": "Pricing models and cost drivers" },
+    { "path": "Cloud-Learnings/00-foundations/account-safety-checklist.md", "note": "First-hour account hardening" },
+    { "path": "Cloud-Learnings/01-cloud-fundamentals/compute.md", "note": "VMs, containers, serverless" },
+    { "path": "Cloud-Learnings/01-cloud-fundamentals/storage.md", "note": "Object, block, file, archive" },
+    { "path": "Cloud-Learnings/01-cloud-fundamentals/networking.md", "note": "VPC, CIDR, subnets" },
+    { "path": "Cloud-Learnings/01-cloud-fundamentals/databases.md", "note": "SQL, NoSQL, OLTP vs OLAP, managed databases" },
+    { "path": "Cloud-Learnings/01-cloud-fundamentals/iam.md", "note": "Principals, policies, roles, least privilege" },
+    { "path": "Cloud-Learnings/01-cloud-fundamentals/serverless.md", "note": "Cold starts, FaaS limits" },
+    { "path": "Cloud-Learnings/01-cloud-fundamentals/cross-cloud-comparison.md", "note": "AWS/Azure/GCP service equivalents" }
+  ],
+  "recap": {
+    "summary": "Cloud computing is on-demand, pay-per-use access to shared infrastructure. The service model (IaaS, PaaS, SaaS, FaaS) decides how much you manage; the provider secures the cloud, you secure what you put in it. Design for multiple availability zones, control costs, and lock down a new account before deploying.",
+    "keyPoints": [
+      "NIST's five characteristics: on-demand self-service, broad network access, resource pooling, rapid elasticity, measured service.",
+      "IaaS gives you VMs and you run the OS; PaaS runs your code; SaaS is a finished app; FaaS runs single functions on events.",
+      "Public, private, hybrid and multi-cloud describe where infrastructure runs and who shares it.",
+      "A region is a geographic area; an availability zone is an isolated failure domain inside it. Deploy across at least two AZs.",
+      "Shared responsibility: provider secures the cloud itself; you secure identities, data, configuration and (in IaaS) the OS.",
+      "Egress, idle resources and forgotten storage drive surprise bills; set budget alerts.",
+      "First hour on a new account: MFA on root, no root access keys, budget alerts, audit logging, least-privilege IAM.",
+      "Roles with temporary credentials beat long-lived access keys for workloads."
+    ],
+    "definitions": [
+      { "term": "Elasticity", "meaning": "Provisioning and releasing resources automatically as demand rises and falls." },
+      { "term": "Availability zone", "meaning": "One or more discrete data centres in a region with independent power, cooling and networking." },
+      { "term": "Shared responsibility", "meaning": "The split of security duties: the provider secures the cloud infrastructure, the customer secures what runs in it." },
+      { "term": "Egress", "meaning": "Data leaving the cloud provider's network (to the internet or another region); typically charged." },
+      { "term": "Least privilege", "meaning": "Granting only the permissions needed for the task and nothing more." },
+      { "term": "CIDR", "meaning": "Notation such as 10.0.0.0/16 that defines an IP address range by a prefix length." }
+    ]
+  },
+  "sections": [
+    {
+      "id": "intro", "kind": "intro", "title": "What is cloud computing?", "level": "beginner", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "**Cloud computing** is the delivery of computing resources (servers, storage, databases, networking, software) over the internet on a pay-per-use basis. Instead of owning data centres, you rent what you need from a provider such as AWS, Azure or GCP.\n\nThe repo uses an electricity analogy: you do not run a power plant, you plug in and pay for what you use. NIST defines the cloud by five characteristics:" },
+        { "t": "compare", "title": "NIST's five essential characteristics", "columns": ["Characteristic", "What it means in practice"], "rows": [
+          { "label": "On-demand self-service", "cells": ["Provision without talking to a person", "Launch a server from the console or CLI"] },
+          { "label": "Broad network access", "cells": ["Reachable through standard mechanisms", "Manage everything from a laptop anywhere"] },
+          { "label": "Resource pooling", "cells": ["Multi-tenant shared hardware, logically isolated", "Your workload shares physical hosts with others"] },
+          { "label": "Rapid elasticity", "cells": ["Scale out and in quickly, sometimes automatically", "Add servers in a traffic spike, remove them after"] },
+          { "label": "Measured service", "cells": ["Usage is metered and reported", "Bill reflects GB stored and CPU-hours used"] }
+        ] },
+        { "t": "callout", "tone": "note", "title": "How to read this lesson", "text": "Sections marked *repo* follow the repository notes. Sections marked *supplement* add background the repo does not cover. Prices and limits change often: treat numbers as illustrations and check the provider's current documentation." }
+      ]
+    },
+    {
+      "id": "why", "kind": "why", "title": "Why teams move to the cloud", "level": "beginner", "origin": "repo",
+      "blocks": [
+        { "t": "compare", "title": "Traditional IT versus cloud", "columns": ["Traditional IT", "Cloud"], "rows": [
+          { "label": "Capital cost", "cells": ["High upfront (buy hardware)", "Low upfront (rent)"] },
+          { "label": "Provisioning", "cells": ["Days to weeks", "Minutes"] },
+          { "label": "Scaling", "cells": ["Manual, limited by hardware", "Elastic, can be automatic"] },
+          { "label": "Capacity planning", "cells": ["Over-provision for peak", "Right-size and scale dynamically"] },
+          { "label": "Global reach", "cells": ["Build data centres", "Use the provider's regions"] }
+        ] },
+        { "t": "md", "text": "Cloud moves spending from **CapEx** (upfront capital) to **OpEx** (ongoing, usage-based). The repo also lists trade-offs: **vendor lock-in**, **unpredictable costs**, **latency** to distant regions, **compliance and data residency** rules, and **shared tenancy** concerns. Knowing both sides lets you make deliberate choices rather than assume cloud is always cheaper." }
+      ]
+    },
+    {
+      "id": "models", "kind": "concepts", "title": "Service models and deployment models", "level": "beginner", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "The **service model** answers: *how much do you manage?* The more the provider manages, the less control but the less operational work you have." },
+        { "t": "compare", "title": "IaaS, PaaS, SaaS and FaaS", "columns": ["IaaS", "PaaS", "SaaS", "FaaS"], "rows": [
+          { "label": "You get", "cells": ["Virtual machines, storage, network", "A platform to run your code", "A finished application", "Single functions run on events"] },
+          { "label": "You manage", "cells": ["OS, runtime, app, data", "App code and data, configuration", "Your data and user settings", "Function code, triggers, settings"] },
+          { "label": "Provider manages", "cells": ["Hardware, hypervisor", "Plus OS, runtime, scaling", "Everything else", "Plus servers and scaling"] },
+          { "label": "Examples", "cells": ["EC2, Azure VMs, Compute Engine", "Elastic Beanstalk, App Service, App Engine", "Gmail, Slack, GitHub", "Lambda, Azure Functions, Cloud Functions"] },
+          { "label": "Trade-off", "cells": ["Max control, most ops work", "Less control, faster delivery", "Least control", "Cold starts and time limits"] }
+        ] },
+        { "t": "md", "text": "The **deployment model** answers: *where does it run and who shares it?*" },
+        { "t": "compare", "title": "Deployment models", "columns": ["Public", "Private", "Hybrid", "Multi-cloud"], "rows": [
+          { "label": "Definition", "cells": ["Provider-owned, shared, over the internet", "Dedicated to one organisation", "Public plus private, connected", "Two or more public providers"] },
+          { "label": "Good for", "cells": ["Most web apps, variable demand", "Strict regulation, data residency", "Gradual migration, compliance boundaries", "Best-of-breed services, avoiding single-vendor dependency"] },
+          { "label": "Main cost", "cells": ["Less control, lock-in risk", "High capital cost, you manage it all", "Most complex to manage", "Highest operational complexity"] }
+        ] },
+        { "t": "reveal", "prompt": "A team deploys a Python web app by pushing code to a managed platform that handles OS patching and scaling. Which service model is this, and what do they still own?", "hint": "Who patches the OS?", "blocks": [
+          { "t": "md", "text": "**PaaS.** The provider manages the OS, runtime and scaling. The team still owns the application code, the data, application configuration (such as environment variables) and access control." }
+        ] }
+      ]
+    },
+    {
+      "id": "geography", "kind": "concepts", "title": "Regions, availability zones and the edge", "level": "beginner", "origin": "repo",
+      "blocks": [
+        { "t": "diagram", "title": "Cloud geography", "direction": "TB", "nodes": [
+          { "id": "geo", "label": "Geography", "detail": "A geopolitical area, often relevant for data-residency rules.", "group": "area" },
+          { "id": "region", "label": "Region (us-east-1)", "detail": "A geographic area containing several isolated data-centre groups. Failures here do not affect other regions; services mostly run inside one region.", "group": "area" },
+          { "id": "az1", "label": "AZ a", "detail": "One or more data centres with independent power, cooling and networking.", "group": "zone" },
+          { "id": "az2", "label": "AZ b", "detail": "A separate failure domain, connected to AZ a with low-latency fibre.", "group": "zone" },
+          { "id": "dc", "label": "Data centres", "detail": "Buildings holding racks of servers.", "group": "facility" },
+          { "id": "edge", "label": "Edge locations", "detail": "Much more numerous small sites used for CDN and DNS to cut latency for users.", "group": "edge" }
+        ], "edges": [["geo", "region"], ["region", "az1"], ["region", "az2"], ["az1", "dc"], ["az2", "dc"], ["region", "edge", "content delivery"]], "caption": "Click a box to read what it is. Hierarchy as described in the repo notes." },
+        { "t": "md", "text": "Choosing a **region**, in the repo's order: compliance and data residency first (non-negotiable), then latency to users, service availability, cost, and a nearby region for disaster recovery. A workload in a single **AZ** dies with that AZ, so best practice is to spread across at least two." },
+        { "t": "reveal", "prompt": "Why does placing a database standby in a second AZ help, but not protect against a whole-region outage?", "hint": "What does an AZ failure domain cover?", "blocks": [
+          { "t": "md", "text": "AZs are isolated failure domains inside one region, so a power or fire event in AZ a leaves AZ b running and traffic can fail over. A whole-region problem affects every AZ in it. For that you need a second region (disaster recovery), which costs more and adds cross-region data transfer charges." }
+        ] },
+        { "t": "callout", "tone": "tip", "text": "Data transfer follows geography: within an AZ is free for private traffic, between AZs and between regions is charged, and egress to the internet is the most expensive. Keep chatty services close together." }
+      ]
+    },
+    {
+      "id": "shared", "kind": "concepts", "title": "The shared responsibility model", "level": "beginner", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "**The provider secures the cloud; you secure what is in the cloud.** Most real breaches come from customer misconfiguration, not the provider's infrastructure being broken into: public storage buckets, overly permissive IAM policies, unpatched guest operating systems, credentials in repositories, missing encryption." },
+        { "t": "compare", "title": "Who handles what, as the model changes", "columns": ["IaaS (VM)", "PaaS / managed database", "Serverless function", "SaaS"], "rows": [
+          { "label": "Provider", "cells": ["Hardware, hypervisor", "Plus DB engine, OS, patching", "Plus runtime, OS, scaling", "The whole application stack"] },
+          { "label": "You", "cells": ["Guest OS patching, app, data, network rules, IAM", "Data, DB configuration, IAM", "Function code, IAM, data", "Your data, users and access settings"] }
+        ] },
+        { "t": "callout", "tone": "warn", "title": "Data and access are always yours", "text": "In every model you remain responsible for your data, who can access it, and how it is configured. The provider cannot fix a public bucket or a policy with `\"Action\": \"*\", \"Resource\": \"*\"` for you." },
+        { "t": "reveal", "prompt": "An EC2 instance is compromised through an unpatched web server package. Whose responsibility was the patch?", "hint": "Which layer is the package in?", "blocks": [
+          { "t": "md", "text": "The customer's. AWS patches the hypervisor and hardware; the guest OS and software inside the instance are yours (IaaS). The repo suggests automation such as SSM Patch Manager to stay current." }
+        ] }
+      ]
+    },
+    {
+      "id": "billing", "kind": "concepts", "title": "Billing basics", "level": "beginner", "origin": "repo",
+      "blocks": [
+        { "t": "compare", "title": "Pricing models", "columns": ["On-demand", "Reserved / committed", "Spot / preemptible"], "rows": [
+          { "label": "Commitment", "cells": ["None", "1 or 3 years", "None, but can be reclaimed"] },
+          { "label": "Discount (repo notes)", "cells": ["List price", "Typically 30-72% off", "Up to roughly 90%"] },
+          { "label": "Best for", "cells": ["Dev/test, unpredictable load", "Steady production workloads", "Interruptible batch, CI, ML training"] },
+          { "label": "Avoid for", "cells": ["Constant 24/7 use you can predict", "Workloads likely to change", "Databases and stateful services"] }
+        ] },
+        { "t": "code", "lang": "python", "caption": "Illustrative arithmetic using the repo's example (t3.medium ~ $0.0416/hour on-demand; check current prices)", "code": "hourly = 0.0416\nmonth_hours = 24 * 30\non_demand = hourly * month_hours\ncommitted = on_demand * (1 - 0.40)   # a 40% commitment discount, within the repo's 30-72% range\nprint(round(on_demand, 2))   # 29.95\nprint(round(committed, 2))   # 17.97" },
+        { "t": "md", "text": "**Cost drivers to watch:** data transfer (egress), storage nobody deletes (old snapshots, unused volumes, forgotten buckets), idle resources (dev environments running overnight) and oversized instances. Set **budget alerts** before you deploy." },
+        { "t": "reveal", "prompt": "A nightly batch job can safely restart if interrupted. Which pricing model fits, and why?", "hint": "Think about fault tolerance.", "blocks": [
+          { "t": "md", "text": "**Spot/preemptible capacity.** It is spare capacity sold at a steep discount that the provider can reclaim with short notice (AWS gives 2 minutes per the repo). A restartable batch job tolerates that, so you get the discount without the risk." }
+        ] }
+      ]
+    },
+    {
+      "id": "safety", "kind": "best-practices", "title": "New account safety checklist", "level": "intermediate", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "The repo's checklist should be done in the **first hour** of any new account, before deploying anything. The AWS version, in priority order:" },
+        { "t": "md", "text": "1. **Enable MFA on the root account** and do not create root access keys (delete any that exist).\n2. **Set up billing alerts** (a budget with an alert before spend surprises you).\n3. **Enable audit logging:** CloudTrail in all regions; consider AWS Config and GuardDuty.\n4. **Block S3 public access** at the account level and enable EBS default encryption.\n5. **Do not use root daily.** Use IAM Identity Center (SSO) for humans; avoid long-lived access keys.\n6. **Apply least privilege;** avoid `*` in Action or Resource.\n7. **Harden defaults:** review the default VPC and avoid the default security group." },
+        { "t": "code", "lang": "bash", "caption": "Two commands from the repo's checklist (AWS CLI). Replace the account ID; run only in an account you own.", "code": "aws ec2 enable-ebs-encryption-by-default\naws s3control put-public-access-block \\\n  --account-id 123456789012 \\\n  --public-access-block-configuration \\\n  \"BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true\"" },
+        { "t": "callout", "tone": "warn", "text": "Never put access keys, passwords or tokens in source code or screenshots. Prefer roles (temporary credentials) and a secrets manager." }
+      ]
+    },
+    {
+      "id": "services", "kind": "concepts", "title": "A tour of core services", "level": "intermediate", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "Every provider offers the same building blocks under different names. Learn the concept once, then use the lookup table." },
+        { "t": "tabs", "tabs": [
+          { "label": "Compute", "blocks": [
+            { "t": "md", "text": "- **Virtual machines:** full OS control; you patch and size them (EC2, Azure VMs, Compute Engine).\n- **Containers:** share the host kernel, start fast, package an app and its dependencies; run at scale with orchestrators such as Kubernetes (EKS, AKS, GKE) or ECS.\n- **Serverless functions:** run code on events and scale to zero; watch cold starts and execution-time limits." }
+          ] },
+          { "label": "Storage", "blocks": [
+            { "t": "md", "text": "- **Object** (S3, Blob, Cloud Storage): flat objects addressed by bucket and key; replace whole objects; ideal for media, backups, logs and static sites.\n- **Block** (EBS, Managed Disks, Persistent Disk): a raw disk for a VM or database.\n- **File** (EFS, Azure Files, Filestore): shared network filesystem.\n- **Archive:** cheap cold storage with slow retrieval." }
+          ] },
+          { "label": "Databases", "blocks": [
+            { "t": "md", "text": "- **SQL (relational):** tables, ACID transactions, JOINs; for orders, inventory, finance.\n- **NoSQL:** key-value, document, wide-column; flexible schemas and scale for specific access patterns.\n- **OLTP vs OLAP:** many short transactions versus heavy analytical queries over large data.\n- **Managed vs self-hosted:** managed services patch, back up and fail over for you at higher unit cost and with less control." }
+          ] },
+          { "label": "IAM", "blocks": [
+            { "t": "md", "text": "Every API call asks two questions: **authentication** (who are you?) and **authorization** (are you allowed?). A **principal** (user, role, service account, federated identity) is granted permissions by **policies**. **Roles** issue temporary credentials, which makes them better than long-lived keys for machines. Start from no permissions and add only what is needed." }
+          ] }
+        ] },
+        { "t": "compare", "title": "Cross-cloud lookup (from the repo)", "columns": ["AWS", "Azure", "GCP"], "rows": [
+          { "label": "Virtual machines", "cells": ["EC2", "Virtual Machines", "Compute Engine"] },
+          { "label": "Managed Kubernetes", "cells": ["EKS", "AKS", "GKE"] },
+          { "label": "Serverless functions", "cells": ["Lambda", "Azure Functions", "Cloud Functions"] },
+          { "label": "Object storage", "cells": ["S3", "Blob Storage", "Cloud Storage"] },
+          { "label": "Block storage", "cells": ["EBS", "Managed Disks", "Persistent Disk"] },
+          { "label": "Private network", "cells": ["VPC", "Virtual Network", "VPC Network"] },
+          { "label": "DNS", "cells": ["Route 53", "Azure DNS", "Cloud DNS"] }
+        ] }
+      ]
+    },
+    {
+      "id": "networking", "kind": "how", "title": "Cloud networking: VPCs, CIDR and subnets", "level": "intermediate", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "A **VPC** (virtual private cloud) is your isolated network inside the provider. You choose its address range in **CIDR** notation, then divide it into **subnets**, each tied to one AZ in AWS. Public subnets route to the internet gateway; private subnets reach out through a NAT gateway and accept no direct inbound traffic from the internet. A common design puts load balancers in public subnets, apps in private subnets and databases in the most restricted data subnets." },
+        { "t": "demo", "id": "cidr" },
+        { "t": "code", "lang": "python", "caption": "Carving subnets from a VPC range with the standard library", "code": "import ipaddress\n\nvpc = ipaddress.ip_network(\"10.0.0.0/16\")\nsubnet = ipaddress.ip_network(\"10.0.1.0/24\")\nprint(vpc.num_addresses)             # 65536\nprint(subnet.num_addresses)          # 256\nprint(subnet.num_addresses - 5)      # 251 (AWS reserves 5 addresses per subnet)\nprint(subnet[0], subnet[-1])         # 10.0.1.0 10.0.1.255\nprint(subnet.subnet_of(vpc))         # True\nprint(ipaddress.ip_network(\"10.0.1.0/28\").num_addresses)  # 16" },
+        { "t": "callout", "tone": "tip", "text": "Pick VPC ranges from the private RFC 1918 blocks (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16) and make sure they do not overlap with VPCs you may peer with or your on-premises network." },
+        { "t": "reveal", "prompt": "Why does a /24 subnet in AWS give you 251 usable addresses, not 256?", "hint": "Think of addresses the platform keeps for itself.", "blocks": [
+          { "t": "md", "text": "AWS reserves 5 addresses in every subnet (network address, VPC router, DNS, one for future use and the broadcast address), so 256 - 5 = 251." }
+        ] }
+      ]
+    },
+    {
+      "id": "mistakes", "kind": "mistakes", "title": "Common mistakes", "level": "beginner", "origin": "supplement",
+      "blocks": [
+        { "t": "md", "text": "Beginners often assume the provider secures everything, run in a single zone, and forget cost controls. The interactive list below covers the main misconceptions." }
+      ]
+    },
+    {
+      "id": "advanced", "kind": "advanced", "title": "Going deeper", "level": "advanced", "origin": "repo",
+      "blocks": [
+        { "t": "expand", "title": "Repo note is out of date: AWS Free Tier", "blocks": [
+          { "t": "callout", "tone": "warn", "title": "Check the repo note", "text": "`Cloud-Learnings/00-foundations/billing-basics.md` describes a 12-month Free Tier with 750 hours/month of t2.micro or t3.micro. When I fetched aws.amazon.com/free on 2026-11-30, the page offered new customers up to $200 in credits and said the Free plan account closes after 6 months or when credits run out, whichever comes first. The always-free items (for example Lambda's monthly free allowance) are a separate matter: re-check current terms before relying on any free-tier figure." }
+        ] },
+        { "t": "expand", "title": "Lock-in versus convenience", "blocks": [
+          { "t": "md", "text": "The repo notes that proprietary services (such as AWS Lambda or Azure Cosmos DB) make migration harder, and suggests mitigations such as open standards and containerised workloads. Multi-cloud avoids single-vendor dependency but, as the repo's trade-off table says, adds operational complexity, skill requirements and egress fees. Many teams accept some lock-in for faster delivery." }
+        ] },
+        { "t": "expand", "title": "Why roles beat access keys (supplement)", "blocks": [
+          { "t": "md", "text": "A workload that assumes a role receives short-lived credentials that are refreshed automatically, so there is no long-lived secret to leak into a repository or CI log. Human users should prefer SSO (for example IAM Identity Center) for temporary CLI credentials. Check your provider's documentation for the exact credential lifetimes, which vary by service and configuration." }
+        ] }
+      ]
+    },
+    {
+      "id": "related", "kind": "related", "title": "Related topics", "level": "beginner", "origin": "supplement",
+      "blocks": [
+        { "t": "md", "text": "Next, *AWS Core Services* applies these ideas to AWS, *Cloud Security* goes deeper on IAM, secrets and threat modelling, and *Networking: TCP/IP, DNS, TLS, CIDR and Load Balancing* expands the networking section above." }
+      ]
+    }
+  ],
+  "mistakes": [
+    { "id": "m1", "title": "Assuming the provider secures everything", "wrong": "It is in the cloud, so the provider handles security.", "why": "The provider secures the infrastructure; you remain responsible for data, identities, configuration and, on IaaS, the guest OS.", "fix": "Map each layer to owner using the shared responsibility model and close your side (MFA, least privilege, patching, encryption)." },
+    { "id": "m2", "title": "Running in a single availability zone", "wrong": "A cloud region is always highly available so one AZ is enough.", "why": "An AZ is one failure domain; if it fails, a single-AZ workload goes down with it.", "fix": "Spread instances and database replicas across at least two AZs." },
+    { "id": "m3", "title": "Treating cloud as automatically cheaper", "wrong": "Pay-per-use means the bill will be small.", "why": "Idle resources, egress charges and forgotten storage accumulate; steady workloads can be cheaper with commitments.", "fix": "Set budget alerts, delete unused resources, and match pricing models to workload patterns." },
+    { "id": "m4", "title": "Using the root account or long-lived keys daily", "wrong": "The root account is convenient for everything.", "why": "Root has unrestricted access that IAM policies cannot limit; leaked long-lived keys are a classic breach cause.", "fix": "MFA on root, no root keys, use SSO or roles with least privilege." },
+    { "id": "m5", "title": "Confusing hybrid and multi-cloud", "wrong": "Using two providers is hybrid cloud.", "why": "Hybrid combines cloud with private or on-premises infrastructure; multi-cloud uses two or more public cloud providers.", "fix": "Say which environments are being combined before choosing tools." }
+  ],
+  "quiz": [
+    { "id": "q1", "type": "tf", "kind": "concept", "difficulty": 1, "prompt": "In an IaaS model such as a virtual machine, the cloud provider patches the guest operating system for you.", "answer": false, "explain": "In IaaS the provider manages hardware and the hypervisor; the guest OS, runtime and application are yours.", "hint": "Who owns the layers above the hypervisor?" },
+    { "id": "q2", "type": "mcq", "kind": "concept", "difficulty": 1, "prompt": "Which NIST characteristic describes adding servers during a traffic spike and removing them afterwards?", "options": ["Measured service", "Broad network access", "Rapid elasticity", "Resource pooling"], "answer": 2, "explain": "Rapid elasticity is provisioning and releasing resources, sometimes automatically, to match demand.", "wrong": { "0": "Measured service is about metering and reporting usage.", "1": "Broad network access is about reaching resources over standard network mechanisms.", "3": "Resource pooling is multi-tenant sharing of hardware." }, "hint": "Think scale out and in." },
+    { "id": "q3", "type": "mcq", "kind": "concept", "difficulty": 1, "prompt": "A team wants to deploy application code without managing servers or operating systems, but still control the code and data. Which model fits best?", "options": ["IaaS", "PaaS", "SaaS", "Private cloud"], "answer": 1, "explain": "PaaS manages the OS, runtime and scaling while you manage the application and its data.", "wrong": { "0": "IaaS leaves OS and runtime management to you.", "2": "SaaS is a finished application; you do not deploy your own code.", "3": "Private cloud is a deployment model, not a service model." }, "hint": "Who runs the runtime?" },
+    { "id": "q4", "type": "mcq", "kind": "code", "difficulty": 2, "prompt": "What does this code print?", "code": { "lang": "python", "code": "import ipaddress\nsubnet = ipaddress.ip_network(\"10.0.1.0/24\")\nprint(subnet.num_addresses - 5)" }, "options": ["256", "250", "254", "251"], "answer": 3, "explain": "A /24 has 256 addresses; subtracting AWS's 5 reserved addresses leaves 251.", "wrong": { "0": "256 is the total before reserved addresses.", "1": "AWS reserves 5, not 6.", "2": "254 is the classic usable count for traditional networks (minus network and broadcast), not AWS's figure." }, "hint": "AWS reserves five addresses per subnet." },
+    { "id": "q5", "type": "multi", "kind": "concept", "difficulty": 2, "prompt": "On an EC2 instance, which of these are the customer's responsibility? Select all that apply.", "options": ["Patching the guest operating system", "Physical security of the data centre", "Security group rules", "IAM policies and MFA"], "answer": [0, 2, 3], "explain": "The customer owns the guest OS, network rules and identity configuration. Physical security belongs to the provider.", "wrong": { "1": "Guards, cameras and facility access are the provider's job." }, "hint": "Which items are configured inside your account?" },
+    { "id": "q6", "type": "mcq", "kind": "scenario", "difficulty": 2, "prompt": "A nightly data-processing job can restart from a checkpoint if interrupted. Which purchasing option is the best fit?", "options": ["Spot or preemptible instances", "A 3-year reservation for an always-on database", "On-demand instances only", "A dedicated private cloud"], "answer": 0, "explain": "Interruptible, fault-tolerant work can use deeply discounted spare capacity.", "wrong": { "1": "Reservations suit steady 24/7 workloads, not an intermittent job.", "2": "On-demand works but costs the most per unit for tolerant batch work.", "3": "A private cloud is a deployment decision and far more expensive here." }, "hint": "Which model trades reliability for price?" },
+    { "id": "q7", "type": "tf", "kind": "concept", "difficulty": 2, "prompt": "Data entering a cloud provider from the internet (ingress) is usually free, while data leaving to the internet (egress) is typically charged.", "answer": true, "explain": "Egress and cross-region transfer are common cost drivers; ingress is generally free.", "hint": "Which direction do providers monetise?" },
+    { "id": "q8", "type": "short", "kind": "concept", "difficulty": 1, "prompt": "Which protection should you enable first on a brand-new AWS root account? (Two or three words.)", "accept": ["mfa", "multi-factor", "multifactor", "two-factor", "2fa"], "modelAnswer": "Multi-factor authentication (MFA).", "explain": "The root account is unrestricted and cannot be limited by IAM policies, so MFA is the first control.", "hint": "It adds a second proof of identity." },
+    { "id": "q9", "type": "mcq", "kind": "scenario", "difficulty": 3, "prompt": "Your web app and database run entirely in one availability zone, and that zone has a power failure. What design change best prevents the outage?", "options": ["Add more instances in the same zone", "Spread app instances across two AZs and use a multi-AZ database with a standby", "Move to a larger instance type", "Enable a CDN only"], "answer": 1, "explain": "AZs are independent failure domains; deploying across at least two means one AZ failure does not take everything down.", "wrong": { "0": "More instances in the same zone share the same failure domain.", "2": "Bigger instances do not change the failure domain.", "3": "A CDN helps with static content latency but does not keep a dynamic app and database available." }, "hint": "What is the failure domain?" },
+    { "id": "q10", "type": "mcq", "kind": "debug", "difficulty": 3, "prompt": "A Lambda function only needs to read one DynamoDB table, but this policy is attached to its role. What is the problem?", "code": { "lang": "json", "code": "{\n  \"Version\": \"2012-10-17\",\n  \"Statement\": [\n    { \"Effect\": \"Allow\", \"Action\": \"*\", \"Resource\": \"*\" }\n  ]\n}" }, "options": ["The Version date is invalid", "Lambda cannot use IAM roles", "Effect must be Deny", "It violates least privilege by allowing every action on every resource"], "answer": 3, "explain": "A wildcard action and resource grants full access to everything; if the function is compromised the attacker inherits it. Scope to the specific read actions and table ARN.", "wrong": { "0": "2012-10-17 is the standard policy language version.", "1": "Lambda functions run with an IAM execution role.", "2": "Allow is correct for a permission; Deny would block access." }, "hint": "Read the Action and Resource lines." }
+  ],
+  "exercises": [
+    {
+      "id": "e1", "title": "Who manages what?", "difficulty": 1, "kind": "concept",
+      "objective": "Classify services by service model and responsibility.",
+      "concepts": ["IaaS", "PaaS", "SaaS", "FaaS", "shared responsibility"],
+      "statement": "Classify each as IaaS, PaaS, SaaS or FaaS and say who patches the operating system: (a) an EC2 instance, (b) Azure App Service, (c) Gmail, (d) AWS Lambda.",
+      "hints": ["Ask whether you can log in to the OS.", "SaaS means a finished application.", "Functions are run on events."],
+      "expected": "(a) IaaS, you patch. (b) PaaS, provider. (c) SaaS, provider. (d) FaaS, provider.",
+      "checklist": ["All four are classified", "OS owner named for each", "I can say what you still own in PaaS/FaaS"],
+      "solution": [ { "t": "md", "text": "- (a) EC2: **IaaS**. You patch the guest OS.\n- (b) Azure App Service: **PaaS**. The provider patches the OS; you own code, data, configuration.\n- (c) Gmail: **SaaS**. The provider runs everything; you own your data and account settings.\n- (d) Lambda: **FaaS**. The provider manages runtime and OS; you own function code, IAM and data." } ],
+      "explanation": "The higher the abstraction, the more the provider owns, but data and access remain yours in every model.",
+      "extra": "Where would you classify a managed database such as RDS, and what do you still manage?"
+    },
+    {
+      "id": "e2", "title": "Plan a VPC address layout", "difficulty": 2, "kind": "implementation",
+      "objective": "Use CIDR maths to carve subnets for two AZs.",
+      "concepts": ["CIDR", "subnets", "VPC"],
+      "statement": "Using Python's `ipaddress` module, take the VPC `10.0.0.0/16`, split it into /24 subnets, and assign `10.0.1.0/24` and `10.0.3.0/24` as public subnets and `10.0.2.0/24` and `10.0.4.0/24` as private subnets for AZ a and AZ b. Print each name, range and the AWS usable address count (total minus 5).",
+      "starter": { "lang": "python", "code": "import ipaddress\n\nvpc = ipaddress.ip_network(\"10.0.0.0/16\")\nsubnets = list(vpc.subnets(new_prefix=24))\n# build the plan here\n" },
+      "hints": ["subnets[0] is 10.0.0.0/24.", "Use a dict from name to network.", "num_addresses - 5 is the AWS usable count."],
+      "expected": "Four lines, each showing a /24 with 251 usable addresses.",
+      "checklist": ["Correct four ranges", "Usable count is 251", "All subnets are inside the VPC"],
+      "solution": [ { "t": "code", "lang": "python", "code": "import ipaddress\n\nvpc = ipaddress.ip_network(\"10.0.0.0/16\")\nsubnets = list(vpc.subnets(new_prefix=24))\nplan = {\n    \"public-a\": subnets[1],   # 10.0.1.0/24\n    \"private-a\": subnets[2],  # 10.0.2.0/24\n    \"public-b\": subnets[3],   # 10.0.3.0/24\n    \"private-b\": subnets[4],  # 10.0.4.0/24\n}\nfor name, net in plan.items():\n    assert net.subnet_of(vpc)\n    print(name, net, net.num_addresses - 5)" } ],
+      "explanation": "The /16 contains 256 possible /24 blocks; indexing them by position gives the ranges used in the repo's example layout.",
+      "extra": "Add a data subnet in each AZ and check that no two subnets overlap using `overlaps()`."
+    },
+    {
+      "id": "e3", "title": "Design a safe, resilient first deployment", "difficulty": 3, "kind": "design",
+      "objective": "Combine geography, responsibility, cost and safety decisions.",
+      "concepts": ["regions", "availability zones", "shared responsibility", "billing", "account safety"],
+      "statement": "A small team will host a customer-facing web app with a relational database for users in Europe, subject to a rule that customer data stays in the EU. Describe: the region choice and why, how you make it survive an AZ failure, who is responsible for what for your chosen services, two cost controls, and the first five account-safety steps before deploying.",
+      "hints": ["Compliance comes first when choosing a region.", "Think multi-AZ for both compute and database.", "Pick a service model and list what you still own."],
+      "expected": "An EU region, two AZs with a multi-AZ managed database, a responsibility split for the chosen model, budget alerts and right-sizing, and a checklist starting with root MFA.",
+      "checklist": ["Region justified by residency first", "Multi-AZ for app and database", "Responsibility split stated", "Two cost controls", "Five safety steps"],
+      "solution": [ { "t": "md", "text": "- **Region:** an EU region, chosen first for data residency, then latency to European users, service availability and cost.\n- **Resilience:** run app instances in at least two AZs behind a load balancer and use a managed database with a multi-AZ standby. Consider a second region only if the business needs regional disaster recovery.\n- **Responsibility:** with a managed database and, say, containers or a PaaS, the provider owns hardware, hypervisor and the DB engine patching; you own application code, data, encryption settings, IAM, network rules and access configuration. If you choose VMs you also own the guest OS.\n- **Cost controls:** budget alerts, right-sizing, stopping idle dev environments, lifecycle rules for storage, committed pricing for the steady production database only after usage is predictable.\n- **Account safety:** root MFA, no root access keys, budget alert, audit logging (such as CloudTrail), block public storage access, SSO/roles with least privilege instead of long-lived keys." } ],
+      "explanation": "Each decision maps to a part of the lesson: compliance drives region, AZs drive availability, the service model drives responsibility.",
+      "extra": "How would the design change if the app tolerated an hour of downtime but had a very tight budget?"
+    }
+  ],
+  "interview": [
+    {
+      "id": "i1", "level": 1, "type": "conceptual",
+      "question": "Explain IaaS, PaaS, SaaS and FaaS with an example of each.",
+      "hint": "Use who-manages-what.",
+      "answer": "- **IaaS:** raw VMs, storage and networking; you manage the OS and up (EC2).\n- **PaaS:** you deploy code; the provider runs OS, runtime and scaling (Elastic Beanstalk, App Service).\n- **SaaS:** a finished application (Gmail, Slack); you manage data and user settings.\n- **FaaS:** single functions triggered by events with scale-to-zero (Lambda).\nMore abstraction means less control and less operational work.",
+      "keyPoints": ["Who manages OS and runtime", "Examples for each", "Control versus ops trade-off", "Data stays yours in all models"],
+      "commonWrong": [ { "answer": "SaaS means you manage the application servers.", "why": "In SaaS the provider runs everything; you configure and own your data." } ],
+      "followups": [ { "q": "When would you choose IaaS over PaaS?", "a": "When you need OS-level control, legacy software or unsupported runtimes." }, { "q": "Downside of FaaS?", "a": "Cold starts, execution-time limits and statelessness." } ]
+    },
+    {
+      "id": "i2", "level": 1, "type": "conceptual",
+      "question": "What is the shared responsibility model and why does it matter?",
+      "hint": "Security OF the cloud versus IN the cloud.",
+      "answer": "The provider secures the infrastructure (facilities, hardware, hypervisor, managed service software). The customer secures what they put on it: data, identity and access, configuration, network rules and, for IaaS, the guest OS. It matters because most breaches come from customer misconfiguration such as public buckets, over-broad IAM policies and leaked keys, which the provider cannot prevent.",
+      "keyPoints": ["Security of versus in the cloud", "Boundary shifts with the service model", "Customer misconfiguration causes most incidents", "Examples: public buckets, wildcard IAM"],
+      "commonWrong": [ { "answer": "The provider is responsible for all security.", "why": "Customers own data, access and configuration in every model." } ],
+      "followups": [ { "q": "How does the boundary change for Lambda?", "a": "The provider also manages runtime and OS; you own function code, IAM and data." } ]
+    },
+    {
+      "id": "i3", "level": 2, "type": "scenario",
+      "question": "How would you make a web application highly available in a single cloud region?",
+      "hint": "Failure domains at every tier.",
+      "answer": "Deploy across at least two availability zones: a load balancer spanning AZs, app instances (or containers) in each, and a managed database with a multi-AZ standby for automatic failover. Keep state out of instances, use health checks, and test failover. For regional disasters add a second region, accepting the cost and data-transfer charges.",
+      "keyPoints": ["Multi-AZ at every tier", "Load balancer and health checks", "Managed multi-AZ database", "Region failure needs multi-region DR"],
+      "commonWrong": [ { "answer": "A bigger instance makes it highly available.", "why": "It remains a single failure domain." } ],
+      "followups": [ { "q": "What costs rise with multi-AZ?", "a": "Standby capacity and cross-AZ data transfer." }, { "q": "How do you pick the region?", "a": "Compliance first, then latency, service availability, cost and DR pairing." } ]
+    },
+    {
+      "id": "i4", "level": 2, "type": "scenario",
+      "question": "You get a cloud bill much higher than expected. How do you investigate and prevent it?",
+      "hint": "Think cost drivers.",
+      "answer": "Open the provider's cost tool and group by service and resource to find the spike. Common causes: egress, idle or oversized instances, forgotten storage and snapshots. Then act: shut down or right-size, add lifecycle rules, schedule dev environments, consider committed or spot pricing where it fits, and set budget alerts so the next spike is caught early.",
+      "keyPoints": ["Break the bill down by service", "Check egress, idle and orphaned resources", "Right-size and schedule", "Budget alerts"],
+      "commonWrong": [ { "answer": "Cancel the account.", "why": "It does not explain the cause and may destroy data; investigate first." } ],
+      "followups": [ { "q": "When is a reservation a bad idea?", "a": "For workloads whose size or lifetime may change, since you pay whether you use it or not." } ]
+    },
+    {
+      "id": "i5", "level": 3, "type": "conceptual",
+      "question": "Compare hybrid cloud and multi-cloud. When is each justified?",
+      "hint": "Which environments are combined?",
+      "answer": "Hybrid combines public cloud with private or on-premises infrastructure, connected by VPN or a dedicated link; it fits gradual migration, data-sovereignty or compliance boundaries and burst capacity. Multi-cloud uses two or more public providers; it fits best-of-breed services, geographic coverage, leverage in negotiation or acquired companies. Both bring complexity: two toolsets, skills and egress costs.",
+      "keyPoints": ["Hybrid = cloud + on-prem/private", "Multi-cloud = several public providers", "Distinct justifications", "Complexity and cost trade-offs"],
+      "commonWrong": [ { "answer": "Multi-cloud automatically gives high availability.", "why": "It adds complexity; availability still needs deliberate design." } ],
+      "followups": [ { "q": "What tools help?", "a": "Infrastructure as code (Terraform), Kubernetes for portable workloads, unified observability." } ]
+    },
+    {
+      "id": "i6", "level": 2, "type": "debugging",
+      "question": "A security review finds an application using long-lived access keys stored in environment files and a wildcard IAM policy. What do you change?",
+      "hint": "Roles and least privilege.",
+      "answer": "Replace access keys with an IAM role assumed by the workload so it receives short-lived credentials, scope the policy to the exact actions and resources needed, store any remaining secrets in a secrets manager, rotate or delete the old keys, and review usage with access-analysis tooling.",
+      "keyPoints": ["Roles with temporary credentials", "Least-privilege policy", "Secrets manager", "Rotate and delete old keys"],
+      "commonWrong": [ { "answer": "Rename the environment file so it is less obvious.", "why": "Obscurity does not remove the long-lived credential risk." } ],
+      "followups": [ { "q": "How do humans get CLI access safely?", "a": "Through SSO such as IAM Identity Center, which issues temporary credentials." } ]
+    }
+  ],
+  "flashcards": [
+    { "id": "f1", "kind": "concept", "front": "NIST's five characteristics?", "back": "On-demand self-service, broad network access, resource pooling, rapid elasticity, measured service." },
+    { "id": "f2", "kind": "definition", "front": "IaaS", "back": "Provider supplies VMs, storage and networking; you manage the OS and everything above." },
+    { "id": "f3", "kind": "definition", "front": "PaaS", "back": "Provider runs OS, runtime and scaling; you deploy code and manage data and configuration." },
+    { "id": "f4", "kind": "definition", "front": "FaaS", "back": "Run single functions on events; provider handles servers and scaling to zero. Watch cold starts and time limits." },
+    { "id": "f5", "kind": "concept", "front": "Region versus availability zone", "back": "A region is a geographic area; an AZ is an isolated failure domain within it. Use at least two AZs." },
+    { "id": "f6", "kind": "concept", "front": "Shared responsibility in one line", "back": "The provider secures the cloud; you secure what you put in it (data, access, configuration, guest OS on IaaS)." },
+    { "id": "f7", "kind": "concept", "front": "Three pricing models?", "back": "On-demand (flexible, priciest), reserved/committed (1 or 3 years, steady loads), spot (cheap, interruptible)." },
+    { "id": "f8", "kind": "concept", "front": "Biggest surprise-bill drivers?", "back": "Egress, idle resources, forgotten storage and oversized instances." },
+    { "id": "f9", "kind": "concept", "front": "First steps on a new AWS account?", "back": "MFA on root, no root keys, budget alert, audit logging, block public S3, least-privilege IAM." },
+    { "id": "f10", "kind": "concept", "front": "Hybrid versus multi-cloud?", "back": "Hybrid = cloud plus on-premises/private. Multi-cloud = two or more public clouds." },
+    { "id": "f11", "kind": "concept", "front": "Usable IPs in an AWS /24 subnet?", "back": "251: 256 minus 5 reserved addresses." }
+  ]
+}

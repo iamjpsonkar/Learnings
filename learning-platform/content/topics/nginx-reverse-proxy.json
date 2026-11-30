@@ -1,0 +1,351 @@
+{
+  "id": "nginx-reverse-proxy",
+  "summary": "How NGINX serves static files, proxies requests to backends, balances load across them and terminates HTTPS, with Docker and Node.js demos and a troubleshooting method.",
+  "minutes": 45,
+  "tags": ["nginx", "reverse proxy", "load balancing", "tls", "https", "upstream", "docker"],
+  "sources": [
+    { "path": "NGINX/README.md", "note": "All sections: static serving, reverse proxy, load balancing, HTTPS/TLS termination, troubleshooting, concepts" },
+    { "path": "NGINX/static-server-app/index.html", "note": "Static page served from a bind mount" },
+    { "path": "NGINX/reverse-proxy-app/default.conf", "note": "Reverse proxy server block" },
+    { "path": "NGINX/reverse-proxy-app/server.js", "note": "Node.js backend for the proxy demo" },
+    { "path": "NGINX/load-balancer-app/default.conf", "note": "Upstream block with two backends" },
+    { "path": "NGINX/load-balancer-app/server1.js", "note": "First load-balancing backend" },
+    { "path": "NGINX/load-balancer-app/server2.js", "note": "Second load-balancing backend" },
+    { "path": "NGINX/ssl-tls-app/default.conf", "note": "HTTPS server block and HTTP redirect" },
+    { "path": "NGINX/ssl-tls-app/server.js", "note": "Plain HTTP backend behind TLS termination" }
+  ],
+  "recap": {
+    "summary": "NGINX is an event-driven web server that can serve static files, forward requests to application servers (reverse proxy), spread them across several servers (load balancing) and handle HTTPS so backends can speak plain HTTP (TLS termination). In Docker, containers on one user-defined network reach each other by name, so NGINX can proxy to a backend that has no published port.",
+    "keyPoints": [
+      "A server block with listen and a location block defines how requests are handled.",
+      "proxy_pass forwards a request; proxy_set_header passes Host, client IP and protocol to the backend.",
+      "An upstream block groups backends; the default method is round-robin, with least_conn and ip_hash as alternatives.",
+      "ip_hash keeps a client on one backend, subject to backend membership.",
+      "TLS termination: browser to NGINX is HTTPS, NGINX to backend is HTTP; certificate paths are paths inside the container.",
+      "Backends must listen on 0.0.0.0 inside their container so NGINX can reach them.",
+      "Debug from the backend outward: backend running, logs, network, nginx -t, NGINX logs, then the public port.",
+      "root appends the URI to the path; alias replaces the matched location prefix."
+    ],
+    "definitions": [
+      { "term": "Reverse proxy", "meaning": "A server that receives client requests and forwards them to a backend, so clients talk only to the proxy." },
+      { "term": "Upstream", "meaning": "A named group of backend servers that NGINX can proxy to and balance across." },
+      { "term": "Round-robin", "meaning": "Distributing requests to the servers in turn; the default NGINX method." },
+      { "term": "TLS termination", "meaning": "Handling HTTPS (decryption) at the proxy and forwarding plain HTTP to the backend." },
+      { "term": "502 Bad Gateway", "meaning": "The proxy received no valid response from the upstream, often because it could not connect." }
+    ]
+  },
+  "sections": [
+    {
+      "id": "intro", "kind": "intro", "title": "What is NGINX?", "level": "beginner", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "NGINX is a web server that can also act as a **reverse proxy**, **load balancer**, **HTTP cache**, **TLS termination point** and mail proxy. It uses an event-driven architecture and is commonly used to serve static files and route HTTP traffic to application servers.\n\nThe repo's `NGINX/` folder has four runnable demos built from Docker and Node.js: static serving, reverse proxy, load balancing and HTTPS." },
+        { "t": "callout", "tone": "note", "title": "How to read this lesson", "text": "Sections marked *repo* follow `NGINX/README.md` and its config files. Sections marked *supplement* add background. Where I say I ran or verified something, I ran the repo's demos with `nginx:latest` and `node:22-alpine` on Docker Desktop (macOS), using different host ports and a scratch copy for any modified config." }
+      ]
+    },
+    {
+      "id": "why", "kind": "why", "title": "Why put NGINX in front?", "level": "beginner", "origin": "repo",
+      "blocks": [
+        { "t": "compare", "title": "Common use cases (from the notes)", "columns": ["Use case", "Example"], "rows": [
+          { "label": "Static web server", "cells": ["Static web server", "Serve HTML, CSS, JavaScript, images"] },
+          { "label": "Reverse proxy", "cells": ["Reverse proxy", "Forward requests to Node.js, Python or Java services"] },
+          { "label": "Load balancer", "cells": ["Load balancer", "Distribute requests across several backend instances"] },
+          { "label": "TLS termination", "cells": ["TLS termination", "Handle HTTPS at the edge and proxy to an internal service"] },
+          { "label": "Caching / rate limiting", "cells": ["Caching, rate limiting", "Cache eligible upstream responses; limit request rates"] }
+        ] },
+        { "t": "md", "text": "One front door lets you scale, secure and change backends without clients noticing." }
+      ]
+    },
+    {
+      "id": "flow", "kind": "concepts", "title": "Request flows", "level": "beginner", "origin": "repo",
+      "blocks": [
+        { "t": "diagram", "title": "How a request travels in each mode", "direction": "LR", "nodes": [
+          { "id": "browser", "label": "Browser", "detail": "The client. It only ever talks to NGINX.", "group": "client" },
+          { "id": "nginx", "label": "NGINX", "detail": "Accepts connections on listen ports, matches a server and location, then serves a file or proxies.", "group": "edge" },
+          { "id": "files", "label": "Static files", "detail": "Files on disk (or a bind mount) served directly.", "group": "backend" },
+          { "id": "app", "label": "One backend", "detail": "A single Node.js (or other) application server.", "group": "backend" },
+          { "id": "pool", "label": "Backend pool", "detail": "Several instances grouped in an upstream block.", "group": "backend" }
+        ], "edges": [["browser", "nginx", "HTTP / HTTPS"], ["nginx", "files", "static"], ["nginx", "app", "reverse proxy"], ["nginx", "pool", "load balancing"]], "caption": "Static serving, reverse proxy, load balancing; with TLS termination the browser leg is HTTPS and the backend leg is HTTP." }
+      ]
+    },
+    {
+      "id": "static", "kind": "how", "title": "Serving static files", "level": "beginner", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "NGINX can serve files directly with no Node.js involved. The repo bind-mounts a local folder into the image's default web root, read-only:" },
+        { "t": "code", "lang": "bash", "caption": "NGINX/README.md section 4.2 (run from the NGINX/ directory)", "file": "NGINX/README.md", "code": "docker run -d \\\n  --name static-nginx \\\n  -p 8080:80 \\\n  -v \"$PWD/static-server-app:/usr/share/nginx/html:ro\" \\\n  nginx:latest\n\ncurl -i http://localhost:8080\ndocker rm -f static-nginx" },
+        { "t": "md", "text": "Because it is a bind mount, you can edit `static-server-app/index.html` on the host and NGINX serves the new version without rebuilding anything. The `:ro` suffix makes the mount read-only inside the container." },
+        { "t": "md", "text": "When you write your own `location` blocks, `root` and `alias` map URIs to files differently:" },
+        { "t": "code", "lang": "nginx", "caption": "root appends the URI; alias replaces the matched prefix (NGINX/README.md section 9)", "code": "location /static/ {\n    root /data/www;        # /static/image.png -> /data/www/static/image.png\n}\n\nlocation /assets/ {\n    alias /data/www/;      # /assets/image.png -> /data/www/image.png\n}" },
+        { "t": "reveal", "prompt": "With `location /static/ { alias /data/www/; }` which file does `/static/image.png` map to?", "hint": "alias replaces the location prefix.", "blocks": [
+          { "t": "md", "text": "`/data/www/image.png`. The matching prefix `/static/` is replaced by the alias path. I confirmed the equivalent behaviour with an `/assets/` alias in a scratch container: a file at `/data/www/image.txt` was served, and with `root` the file had to live under `/data/www/static/`." }
+        ] }
+      ]
+    },
+    {
+      "id": "proxy", "kind": "how", "title": "Reverse proxy to Node.js", "level": "intermediate", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "A reverse proxy receives the client's request and forwards it to a backend. The client talks to NGINX, never directly to Node.js. Here is the repo's config:" },
+        { "t": "code", "lang": "nginx", "caption": "NGINX/reverse-proxy-app/default.conf", "file": "NGINX/reverse-proxy-app/default.conf", "code": "server {\n    listen 80;\n    server_name localhost;\n\n    location / {\n        proxy_pass http://rp-node:3000;\n\n        proxy_http_version 1.1;\n        proxy_set_header Host $host;\n        proxy_set_header X-Real-IP $remote_addr;\n        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n        proxy_set_header X-Forwarded-Proto $scheme;\n    }\n}" },
+        { "t": "compare", "title": "What each proxy_set_header line does", "columns": ["Header", "Value", "Why the backend wants it"], "rows": [
+          { "label": "Host", "cells": ["`Host`", "`$host`", "The hostname the client asked for"] },
+          { "label": "X-Real-IP", "cells": ["`X-Real-IP`", "`$remote_addr`", "The client's IP; otherwise the backend sees only NGINX's address"] },
+          { "label": "X-Forwarded-For", "cells": ["`X-Forwarded-For`", "`$proxy_add_x_forwarded_for`", "The chain of client and proxy addresses"] },
+          { "label": "X-Forwarded-Proto", "cells": ["`X-Forwarded-Proto`", "`$scheme`", "Whether the client used http or https"] }
+        ] },
+        { "t": "code", "lang": "javascript", "caption": "NGINX/reverse-proxy-app/server.js: the backend", "file": "NGINX/reverse-proxy-app/server.js", "code": "const http = require('http');\n\nconst server = http.createServer((req, res) => {\n  res.writeHead(200, { 'Content-Type': 'text/plain' });\n  res.end('Hello from the Node.js backend!');\n});\n\nserver.listen(3000, '0.0.0.0', () => {\n  console.log('Node.js server listening on port 3000');\n});" },
+        { "t": "stepper", "title": "Wiring the demo together", "diagram": {
+          "direction": "LR",
+          "nodes": [
+            { "id": "net", "label": "reverse-proxy-network", "detail": "A user-defined bridge network created with docker network create. It provides DNS for container names.", "group": "infra" },
+            { "id": "node", "label": "rp-node:3000", "detail": "The Node.js container. Its port is not published to the host.", "group": "backend" },
+            { "id": "ng", "label": "rp-nginx:80", "detail": "NGINX with default.conf mounted over /etc/nginx/conf.d/default.conf.", "group": "edge" },
+            { "id": "host", "label": "localhost:8080", "detail": "The published host port that maps to NGINX's port 80.", "group": "client" }
+          ],
+          "edges": [["host", "ng", "-p 8080:80"], ["ng", "node", "proxy_pass"], ["net", "node"], ["net", "ng"]]
+        }, "steps": [
+          { "title": "Create the network", "text": "`docker network create reverse-proxy-network` gives both containers a shared network with name resolution.", "highlight": ["net"] },
+          { "title": "Start the backend", "text": "Run `node server.js` in a `node:22-alpine` container named `rp-node` with the app folder mounted read-only. No `-p`: the host cannot reach it directly.", "highlight": ["node", "net"] },
+          { "title": "Start NGINX", "text": "Run `nginx:latest` as `rp-nginx` on the same network with `-p 8080:80` and the config mounted read-only.", "highlight": ["ng", "host"] },
+          { "title": "Request flows through", "text": "`curl localhost:8080` reaches NGINX, which resolves `rp-node` through Docker DNS and forwards the request on port 3000.", "highlight": ["host", "ng", "node"] }
+        ] },
+        { "t": "callout", "tone": "tip", "title": "Why 0.0.0.0 matters", "text": "The backend listens on `0.0.0.0` so other containers can reach it. Binding only to `127.0.0.1` would make it reachable only from inside its own container, and NGINX would get connection errors (a 502)." }
+      ]
+    },
+    {
+      "id": "lb", "kind": "how", "title": "Load balancing", "level": "intermediate", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "A load balancer spreads requests across several backend instances. In NGINX you list them in an `upstream` block and `proxy_pass` to the upstream's name. With more than one server NGINX uses **round-robin** by default." },
+        { "t": "code", "lang": "nginx", "caption": "NGINX/load-balancer-app/default.conf", "file": "NGINX/load-balancer-app/default.conf", "code": "upstream node_backends {\n    # Round-robin is the default method.\n    server lb-server1:3000;\n    server lb-server2:3000;\n}\n\nserver {\n    listen 80;\n    server_name localhost;\n\n    location / {\n        proxy_pass http://node_backends;\n\n        proxy_http_version 1.1;\n        proxy_set_header Host $host;\n        proxy_set_header X-Real-IP $remote_addr;\n        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n        proxy_set_header X-Forwarded-Proto $scheme;\n    }\n}" },
+        { "t": "demo", "id": "load-balancer" },
+        { "t": "compare", "title": "Load-balancing methods", "columns": ["Round-robin (default)", "least_conn", "ip_hash"], "rows": [
+          { "label": "How it picks", "cells": ["Servers in turn", "Server with the fewest active connections", "Hash of the client IP address"] },
+          { "label": "Config", "cells": ["Nothing extra", "`least_conn;` inside upstream", "`ip_hash;` inside upstream"] },
+          { "label": "Good for", "cells": ["Similar backends, similar requests", "Requests with uneven duration", "Keeping a client on one backend (session affinity)"] },
+          { "label": "Caveat", "cells": ["Do not rely on an exact sequence under concurrency", "Needs concurrent load to differ from round-robin", "Subject to backend membership changes"] }
+        ] },
+        { "t": "md", "text": "I ran the repo's two-backend demo. Over 100 requests round-robin gave exactly 50 and 50. But the first few responses after starting NGINX were not strictly alternating (several `Server 1` in a row), which fits the repo's warning not to treat a particular response sequence as a guarantee. With `ip_hash;` all 20 requests from my machine went to the same backend. With `server lb-server1:3000 weight=3;` I got a 76/24 split over 100 requests." },
+        { "t": "reveal", "prompt": "One of the two backends crashes. What does a client see, and what if both crash?", "hint": "Think about whether NGINX retries another server.", "blocks": [
+          { "t": "md", "text": "In my test, with `lb-server2` stopped, four requests all returned HTTP 200 (served by the remaining backend), because NGINX moved on to the next server after a failed connection. With both stopped, `curl` returned **502 Bad Gateway** and the error log showed `connect() failed ... while connecting to upstream`. This passive failover is NGINX's default behaviour; proactive health checks are a separate feature." }
+        ] },
+        { "t": "code", "lang": "bash", "caption": "After editing a mounted config, validate then reload (NGINX/README.md section 6.7)", "code": "docker exec lb-nginx nginx -t\ndocker exec lb-nginx nginx -s reload" }
+      ]
+    },
+    {
+      "id": "tls", "kind": "how", "title": "HTTPS and TLS termination", "level": "intermediate", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "TLS encrypts traffic between client and server. With **TLS termination**, NGINX handles HTTPS and forwards the decrypted request to the backend over plain HTTP: `Browser --HTTPS--> NGINX --HTTP--> Node.js`. The repo's demo uses a self-signed certificate: fine for local testing, not for a public site." },
+        { "t": "code", "lang": "bash", "caption": "NGINX/README.md section 7.1: a self-signed certificate with SANs for localhost and 127.0.0.1", "file": "NGINX/README.md", "code": "mkdir -p ssl-tls-app/certs\n\nopenssl req -x509 -nodes -days 365 \\\n  -newkey rsa:2048 \\\n  -keyout ssl-tls-app/certs/nginx-selfsigned.key \\\n  -out ssl-tls-app/certs/nginx-selfsigned.crt \\\n  -subj \"/CN=localhost\" \\\n  -addext \"subjectAltName=DNS:localhost,IP:127.0.0.1\"" },
+        { "t": "code", "lang": "nginx", "caption": "NGINX/ssl-tls-app/default.conf", "file": "NGINX/ssl-tls-app/default.conf", "code": "server {\n    listen 443 ssl;\n    server_name localhost;\n\n    ssl_certificate /etc/nginx/certs/nginx-selfsigned.crt;\n    ssl_certificate_key /etc/nginx/certs/nginx-selfsigned.key;\n\n    ssl_protocols TLSv1.2 TLSv1.3;\n\n    location / {\n        proxy_pass http://tls-node:3000;\n\n        proxy_http_version 1.1;\n        proxy_set_header Host $host;\n        proxy_set_header X-Real-IP $remote_addr;\n        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n        proxy_set_header X-Forwarded-Proto $scheme;\n    }\n}\n\nserver {\n    listen 80;\n    server_name localhost;\n\n    # Host port 8080 maps to container port 80.\n    # Host port 8443 maps to container port 443.\n    return 301 https://$host:8443$request_uri;\n}" },
+        { "t": "md", "text": "The `ssl_certificate` paths are paths **inside the NGINX container**, which is why the demo mounts the host `certs/` folder at `/etc/nginx/certs`. The second `server` block listens on port 80 and redirects every request to HTTPS." },
+        { "t": "stepper", "title": "What happens to a request", "diagram": {
+          "direction": "LR",
+          "nodes": [
+            { "id": "c", "label": "Client", "detail": "curl or a browser.", "group": "client" },
+            { "id": "p80", "label": "NGINX :80", "detail": "Plain HTTP listener that only redirects.", "group": "edge" },
+            { "id": "p443", "label": "NGINX :443", "detail": "TLS listener: completes the handshake and decrypts the request.", "group": "edge" },
+            { "id": "n", "label": "tls-node :3000", "detail": "Node.js backend speaking plain HTTP on the internal network.", "group": "backend" }
+          ],
+          "edges": [["c", "p80", "HTTP"], ["p80", "c", "301"], ["c", "p443", "HTTPS"], ["p443", "n", "HTTP"]]
+        }, "steps": [
+          { "title": "HTTP request", "text": "A request to host port 8080 reaches NGINX's port 80 server block.", "highlight": ["c", "p80"] },
+          { "title": "Redirect", "text": "NGINX answers `301 Moved Permanently` with `Location: https://localhost:8443/`.", "highlight": ["p80", "c"] },
+          { "title": "HTTPS request", "text": "The client reconnects on host port 8443, which maps to container port 443, and completes the TLS handshake.", "highlight": ["c", "p443"] },
+          { "title": "Proxy to backend", "text": "NGINX decrypts the request and forwards it over plain HTTP to `tls-node:3000`, adding `X-Forwarded-Proto: https`.", "highlight": ["p443", "n"] }
+        ] },
+        { "t": "callout", "tone": "warn", "title": "Details I checked in the TLS demo", "text": "1) The redirect hard-codes port `8443`. I published NGINX on other host ports (8095 and 8444) and the response was still `Location: https://localhost:8443/`, so the redirect only works if you publish host port 8443 as the README does. A redirect without a port, such as `return 301 https://$host$request_uri;`, suits the standard ports 80 and 443.\n2) `curl https://localhost:8443` without `-k` fails with exit code 60 (certificate not trusted), as expected for a self-signed certificate.\n3) The repo notes say not to commit private keys, yet a private key file exists at `NGINX/ssl-tls-app/certs/nginx-selfsigned.key` and the root `.gitignore` does not exclude it. It is a throwaway demo key, and I did not check whether git tracks it, but do not reuse it anywhere." },
+        { "t": "reveal", "prompt": "You request `http://localhost:8443` (plain HTTP to the TLS port). What does NGINX do?", "hint": "The protocol must match the listener.", "blocks": [
+          { "t": "md", "text": "NGINX replies `400 Bad Request: The plain HTTP request was sent to HTTPS port`. That is the repo's troubleshooting row 'HTTP request to an HTTPS port fails': use `https://` for the TLS listener and `http://` for the plain listener." }
+        ] }
+      ]
+    },
+    {
+      "id": "troubleshooting", "kind": "concepts", "title": "Troubleshooting", "level": "intermediate", "origin": "repo",
+      "blocks": [
+        { "t": "compare", "title": "Common problems (from the notes)", "columns": ["Symptom", "Likely cause", "Check"], "rows": [
+          { "label": "502 Bad Gateway", "cells": ["`502 Bad Gateway`", "NGINX cannot reach the backend", "Backend process, port, network, upstream name"] },
+          { "label": "host not found in upstream", "cells": ["`host not found in upstream`", "Backend name cannot be resolved", "Both containers on a user-defined network; the upstream name is right"] },
+          { "label": "Connection refused", "cells": ["`Connection refused`", "Nothing listening on that port", "App process and its listening port and address"] },
+          { "label": "cannot load certificate", "cells": ["`cannot load certificate`", "Wrong path or not mounted", "Host file and container mount path"] },
+          { "label": "mount not a directory", "cells": ["`mount ... not a directory`", "Host path missing or wrong type", "File mounts point to files, directory mounts to directories"] }
+        ] },
+        { "t": "md", "text": "I reproduced two of these. Starting NGINX with the reverse-proxy config on a network where `rp-node` does not exist made the container **exit immediately** with `[emerg] host not found in upstream \"rp-node\"`. And with all backends stopped, requests returned **502**. A missing hostname is fatal at startup, while an unreachable one is a runtime 502." },
+        { "t": "stepper", "title": "The repo's debugging sequence: backend outward", "steps": [
+          { "title": "Is the backend running?", "text": "`docker ps`." },
+          { "title": "Read backend logs", "text": "`docker logs <backend-container>`." },
+          { "title": "Test the backend directly", "text": "From a temporary container on the same Docker network." },
+          { "title": "Check the shared network", "text": "`docker network inspect <network>` shows both containers." },
+          { "title": "Validate NGINX", "text": "`docker exec <nginx-container> nginx -t`." },
+          { "title": "Read NGINX logs", "text": "`docker logs <nginx-container>`." },
+          { "title": "Test the public port", "text": "`curl -i` (or `curl -k` for the self-signed HTTPS demo)." }
+        ] }
+      ]
+    },
+    {
+      "id": "mistakes", "kind": "mistakes", "title": "Common mistakes", "level": "intermediate", "origin": "supplement",
+      "blocks": [
+        { "t": "md", "text": "Most NGINX demo failures are networking and addressing mistakes: wrong names, wrong bind addresses, mismatched ports or protocols. The interactive list below covers the usual ones." }
+      ]
+    },
+    {
+      "id": "best-practices", "kind": "best-practices", "title": "Best practices", "level": "intermediate", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "From the notes' checklist and production note:\n\n- Always run `nginx -t` before reloading.\n- Keep private keys out of Git; use a trusted CA certificate in production, not self-signed.\n- Do not publish backend ports you do not need; let NGINX reach them over the Docker network.\n- Pass `Host`, client IP and protocol headers to the backend.\n- Production also needs certificate management, secrets handling, health checks, logging, monitoring, resource limits and a deliberate network and security policy.\n\nSupplement: the demos use `nginx:latest`; in real deployments pin a version tag or digest so upgrades are deliberate." }
+      ]
+    },
+    {
+      "id": "advanced", "kind": "advanced", "title": "Going deeper", "level": "advanced", "origin": "supplement",
+      "blocks": [
+        { "t": "expand", "title": "Weights and backup servers", "blocks": [
+          { "t": "code", "lang": "nginx", "code": "upstream node_backends {\n    server lb-server1:3000 weight=3;   # gets about 3x the share\n    server lb-server2:3000;\n    server lb-server3:3000 backup;     # used only when the others are unavailable\n}" },
+          { "t": "md", "text": "I tested `weight=3` (about 76/24 over 100 requests) and a `backup` server (it received requests only after the primary was stopped). These are standard NGINX `upstream` server parameters; see the NGINX documentation for the full list." }
+        ] },
+        { "t": "expand", "title": "Why backend names are resolved at startup", "blocks": [
+          { "t": "md", "text": "NGINX resolves hostnames in an `upstream` or a static `proxy_pass` when it loads the configuration. If a name cannot be resolved it refuses to start, which is the `host not found in upstream` error. Start the backends and share the network before starting NGINX. If a backend container is recreated with a new IP, reload NGINX. (The resolver-based, runtime re-resolution approach is a separate configuration technique I have not covered here.)" }
+        ] },
+        { "t": "expand", "title": "Caching and rate limiting", "blocks": [
+          { "t": "md", "text": "The repo lists caching and rate limiting among NGINX's roles but does not demonstrate them. Rate limiting in NGINX is done with the `limit_req` family of directives, which pairs naturally with the *Distributed Rate Limiter* design topic." }
+        ] }
+      ]
+    },
+    {
+      "id": "related", "kind": "related", "title": "Related topics", "level": "beginner", "origin": "supplement",
+      "blocks": [
+        { "t": "md", "text": "*Networking Fundamentals* explains TCP, DNS and TLS underneath this lesson, *Docker Fundamentals* and *Dockerfiles, Volumes, Networks and Compose* cover the container side, and *Scalability, Load Balancing and Caching* places NGINX in larger designs." }
+      ]
+    }
+  ],
+  "mistakes": [
+    { "id": "m1", "title": "Backend bound to 127.0.0.1", "wrong": "The Node app listens on localhost, which is fine because NGINX is next to it.", "why": "NGINX runs in a different container; localhost there is its own container. Connections fail and clients see 502.", "fix": "Listen on 0.0.0.0 inside the container." },
+    { "id": "m2", "title": "Containers not on a shared user-defined network", "wrong": "proxy_pass http://rp-node:3000 will resolve on the default network.", "why": "Name resolution comes from a user-defined network; otherwise NGINX exits with host not found in upstream.", "fix": "docker network create, and start both containers with --network." },
+    { "id": "m3", "title": "Using a certificate path from the host", "wrong": "ssl_certificate should point to ssl-tls-app/certs/... on my laptop.", "why": "NGINX reads the path inside its container.", "fix": "Mount the folder (for example at /etc/nginx/certs) and use that path." },
+    { "id": "m4", "title": "Expecting exact alternation from round-robin", "wrong": "Request 1 always goes to server 1, request 2 to server 2.", "why": "Concurrency and backend availability change the order; the repo warns against treating a sequence as a guarantee.", "fix": "Test the distribution over many requests, not the order." },
+    { "id": "m5", "title": "Mismatched protocol and port", "wrong": "http://localhost:8443 works for the TLS listener.", "why": "The TLS port expects a TLS handshake and replies 400 to plain HTTP.", "fix": "Use https:// for the TLS listener and http:// for the plain listener." }
+  ],
+  "quiz": [
+    { "id": "q1", "type": "tf", "kind": "concept", "difficulty": 1, "prompt": "For NGINX to proxy to a Node.js container on the same Docker network, the Node port must be published to the host with -p.", "answer": false, "explain": "NGINX reaches the backend over the Docker network by container name and port. Publishing is only needed for access from the host.", "hint": "The repo's demo starts rp-node without -p." },
+    { "id": "q2", "type": "mcq", "kind": "concept", "difficulty": 1, "prompt": "Which load-balancing method does NGINX use by default for an upstream with several servers?", "options": ["least_conn", "ip_hash", "Round-robin", "Random"], "answer": 2, "explain": "Round-robin is the default; least_conn and ip_hash must be enabled explicitly.", "wrong": { "0": "least_conn must be added to the upstream block.", "1": "ip_hash must be added to the upstream block.", "3": "Random is not the default method." }, "hint": "The repo's comment inside the upstream block names it." },
+    { "id": "q3", "type": "mcq", "kind": "code", "difficulty": 2, "prompt": "With this config, which file serves a request for /static/image.png?", "code": { "lang": "nginx", "code": "location /static/ {\n    alias /data/www/;\n}" }, "options": ["/data/www/image.png", "/data/www/static/image.png", "/static/data/www/image.png", "/data/www/static/"], "answer": 0, "explain": "alias replaces the matched location prefix (/static/) with the alias path, giving /data/www/image.png.", "wrong": { "1": "That is what root would produce.", "2": "Paths are not combined in that order.", "3": "That is a directory, not the requested file." }, "hint": "alias replaces; root appends." },
+    { "id": "q4", "type": "mcq", "kind": "code", "difficulty": 2, "prompt": "What does this server block do?", "code": { "lang": "nginx", "code": "server {\n    listen 80;\n    server_name localhost;\n    return 301 https://$host:8443$request_uri;\n}" }, "options": ["Proxies every request to an HTTPS backend", "Terminates TLS on port 80", "Serves a static page over HTTPS", "Permanently redirects every HTTP request to the same path on HTTPS port 8443"], "answer": 3, "explain": "A 301 return with the same host and URI sends clients to the HTTPS listener, here published as host port 8443.", "wrong": { "0": "return sends a redirect; it does not proxy.", "1": "Port 80 here carries plain HTTP; TLS is on the 443 listener.", "2": "It serves nothing; it only redirects." }, "hint": "Look at the status code and the Location pattern." },
+    { "id": "q5", "type": "mcq", "kind": "debug", "difficulty": 2, "prompt": "The NGINX container exits right after starting with: [emerg] host not found in upstream \"rp-node\". What is the most likely cause?", "code": { "lang": "nginx", "code": "location / {\n    proxy_pass http://rp-node:3000;\n}" }, "options": ["The Node app is bound to 127.0.0.1", "NGINX cannot resolve rp-node: the backend container is missing or they do not share a user-defined network", "ssl_protocols is misconfigured", "Port 3000 is already published on the host"], "answer": 1, "explain": "NGINX resolves upstream hostnames when loading the config and refuses to start if it cannot. I reproduced this by starting NGINX without the backend on its network.", "wrong": { "0": "A wrong bind address gives a runtime 502 or connection error, not a startup failure.", "2": "TLS settings are not in this config.", "3": "Host port publishing is unrelated to name resolution." }, "hint": "The error says the name is not found, not that a connection failed." },
+    { "id": "q6", "type": "multi", "kind": "concept", "difficulty": 2, "prompt": "Which statements about TLS termination in the repo's demo are true? Select all that apply.", "options": ["NGINX decrypts HTTPS and forwards plain HTTP to Node.js", "The ssl_certificate paths are paths inside the NGINX container", "The Node.js app must also hold the certificate", "curl -k is the recommended way to call a production HTTPS API"], "answer": [0, 1], "explain": "NGINX terminates TLS, so Node speaks HTTP, and the config paths refer to where the cert is mounted in the container.", "wrong": { "2": "That is the point of termination: the backend does not need the certificate.", "3": "-k disables verification and is for local testing of self-signed certs only." }, "hint": "Which side of NGINX is encrypted?" },
+    { "id": "q7", "type": "mcq", "kind": "scenario", "difficulty": 2, "prompt": "Clients suddenly get 502 Bad Gateway from NGINX after a deployment. Following the repo's method, what do you check first?", "options": ["Whether the backend containers are running and listening, then their logs, before touching NGINX", "Rebuild the NGINX image", "Change the load-balancing method", "Regenerate the TLS certificate"], "answer": 0, "explain": "The repo debugs from the backend outward: 502 usually means NGINX cannot reach the backend, so confirm the backend is up and listening first.", "wrong": { "1": "The proxy config is rarely the first suspect for a sudden 502.", "2": "The method does not fix an unreachable backend.", "3": "A certificate problem shows as TLS errors, not 502." }, "hint": "Where does the repo's debugging sequence start?" },
+    { "id": "q8", "type": "short", "kind": "concept", "difficulty": 1, "prompt": "Which command validates the NGINX configuration (run it before reloading)?", "accept": ["nginx -t"], "modelAnswer": "nginx -t (for example docker exec <container> nginx -t)", "explain": "It checks syntax and referenced files; then nginx -s reload applies the change.", "hint": "The flag is a single letter, t for test." },
+    { "id": "q9", "type": "tf", "kind": "concept", "difficulty": 2, "prompt": "With ip_hash, requests from the same client IP are consistently sent to the same backend (subject to backend membership).", "answer": true, "explain": "ip_hash selects the backend from a hash of the client address. In my test all 20 requests from one machine hit the same server.", "hint": "What does the hash use as input?" },
+    { "id": "q10", "type": "mcq", "kind": "scenario", "difficulty": 3, "prompt": "NGINX and a Node.js backend share a Docker network and the name resolves, but requests give 502 and the NGINX log shows connection refused. The Node code is below. What is the fix?", "code": { "lang": "javascript", "code": "server.listen(3000, '127.0.0.1', () => {\n  console.log('listening');\n});" }, "options": ["Publish port 3000 with -p 3000:3000", "Add proxy_set_header Host $host", "Switch the upstream to ip_hash", "Listen on 0.0.0.0 so other containers can connect"], "answer": 3, "explain": "Bound to 127.0.0.1 the server accepts connections only from inside its own container, so NGINX in another container is refused.", "wrong": { "0": "Publishing exposes the port to the host but does not change the container's bind address.", "1": "Headers do not affect whether the TCP connection succeeds.", "2": "The balancing method cannot fix a refused connection." }, "hint": "Which address does the server accept connections on?" }
+  ],
+  "exercises": [
+    {
+      "id": "e1", "title": "Serve a page and watch it update", "difficulty": 1, "kind": "implementation",
+      "objective": "Serve static files from a bind mount and see live edits.",
+      "concepts": ["bind mount", "static serving", "docker run"],
+      "statement": "From the `NGINX/` directory, serve `static-server-app` on host port 8080 with a read-only bind mount, verify it with curl, change the page's heading on the host, and confirm the change appears without restarting. Then clean up.",
+      "hints": ["The default web root in the image is /usr/share/nginx/html.", "Use -v with the :ro suffix.", "Use curl -i to see status and headers."],
+      "expected": "HTTP 200 with your HTML, updated text after editing, and no container left afterwards.",
+      "checklist": ["Port mapping 8080:80", "Mount is read-only", "Edited file on the host, not in the container", "Container removed"],
+      "solution": [
+        { "t": "code", "lang": "bash", "code": "docker run -d --name static-nginx -p 8080:80 \\\n  -v \"$PWD/static-server-app:/usr/share/nginx/html:ro\" \\\n  nginx:latest\ncurl -i http://localhost:8080\n# edit static-server-app/index.html on the host, then:\ncurl -s http://localhost:8080 | grep '<h1>'\ndocker rm -f static-nginx" }
+      ],
+      "explanation": "The bind mount makes the host folder appear at NGINX's web root, so edits are visible immediately; :ro stops the container from modifying your files.",
+      "extra": "Add a `location /assets/` with `alias` to serve a second folder."
+    },
+    {
+      "id": "e2", "title": "Fix the broken proxy", "difficulty": 2, "kind": "debug",
+      "objective": "Diagnose why a proxy config fails and fix it.",
+      "concepts": ["proxy_pass", "Docker DNS", "headers"],
+      "statement": "A teammate runs NGINX and the Node backend (container `rp-node`, listening on 3000) as separate containers on the **default** bridge, using the config below. NGINX exits at startup. List what is wrong and give the corrected commands and config.",
+      "starter": { "lang": "nginx", "code": "server {\n    listen 80;\n\n    location / {\n        proxy_pass http://localhost:3000;\n    }\n}" },
+      "hints": ["What does localhost mean inside the NGINX container?", "Which network feature provides name resolution between containers?", "What should the backend learn about the original request?"],
+      "expected": "proxy_pass uses the backend's container name, both containers share a user-defined network, and the standard proxy headers are set.",
+      "checklist": ["proxy_pass targets rp-node:3000", "A user-defined network is created and used by both containers", "Headers Host, X-Real-IP, X-Forwarded-For, X-Forwarded-Proto added", "I validated with nginx -t"],
+      "solution": [
+        { "t": "code", "lang": "nginx", "code": "server {\n    listen 80;\n    server_name localhost;\n\n    location / {\n        proxy_pass http://rp-node:3000;\n\n        proxy_http_version 1.1;\n        proxy_set_header Host $host;\n        proxy_set_header X-Real-IP $remote_addr;\n        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n        proxy_set_header X-Forwarded-Proto $scheme;\n    }\n}" },
+        { "t": "code", "lang": "bash", "code": "docker network create reverse-proxy-network\ndocker run -d --name rp-node --network reverse-proxy-network \\\n  -v \"$PWD/reverse-proxy-app:/app:ro\" -w /app node:22-alpine node server.js\ndocker run -d --name rp-nginx --network reverse-proxy-network -p 8080:80 \\\n  -v \"$PWD/reverse-proxy-app/default.conf:/etc/nginx/conf.d/default.conf:ro\" nginx:latest\ndocker exec rp-nginx nginx -t" }
+      ],
+      "explanation": "Inside the NGINX container localhost is NGINX itself, so the proxy would hit nothing. A user-defined network gives DNS names, so use the container name. Without the headers the backend would see only NGINX's address and the wrong scheme.",
+      "extra": "Why would the backend binding 127.0.0.1 still break this fixed setup?"
+    },
+    {
+      "id": "e3", "title": "Design an HTTPS front door for three backends", "difficulty": 3, "kind": "design",
+      "objective": "Combine load balancing, weights, TLS termination and a redirect.",
+      "concepts": ["upstream", "weight", "TLS termination", "redirect"],
+      "statement": "Containers `app1`, `app2` and `app3` (Node.js on port 3000, same user-defined network as NGINX). `app3` is a smaller machine and should get half the share of the others. Clients must use HTTPS: port 443 serves the app with the standard proxy headers, port 80 redirects to HTTPS on the same host. Use the repo's certificate paths. Write the config and the `docker run` port flags.",
+      "hints": ["Weights are set per server in the upstream block.", "Reuse the repo's ssl-tls-app/default.conf structure.", "If you publish 80:80 and 443:443 the redirect needs no explicit port."],
+      "expected": "A config that passes nginx -t, with weights 2, 2, 1, a TLS server on 443, and a 301 on 80.",
+      "checklist": ["upstream with three servers and weights", "listen 443 ssl with certificate paths inside the container", "All four proxy_set_header lines", "301 redirect on port 80", "Certs mounted into the container"],
+      "solution": [
+        { "t": "code", "lang": "nginx", "code": "upstream app_backends {\n    server app1:3000 weight=2;\n    server app2:3000 weight=2;\n    server app3:3000 weight=1;\n}\n\nserver {\n    listen 443 ssl;\n    server_name localhost;\n\n    ssl_certificate /etc/nginx/certs/nginx-selfsigned.crt;\n    ssl_certificate_key /etc/nginx/certs/nginx-selfsigned.key;\n    ssl_protocols TLSv1.2 TLSv1.3;\n\n    location / {\n        proxy_pass http://app_backends;\n\n        proxy_http_version 1.1;\n        proxy_set_header Host $host;\n        proxy_set_header X-Real-IP $remote_addr;\n        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n        proxy_set_header X-Forwarded-Proto $scheme;\n    }\n}\n\nserver {\n    listen 80;\n    server_name localhost;\n    return 301 https://$host$request_uri;\n}" },
+        { "t": "code", "lang": "bash", "code": "docker run -d --name edge-nginx --network appnet -p 80:80 -p 443:443 \\\n  -v \"$PWD/default.conf:/etc/nginx/conf.d/default.conf:ro\" \\\n  -v \"$PWD/certs:/etc/nginx/certs:ro\" \\\n  nginx:latest" }
+      ],
+      "explanation": "I checked this config with `nginx -t` against the repo's certificates (using --add-host entries for the three names). Weights of 2, 2 and 1 give app3 half the share of the others; the 301 omits a port because the standard ports are published.",
+      "extra": "What would you add so that one backend is used only when all the others are down?"
+    }
+  ],
+  "interview": [
+    {
+      "id": "i1", "level": 1, "type": "conceptual",
+      "question": "What is a reverse proxy and why use one in front of an application server?",
+      "hint": "Who does the client talk to?",
+      "answer": "A reverse proxy accepts client requests and forwards them to one or more backends, so clients only talk to the proxy. Benefits: hide and protect backend servers, handle TLS in one place, serve static files efficiently, balance load across instances, cache responses, and rate limit. In the repo's demo, NGINX forwards to a Node.js container that has no published port.",
+      "keyPoints": ["Clients talk only to the proxy", "TLS termination and static serving", "Load balancing across backends", "Backends need not be exposed"],
+      "commonWrong": [ { "answer": "A reverse proxy hides the client from the server like a VPN.", "why": "That is a forward proxy; a reverse proxy sits in front of the servers." } ],
+      "followups": [ { "q": "Why pass X-Forwarded-For and X-Real-IP?", "a": "Otherwise the backend only sees the proxy's address as the client." } ]
+    },
+    {
+      "id": "i2", "level": 2, "type": "conceptual",
+      "question": "Explain NGINX load-balancing methods and when you would pick each.",
+      "hint": "Round-robin, least_conn, ip_hash.",
+      "answer": "Round-robin (default) sends requests to servers in turn: good for similar backends and requests. `least_conn` sends to the server with the fewest active connections: good when request durations vary. `ip_hash` hashes the client IP so a client sticks to one backend, useful for session affinity, subject to backend membership changes. `weight` skews the share, for example for a bigger machine. Do not assume an exact request order under concurrency.",
+      "keyPoints": ["Round-robin default", "least_conn for uneven requests", "ip_hash for affinity", "weight for unequal capacity"],
+      "commonWrong": [ { "answer": "ip_hash balances load perfectly evenly.", "why": "It maps clients, not requests, so a few busy clients can skew the load." } ],
+      "followups": [ { "q": "What happens when a backend dies?", "a": "By default NGINX tries the next server after a failed connection; if all are down clients get a 502." } ]
+    },
+    {
+      "id": "i3", "level": 2, "type": "conceptual",
+      "question": "How does TLS termination work, and what are its trade-offs?",
+      "hint": "Which leg is encrypted?",
+      "answer": "NGINX holds the certificate, completes the TLS handshake with the client and forwards decrypted HTTP to the backend. Backends stay simple and certificates are managed in one place. Trade-offs: traffic between NGINX and the backend is unencrypted, so it must travel over a trusted network (or use TLS to the backend too). Backends need `X-Forwarded-Proto` to know the original scheme. Use trusted CA certificates in production; self-signed ones are for local testing.",
+      "keyPoints": ["Handshake at NGINX", "HTTP to backend", "Internal leg is unencrypted", "X-Forwarded-Proto", "Trusted CA in production"],
+      "commonWrong": [ { "answer": "Using curl -k in production is fine.", "why": "-k disables certificate verification." } ],
+      "followups": [ { "q": "Why redirect port 80 to 443?", "a": "So plain-HTTP clients are moved to the encrypted listener with a 301." } ]
+    },
+    {
+      "id": "i4", "level": 3, "type": "scenario",
+      "question": "Users report intermittent 502 errors after you scaled the app to several containers behind NGINX. How do you investigate?",
+      "hint": "Backend outward.",
+      "answer": "Debug from the backend outward: confirm each backend container is running and listening on the expected port and on 0.0.0.0, read their logs, test each directly from a temporary container on the same network, and confirm NGINX and the backends share a network. Then run `nginx -t` and read the NGINX error log: `connect() failed ... while connecting to upstream` names the upstream that failed. A container recreated with a new IP may need an NGINX reload. Fix the failing instance, and consider health checks and monitoring so a bad instance is detected quickly.",
+      "keyPoints": ["Backend running and listening", "Direct test on the network", "nginx -t and error log", "Identify which upstream fails", "Reload after IP changes"],
+      "commonWrong": [ { "answer": "Increase NGINX worker processes.", "why": "A 502 means NGINX could not get a response from an upstream; more workers do not fix an unreachable backend." } ],
+      "followups": [ { "q": "Why might only some requests fail?", "a": "Round-robin spreads requests over all upstreams, so a bad one is hit only part of the time." } ]
+    },
+    {
+      "id": "i5", "level": 3, "type": "debugging",
+      "question": "NGINX works locally but in a fresh environment the container exits at start with 'host not found in upstream'. Why, and how do you fix it?",
+      "hint": "When does NGINX resolve names?",
+      "answer": "NGINX resolves the hostnames in an upstream or static `proxy_pass` when it loads its configuration, and it refuses to start if one cannot be resolved. In the fresh environment the backend container does not exist yet, has a different name, or is not on the same user-defined network. Create the network, start the backend first (or with matching name) and attach both containers to the network, then start NGINX and verify with `nginx -t` and `docker network inspect`.",
+      "keyPoints": ["Names resolved at config load", "Name or network mismatch", "Start order and shared user-defined network", "Verify with nginx -t"],
+      "commonWrong": [ { "answer": "Publish the backend port on the host.", "why": "Publishing does not provide DNS names between containers." } ],
+      "followups": [ { "q": "How is this different from a runtime 502?", "a": "A missing name stops NGINX at startup; an unreachable but resolvable backend produces 502 at request time." } ]
+    },
+    {
+      "id": "i6", "level": 2, "type": "coding",
+      "question": "Write an NGINX config that serves /static/ from /data/www and proxies everything else to a Node app on app:3000.",
+      "hint": "Two location blocks.",
+      "answer": "```nginx\nserver {\n    listen 80;\n    server_name localhost;\n\n    location /static/ {\n        root /data/www;      # /static/x -> /data/www/static/x\n    }\n\n    location / {\n        proxy_pass http://app:3000;\n        proxy_set_header Host $host;\n        proxy_set_header X-Real-IP $remote_addr;\n        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n        proxy_set_header X-Forwarded-Proto $scheme;\n    }\n}\n```\nWith `alias /data/www/;` instead of `root`, `/static/x` would map to `/data/www/x`.",
+      "keyPoints": ["Separate location blocks", "root appends the URI", "alias replaces the prefix", "proxy_pass with headers"],
+      "commonWrong": [ { "answer": "Use alias /data/www (no trailing slash) with location /static/.", "why": "A mismatch between the location's and the alias's trailing slashes produces wrong paths." } ],
+      "followups": [ { "q": "Which location wins for /static/a.png?", "a": "The longer matching prefix, /static/, is chosen over /." } ]
+    }
+  ],
+  "flashcards": [
+    { "id": "f1", "kind": "definition", "front": "Reverse proxy", "back": "A server that receives client requests and forwards them to backends, so clients talk only to the proxy." },
+    { "id": "f2", "kind": "concept", "front": "Default NGINX load-balancing method?", "back": "Round-robin. Alternatives: least_conn (fewest active connections) and ip_hash (client IP hash)." },
+    { "id": "f3", "kind": "concept", "front": "root vs alias", "back": "root appends the URI to the path; alias replaces the matched location prefix." },
+    { "id": "f4", "kind": "concept", "front": "Why must a backend listen on 0.0.0.0 in a container?", "back": "So other containers (NGINX) can reach it; 127.0.0.1 is reachable only from inside its own container." },
+    { "id": "f5", "kind": "concept", "front": "How does NGINX find the backend by name in Docker?", "back": "Both containers on a user-defined bridge network; Docker DNS resolves container names." },
+    { "id": "f6", "kind": "definition", "front": "TLS termination", "back": "NGINX handles HTTPS and forwards plain HTTP to the backend." },
+    { "id": "f7", "kind": "concept", "front": "Which paths do ssl_certificate directives use?", "back": "Paths inside the NGINX container, so mount the cert folder into the container." },
+    { "id": "f8", "kind": "concept", "front": "What does a 502 Bad Gateway usually mean?", "back": "NGINX could not get a valid response from the upstream, often because it could not connect." },
+    { "id": "f9", "kind": "concept", "front": "What does 'host not found in upstream' mean?", "back": "NGINX cannot resolve the backend name at config load and will not start: check container name and shared network." },
+    { "id": "f10", "kind": "concept", "front": "Commands to validate and apply a config change", "back": "nginx -t then nginx -s reload (for example via docker exec <container>)." },
+    { "id": "f11", "kind": "concept", "front": "Debugging order for proxy problems", "back": "Backend running, backend logs, direct test on the network, shared network, nginx -t, NGINX logs, then the public port." }
+  ]
+}

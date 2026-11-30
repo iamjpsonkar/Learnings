@@ -1,0 +1,297 @@
+#!/usr/bin/env node
+// End-to-end smoke test against a served build, using puppeteer-core + a locally installed Chrome.
+// puppeteer-core is intentionally NOT a project dependency (the platform has none); install it anywhere and point at it:
+//   PUPPETEER_CORE=/path/to/node_modules/puppeteer-core CHROME="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
+//   BASE_URL=http://localhost:4173/Learnings/ node scripts/e2e-smoke.mjs
+// Serve first:  node scripts/serve.mjs --base /Learnings/ --port 4173
+import { createRequire } from 'node:module';
+
+const BASE = process.env.BASE_URL || 'http://localhost:4173/Learnings/';
+const CHROME = process.env.CHROME || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+const require = createRequire(import.meta.url);
+const puppeteer = require(process.env.PUPPETEER_CORE || 'puppeteer-core');
+
+const problems = [];
+const passed = [];
+const log = (m) => console.log(m);
+const check = (name, ok, detail = '') => { (ok ? passed : problems).push(ok ? name : `${name} ${detail}`); if (!ok) console.error(`FAIL ${name} ${detail}`); };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const browser = await puppeteer.launch({ executablePath: CHROME, headless: true, args: ['--no-sandbox'] });
+const page = await browser.newPage();
+await page.setViewport({ width: 1280, height: 900 });
+const consoleIssues = [];
+page.on('console', (m) => { if (['error', 'warning'].includes(m.type())) consoleIssues.push(`[console.${m.type()}] ${m.text()} @ ${page.url().split('#')[1] || '/'}`); });
+page.on('pageerror', (e) => consoleIssues.push(`[pageerror] ${e.message} @ ${page.url().split('#')[1] || '/'}`));
+page.on('requestfailed', (r) => consoleIssues.push(`[requestfailed] ${r.url()} ${r.failure() && r.failure().errorText}`));
+page.on('response', (r) => { if (r.status() >= 400) consoleIssues.push(`[http ${r.status()}] ${r.url()}`); });
+
+async function go(hash) {
+  await page.goto(`${BASE}#${hash}`, { waitUntil: 'networkidle0' });
+  await page.waitForSelector('main h1', { timeout: 8000 });
+}
+async function nav(hash) {
+  await page.evaluate((h) => { location.hash = h; }, hash);
+  await sleep(60);
+  await page.waitForSelector('main h1', { timeout: 8000 });
+  await sleep(120);
+}
+const $count = (sel) => page.$$eval(sel, (els) => els.length);
+const text = (sel) => page.$eval(sel, (e) => e.textContent.trim());
+const click = async (sel) => { await page.waitForSelector(sel, { timeout: 5000 }); await page.click(sel); };
+const clickText = async (sel, txt) => {
+  const ok = await page.evaluate((s, t) => { const el = [...document.querySelectorAll(s)].find((e) => e.textContent.trim().includes(t)); if (el) { el.click(); return true; } return false; }, sel, txt);
+  if (!ok) throw new Error(`no ${sel} containing "${txt}"`);
+  await sleep(80);
+};
+
+
+// Answers every question in the current .runner (any type) and presses Continue/Next until it finishes.
+async function answerWholeRunner() {
+  for (let n = 0; n < 30; n++) {
+    if (!(await page.$('.runner .question'))) return;
+    if (await page.$('.runner .short-input')) {
+      await page.type('.runner .short-input', 'zzz');
+      await clickText('.runner .btn', 'Check answer');
+      await clickText('.runner .btn', 'No, I missed it');
+    } else {
+      await clickText('.runner .option', '');
+      await clickText('.runner .btn', 'Check answer');
+    }
+    await sleep(60);
+    const advanced = await page.evaluate(() => { const b = [...document.querySelectorAll('.runner .btn.primary')].pop(); if (b && /Next question|Continue|See results/.test(b.textContent)) { b.click(); return true; } return false; });
+    if (!advanced) return;
+    await sleep(80);
+  }
+}
+
+try {
+  // ---------- boot + home
+  await page.goto(BASE, { waitUntil: 'networkidle0' });
+  await page.waitForSelector('main h1');
+  check('home renders', (await text('main h1')).length > 5);
+  check('home has learning paths', (await $count('.path-list > li')) >= 6);
+  const topicIds = await page.evaluate(async () => (await (await fetch('data/content.json')).json()).catalog.topics.map((t) => t.id));
+  log(`topics in bundle: ${topicIds.length}`);
+
+  // ---------- topic directory + search/filter
+  await nav('/topics');
+  const rows = await $count('.topic-row');
+  check('topics directory lists every topic', rows === topicIds.length, `rows=${rows} expected=${topicIds.length}`);
+  await page.type('.filters input[type=search]', 'docker');
+  await sleep(400);
+  const filtered = await $count('.topic-row');
+  check('topic search filters', filtered > 0 && filtered < rows, `filtered=${filtered}`);
+  await page.select('.filters select', 'beginner');
+  await sleep(150);
+
+  // ---------- every topic and every tab renders
+  for (const id of topicIds) {
+    for (const tab of ['learn', 'quiz', 'exercises', 'interview', 'cards', 'sources']) {
+      await nav(`/topic/${id}?tab=${tab}`);
+      const body = await page.$eval('.topic-body', (e) => e.textContent.trim().length);
+      if (body < 40) check(`topic ${id}/${tab} has content`, false, `len=${body}`);
+    }
+    const sections = await (async () => { await nav(`/topic/${id}`); return $count('.lesson-sec'); })();
+    if (sections < 8) check(`topic ${id} sections`, false, `${sections}`);
+  }
+  check('all topics and tabs render', true);
+
+  // ---------- lesson interactivity on the exemplar topic
+  await nav('/topic/dsa-sorting-searching');
+  check('diagram renders', (await $count('.diagram-svg .node')) >= 6);
+  await page.evaluate(() => document.querySelector('.stepper .btn.primary').click());
+  check('stepper advances', (await text('.step-count')).includes('Step 2'));
+  await page.evaluate(() => document.querySelector('.diagram-svg .node').dispatchEvent(new MouseEvent('click', { bubbles: true })));
+  check('diagram node shows detail', (await text('.diagram-detail')).length > 3);
+  await page.evaluate(() => { [...document.querySelectorAll('.sorting-demo .btn')].find((b) => b.textContent === 'Step').click(); });
+  check('sorting demo steps', (await text('.sorting-demo .demo-status')).length > 3);
+  await page.evaluate(() => { [...document.querySelectorAll('.bs-demo .btn')].find((b) => b.textContent === 'Run to end').click(); });
+  check('binary search demo runs', /found|not in/i.test(await text('.bs-demo .demo-status')));
+  await page.evaluate(() => document.querySelector('.reveal .btn:not(.ghost)').click());
+  check('reveal shows answer', await page.$eval('.reveal-body', (e) => !e.hidden));
+  check('copy buttons present', (await $count('.codeblock .btn')) >= 1);
+
+  // ---------- quiz: wrong answer -> feedback -> revision queue
+  await nav('/topic/dsa-sorting-searching?tab=quiz');
+  await clickText('.btn', 'Start quiz');
+  // first question is a true/false whose answer is true: choose False (wrong)
+  await clickText('.option', 'False');
+  await clickText('.btn', 'Check answer');
+  check('quiz gives feedback on a wrong answer', (await text('.feedback .verdict')) === 'Not quite');
+  check('wrong option is marked', (await $count('.option.incorrect')) === 1 && (await $count('.option.correct')) === 1);
+  await nav('/revision');
+  check('wrong answer queued the topic for revision', (await $count('.rev-row')) >= 1);
+  check('revision schedule is shown', (await text('.schedule')).includes('+30'));
+  await page.evaluate(() => { const b = document.getElementById('rev-badge'); return b; });
+
+  // ---------- revision session
+  await clickText('.btn', 'Start session');
+  await page.waitForSelector('.revision-session h2.step-h');
+  check('revision session opens with recap', (await text('.step-h')) === 'Quick recap');
+  let guard = 0;
+  while (guard++ < 40) {
+    const title = await text('.step-h').catch(() => null);
+    if (!title) break;
+    if (title === 'Questions you missed before' || title === 'Check yourself') {
+      await answerWholeRunner();
+    } else if (title === 'Flashcards') {
+      for (let i = 0; i < 12; i++) {
+        const has = await page.$('.flipcard');
+        if (!has) break;
+        await page.click('.flipcard'); await sleep(40);
+        await page.evaluate(() => document.querySelector('.rate .btn.medium').click()); await sleep(40);
+      }
+    } else if (title === 'Interview question') {
+      await clickText('.btn', 'Reveal model answer'); await clickText('.btn', 'Score my answer'); await clickText('.btn', 'Continue').catch(() => clickText('.btn', 'Next question'));
+    } else {
+      await page.evaluate(() => { const b = [...document.querySelectorAll('.revision-session .btn.primary')].pop(); b && b.click(); });
+    }
+    await sleep(80);
+    if (await page.$('.revision-session .summary')) break;
+  }
+  check('revision session reaches self-grade', (await page.$('.revision-session .summary')) !== null);
+  await clickText('.btn', 'Remembered well');
+  check('revision recorded', (await text('.summary h2')) === 'Revision recorded');
+
+  // ---------- exercises
+  await nav('/topic/dsa-sorting-searching?tab=exercises');
+  const solLocked = await page.evaluate(() => { const b = [...document.querySelectorAll('.exercise')][0].querySelector('.solution'); return b.hidden; });
+  check('solution starts hidden', solLocked);
+  await page.evaluate(() => [...document.querySelectorAll('.exercise')][0].querySelector('.hints ~ .row .btn, .row .btn.small').click());
+  await page.type('.exercise .scratch', 'After pass 1 the list is [2, 5, 4, 1] and so on for each pass of insertion sort.');
+  await sleep(600);
+  await page.evaluate(() => { const ex = document.querySelectorAll('.exercise')[0]; [...ex.querySelectorAll('.btn')].find((b) => b.textContent === 'Show solution').click(); });
+  check('solution reveals after an attempt', await page.evaluate(() => !document.querySelectorAll('.exercise')[0].querySelector('.solution').hidden));
+  await page.evaluate(() => document.querySelectorAll('.exercise')[0].querySelectorAll('.checklist input').forEach((i) => i.click()));
+  await page.evaluate(() => [...document.querySelectorAll('.exercise')[0].querySelectorAll('.btn')].find((b) => b.textContent === 'Mark as solved').click());
+  check('exercise can be marked solved', (await page.evaluate(() => document.querySelectorAll('.exercise')[0].querySelector('.ex-head .badge:last-child').textContent)) === 'Solved');
+
+  // ---------- interview card + flashcards + flags
+  await nav('/topic/dsa-sorting-searching?tab=interview');
+  await page.evaluate(() => [...document.querySelectorAll('.iv-card')][0].querySelector('.btn.primary').click());
+  check('interview reveals answer and key points', (await $count('.iv-card .checklist input')) >= 3);
+  await nav('/topic/dsa-sorting-searching');
+  await clickText('.flag-btn', 'Mark difficult');
+  check('difficult flag toggles', await page.$eval('.flag-btn.on', (e) => e.textContent.includes('Difficult')));
+  await clickText('.flag-btn', 'Mark mastered');
+  check('mastered is refused without evidence', (await $count('.toast.warn')) >= 1);
+
+  // ---------- practice mode
+  await nav('/practice');
+  await clickText('.seg button', 'Everything');
+  await clickText('.btn', 'Start practice');
+  await page.waitForSelector('.runner .question');
+  if (await page.$('.runner .short-input')) { await page.type('.runner .short-input', 'zzz'); await clickText('.runner .btn', 'Check answer'); await clickText('.runner .btn', 'No, I missed it'); } else { await clickText('.runner .option', ''); await clickText('.runner .btn', 'Check answer'); }
+  check('practice question answered', (await $count('.feedback .verdict')) === 1);
+
+  // ---------- interview simulator
+  await nav('/interview');
+  await clickText('.btn', 'Start interview');
+  await page.waitForSelector('.iv-card');
+  await clickText('.btn', 'Reveal model answer');
+  check('interview simulator shows model answer', (await $count('.iv-reveal .checklist input')) >= 3);
+
+  // ---------- flashcards view
+  await nav('/flashcards');
+  await clickText('.btn', 'Start deck');
+  await page.waitForSelector('.flipcard');
+  await page.click('.flipcard');
+  check('flashcard flips', await page.$eval('.flipcard', (e) => e.classList.contains('flipped')));
+  await page.keyboard.press('2');
+  await sleep(80);
+  check('flashcard rated with keyboard', (await text('.deck-progress')).includes('Card 2'));
+
+  // ---------- learning map
+  await nav('/map');
+  const nodes = await $count('.mnode');
+  check('map shows every topic', nodes === topicIds.length, `nodes=${nodes}`);
+  await page.evaluate(() => document.querySelector('.mnode').dispatchEvent(new MouseEvent('click', { bubbles: true })));
+  check('map node opens detail panel', (await $count('.map-panel .btn')) >= 2);
+  await clickText('.btn', 'List view');
+  check('map list view available', await page.$eval('.map-list', (e) => !e.hidden));
+
+  // ---------- dashboard, settings
+  await nav('/dashboard');
+  check('dashboard shows next actions', (await $count('.rec-list li')) >= 1);
+  check('dashboard shows weak/mastery sections', (await $count('.stack-bar')) === 1);
+  await nav('/settings');
+  check('settings has export/import/reset', (await $count('.btn.danger')) === 1);
+
+  // ---------- notes library + a note with images + search
+  await nav('/notes');
+  check('library lists areas', (await $count('details.area')) >= 15);
+  await nav('/notes/KUBERNETES/README.md');
+  await sleep(500);
+  check('note renders headings and code', (await $count('.note h2')) > 5 && (await $count('.note pre.code')) > 3);
+  await page.$$eval('.note img', (imgs) => imgs.forEach((i) => { i.loading = 'eager'; }));
+  await sleep(1500); // lazy images only load near the viewport; force them so we can verify every one
+  const broken = await page.$$eval('.note img', (imgs) => imgs.filter((i) => !i.complete || i.naturalWidth === 0).length);
+  check('note images load', broken === 0, `broken=${broken}`);
+  await nav('/notes/Cloud-Learnings/README.md');
+  const internal = await page.$$eval('.note a[href^="#/notes/"]', (a) => a.length);
+  check('notes cross-link inside the site', internal > 3, `internal=${internal}`);
+  await nav('/search?q=kubernetes%20pods');
+  await page.waitForFunction(() => document.querySelectorAll('.result-list li').length > 3, { timeout: 8000 });
+  check('search returns topic and note results', (await $count('.result-list li')) > 3);
+
+  // ---------- header search + theme
+  await page.focus('#search-input');
+  await page.type('#search-input', 'rate limiter');
+  await sleep(400);
+  check('header search shows suggestions', (await $count('#search-pop a')) >= 2);
+  await page.keyboard.press('Escape');
+  await page.click('#theme-btn');
+  const t1 = await page.evaluate(() => document.documentElement.getAttribute('data-theme'));
+  check('theme toggles', t1 === 'dark' || t1 === 'light');
+  await page.reload({ waitUntil: 'networkidle0' });
+  check('theme persists across reload', (await page.evaluate(() => document.documentElement.getAttribute('data-theme'))) === t1);
+
+  // ---------- progress persistence + reset
+  const saved = await page.evaluate(() => Object.keys(JSON.parse(localStorage.getItem('learnings.progress.v1')).items).length);
+  check('progress persisted to localStorage', saved > 3, `items=${saved}`);
+  await nav('/settings');
+  await clickText('.btn.danger', 'Reset all progress');
+  await page.waitForSelector('dialog[open]');
+  await page.evaluate(() => [...document.querySelectorAll('dialog[open] .btn')].find((b) => b.textContent === 'Reset everything').click());
+  await sleep(300);
+  check('reset clears progress', (await page.evaluate(() => { const s = JSON.parse(localStorage.getItem('learnings.progress.v1')); return Object.keys(s.items).length + Object.keys(s.topics).length; })) === 0);
+
+  // ---------- 404 and keyboard
+  await nav('/does-not-exist');
+  check('unknown route shows not-found page', (await text('main h1')) === 'Page not found');
+
+  // ---------- full width/height and responsiveness across device sizes
+  const sizes = [[360, 740, true], [768, 1024, true], [1024, 768, false], [1440, 900, false], [1920, 1080, false]];
+  const routes = ['/', '/topics', '/topic/docker-fundamentals', '/topic/dsa-sorting-searching?tab=quiz', '/map', '/dashboard', '/practice', '/revision', '/interview', '/flashcards', '/notes/KUBERNETES/README.md', '/settings'];
+  for (const [w, hgt, mobile] of sizes) {
+    await page.setViewport({ width: w, height: hgt, isMobile: mobile, hasTouch: mobile });
+    for (const r of routes) {
+      await nav(r);
+      const over = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      check(`${w}px ${r} has no horizontal overflow`, over <= 2, `overflow=${over}px`);
+    }
+    await nav('/topics');
+    const m = await page.evaluate(() => { const v = document.querySelector('.view').getBoundingClientRect(); return { view: Math.round(v.width), win: window.innerWidth }; });
+    check(`${w}px content uses the full width`, m.view >= m.win - 2, `view=${m.view} window=${m.win}`);
+  }
+  await page.setViewport({ width: 1920, height: 1080 });
+  await nav('/map');
+  const mapFill = await page.evaluate(() => { const b = document.querySelector('.map-box').getBoundingClientRect(); return { bottom: Math.round(b.bottom), win: window.innerHeight, width: Math.round(b.width) }; });
+  check('map fills the viewport height on a large screen', mapFill.bottom >= mapFill.win * 0.7 && mapFill.width > 1200, JSON.stringify(mapFill));
+  await nav('/topic/docker-fundamentals');
+  const lesson = await page.evaluate(() => Math.round(document.querySelector('.lesson').getBoundingClientRect().width));
+  check('lesson body is wide on a large screen', lesson > 1300, `lesson=${lesson}`);
+  await nav('/dashboard');
+  const pageFillsHeight = await page.evaluate(() => document.documentElement.scrollHeight >= window.innerHeight && document.querySelector('.site-footer').getBoundingClientRect().bottom >= window.innerHeight - 2);
+  check('footer sits at the bottom of the viewport', pageFillsHeight);
+} catch (e) {
+  problems.push(`script error: ${e.message}`);
+  console.error(e);
+}
+
+await browser.close();
+const unique = [...new Set(consoleIssues)];
+check('no console errors, warnings or failed requests', unique.length === 0, `\n  ${unique.slice(0, 20).join('\n  ')}`);
+console.log(`\n${passed.length} checks passed, ${problems.length} problem(s)`);
+process.exit(problems.length ? 1 : 0);

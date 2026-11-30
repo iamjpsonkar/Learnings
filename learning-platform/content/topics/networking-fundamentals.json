@@ -1,0 +1,1541 @@
+{
+ "id": "networking-fundamentals",
+ "summary": "From OSI layers and TCP to DNS, TLS, CIDR, NAT, load balancing and a layered troubleshooting method for cloud networks.",
+ "minutes": 40,
+ "tags": [
+  "networking",
+  "dns",
+  "tls",
+  "cidr",
+  "load balancing"
+ ],
+ "sources": [
+  {
+   "path": "Cloud-Learnings/03-networking/README.md",
+   "note": "Overview and minimum competency"
+  },
+  {
+   "path": "Cloud-Learnings/03-networking/osi-model.md",
+   "note": "Layers and encapsulation"
+  },
+  {
+   "path": "Cloud-Learnings/03-networking/tcp-ip.md",
+   "note": "TCP and UDP"
+  },
+  {
+   "path": "Cloud-Learnings/03-networking/dns.md",
+   "note": "Resolution, records, TTL"
+  },
+  {
+   "path": "Cloud-Learnings/03-networking/http-https-tls.md",
+   "note": "HTTP, status codes, TLS"
+  },
+  {
+   "path": "Cloud-Learnings/03-networking/cidr-subnetting.md",
+   "note": "CIDR, VPC design"
+  },
+  {
+   "path": "Cloud-Learnings/03-networking/nat-routing.md",
+   "note": "Routing and NAT"
+  },
+  {
+   "path": "Cloud-Learnings/03-networking/firewalls-vpn.md",
+   "note": "Security groups vs NACLs"
+  },
+  {
+   "path": "Cloud-Learnings/03-networking/load-balancing.md",
+   "note": "L4 vs L7"
+  },
+  {
+   "path": "Cloud-Learnings/03-networking/troubleshooting.md",
+   "note": "Outside-in method"
+  }
+ ],
+ "recap": {
+  "summary": "Networking is layered. Names resolve through DNS, TCP/TLS carry the data, CIDR and routes decide where packets go, and firewalls and load balancers control and spread traffic. Debug from the outside in.",
+  "keyPoints": [
+   "Data is encapsulated down the layers and unwrapped on arrival.",
+   "TCP is reliable with a handshake; UDP is connectionless.",
+   "DNS resolves via resolver, root, TLD, authoritative, cached by TTL.",
+   "TLS 1.3 needs one round trip; certificates form a CA chain.",
+   "A /n prefix leaves 32-n host bits; AWS reserves 5 addresses per subnet.",
+   "Longest prefix match picks the route; private subnets egress via NAT.",
+   "Security groups are stateful; NACLs are stateless.",
+   "Troubleshoot DNS, then IP, then port, then application."
+  ],
+  "definitions": [
+   {
+    "term": "CIDR",
+    "meaning": "Notation giving a network address and the number of network bits."
+   },
+   {
+    "term": "Recursive resolver",
+    "meaning": "A DNS server that performs the full lookup for clients and caches results."
+   },
+   {
+    "term": "NAT",
+    "meaning": "Rewriting IP addresses/ports so private hosts can use a shared public address."
+   },
+   {
+    "term": "Stateful firewall",
+    "meaning": "One that tracks connections and allows return traffic automatically."
+   }
+  ]
+ },
+ "sections": [
+  {
+   "id": "intro",
+   "kind": "intro",
+   "title": "What is networking, and why layers?",
+   "level": "beginner",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "A network moves bytes from one program to another. Doing that in one step would be impossible, so the problem is split into **layers**. Each layer solves one job and trusts the layer below it. The notes in `Cloud-Learnings/03-networking` cover the whole path: names (DNS), delivery (TCP/IP, routing, NAT), security (TLS, firewalls, zero trust), scale (load balancers, CDN) and debugging.\n\nWhen you open `https://example.com`, the browser builds an HTTP request, TLS encrypts it, TCP wraps it in a segment, IP wraps that in a packet, and Ethernet wraps that in a frame. The receiver unwraps in reverse. Wrapping is called **encapsulation**."
+    },
+    {
+     "t": "diagram",
+     "title": "Encapsulation on the way out",
+     "direction": "TB",
+     "nodes": [
+      {
+       "id": "app",
+       "label": "L7 HTTP request",
+       "detail": "GET / with headers, built by the browser.",
+       "group": "app"
+      },
+      {
+       "id": "tls",
+       "label": "L6 TLS",
+       "detail": "Encrypts the HTTP bytes (the notes place TLS at the presentation layer).",
+       "group": "app"
+      },
+      {
+       "id": "tcp",
+       "label": "L4 TCP segment",
+       "detail": "Adds source/destination ports, sequence numbers, reliability.",
+       "group": "transport"
+      },
+      {
+       "id": "ip",
+       "label": "L3 IP packet",
+       "detail": "Adds source and destination IP addresses so routers can forward it.",
+       "group": "network"
+      },
+      {
+       "id": "eth",
+       "label": "L2 Ethernet frame",
+       "detail": "Adds MAC addresses for the next hop on the local segment.",
+       "group": "link"
+      },
+      {
+       "id": "bits",
+       "label": "L1 bits on the wire",
+       "detail": "Electrical, optical or radio signals.",
+       "group": "link"
+      }
+     ],
+     "edges": [
+      [
+       "app",
+       "tls"
+      ],
+      [
+       "tls",
+       "tcp"
+      ],
+      [
+       "tcp",
+       "ip"
+      ],
+      [
+       "ip",
+       "eth"
+      ],
+      [
+       "eth",
+       "bits"
+      ]
+     ],
+     "caption": "Click a node to see what that layer adds."
+    },
+    {
+     "t": "callout",
+     "tone": "note",
+     "title": "How to read this lesson",
+     "text": "Sections marked *repo* follow the notes in `Cloud-Learnings/03-networking`. Sections marked *supplement* add background the notes do not cover."
+    }
+   ]
+  },
+  {
+   "id": "why",
+   "kind": "why",
+   "title": "Why it matters for cloud work",
+   "level": "beginner",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Every VPC, security group, load balancer and DNS record is a networking concept (README of the networking notes). Most production incidents that look like 'the app is down' are really a name that does not resolve, a route that is missing, a port a firewall blocks, or an expired certificate.\n\n- **Debugging:** knowing the layers tells you which tool to reach for (`dig`, `ping`, `nc`, `curl`, `tcpdump`).\n- **Design:** CIDR planning decisions are very hard to undo later.\n- **Security:** stateful vs stateless filtering and TLS settings decide what an attacker can reach."
+    }
+   ]
+  },
+  {
+   "id": "osi-tcp",
+   "kind": "concepts",
+   "title": "OSI layers, TCP and UDP",
+   "level": "beginner",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "The OSI model has seven layers; real networks use the simpler TCP/IP stack, but OSI numbers are the common vocabulary ('L4 load balancer', 'L7 WAF'). The **transport layer** offers two choices."
+    },
+    {
+     "t": "compare",
+     "title": "TCP vs UDP",
+     "columns": [
+      "TCP",
+      "UDP"
+     ],
+     "rows": [
+      {
+       "label": "Connection",
+       "cells": [
+        "Handshake first (SYN, SYN-ACK, ACK)",
+        "None, just send"
+       ]
+      },
+      {
+       "label": "Reliability",
+       "cells": [
+        "Retransmits lost data, keeps order",
+        "Best effort, no ordering"
+       ]
+      },
+      {
+       "label": "Flow / congestion control",
+       "cells": [
+        "Yes",
+        "No"
+       ]
+      },
+      {
+       "label": "Overhead and latency",
+       "cells": [
+        "Higher",
+        "Lower (8-byte header)"
+       ]
+      },
+      {
+       "label": "Typical use",
+       "cells": [
+        "HTTP/1.1 and 2, SSH, SMTP, databases",
+        "DNS, NTP, QUIC (HTTP/3), streaming, games"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "stepper",
+     "title": "TCP connection lifecycle",
+     "diagram": {
+      "direction": "LR",
+      "nodes": [
+       {
+        "id": "c",
+        "label": "Client",
+        "detail": "The side that opens the connection.",
+        "group": "client"
+       },
+       {
+        "id": "s",
+        "label": "Server",
+        "detail": "Listening on a port.",
+        "group": "server"
+       },
+       {
+        "id": "d",
+        "label": "Data transfer",
+        "detail": "Established connection carrying bytes in both directions.",
+        "group": "data"
+       }
+      ],
+      "edges": [
+       [
+        "c",
+        "s",
+        "SYN"
+       ],
+       [
+        "s",
+        "c",
+        "SYN-ACK"
+       ],
+       [
+        "c",
+        "s",
+        "ACK"
+       ],
+       [
+        "s",
+        "d"
+       ]
+      ]
+     },
+     "steps": [
+      {
+       "title": "SYN",
+       "text": "The client sends a SYN with its initial sequence number.",
+       "highlight": [
+        "c",
+        "s"
+       ]
+      },
+      {
+       "title": "SYN-ACK",
+       "text": "The server acknowledges and sends its own sequence number.",
+       "highlight": [
+        "s",
+        "c"
+       ]
+      },
+      {
+       "title": "ACK",
+       "text": "The client acknowledges. Both sides are now ESTABLISHED and data can flow.",
+       "highlight": [
+        "c",
+        "s"
+       ]
+      },
+      {
+       "title": "FIN, FIN",
+       "text": "Each direction is closed independently with FIN and ACK. The side that closes first sits in TIME_WAIT for about 2 x MSL (the notes say typically 60 s).",
+       "highlight": [
+        "c",
+        "s"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "callout",
+     "tone": "tip",
+     "title": "NAT timeouts",
+     "text": "The repo notes say an AWS NAT Gateway times out idle TCP connections after 350 seconds. Use TCP or application keepalives shorter than that for long-lived idle connections."
+    }
+   ]
+  },
+  {
+   "id": "dns",
+   "kind": "how",
+   "title": "How DNS resolves a name",
+   "level": "beginner",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "DNS is a hierarchical, cached database that maps names to records. Your machine asks a **recursive resolver** to do the legwork. The resolver walks root, then TLD, then the **authoritative** server, and caches the answer for the record's **TTL**."
+    },
+    {
+     "t": "stepper",
+     "title": "Resolving api.example.com",
+     "diagram": {
+      "direction": "LR",
+      "nodes": [
+       {
+        "id": "b",
+        "label": "Browser / OS",
+        "detail": "Checks its own cache and /etc/hosts first.",
+        "group": "client"
+       },
+       {
+        "id": "r",
+        "label": "Recursive resolver",
+        "detail": "ISP, 8.8.8.8, 1.1.1.1 or the VPC resolver. Caches answers.",
+        "group": "resolver"
+       },
+       {
+        "id": "root",
+        "label": "Root server",
+        "detail": "Knows who runs each TLD.",
+        "group": "dns"
+       },
+       {
+        "id": "tld",
+        "label": ".com TLD server",
+        "detail": "Knows the authoritative servers for example.com.",
+        "group": "dns"
+       },
+       {
+        "id": "auth",
+        "label": "Authoritative server",
+        "detail": "Returns the actual record.",
+        "group": "dns"
+       }
+      ],
+      "edges": [
+       [
+        "b",
+        "r"
+       ],
+       [
+        "r",
+        "root"
+       ],
+       [
+        "r",
+        "tld"
+       ],
+       [
+        "r",
+        "auth"
+       ]
+      ]
+     },
+     "steps": [
+      {
+       "title": "Local lookup",
+       "text": "The browser and OS caches and /etc/hosts are checked before any network query.",
+       "highlight": [
+        "b"
+       ]
+      },
+      {
+       "title": "Ask the resolver",
+       "text": "The stub resolver sends the query to the configured recursive resolver (see /etc/resolv.conf).",
+       "highlight": [
+        "b",
+        "r"
+       ]
+      },
+      {
+       "title": "Walk the hierarchy",
+       "text": "On a cache miss the resolver asks a root server, is referred to the .com TLD server, and is referred to the authoritative server.",
+       "highlight": [
+        "r",
+        "root",
+        "tld"
+       ]
+      },
+      {
+       "title": "Answer and cache",
+       "text": "The authoritative server returns the A record with a TTL. The resolver caches it and returns it to the client.",
+       "highlight": [
+        "r",
+        "auth",
+        "b"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "compare",
+     "title": "Common record types",
+     "columns": [
+      "A / AAAA",
+      "CNAME",
+      "MX",
+      "TXT"
+     ],
+     "rows": [
+      {
+       "label": "Maps",
+       "cells": [
+        "Name to IPv4 / IPv6",
+        "Name to another name",
+        "Domain to mail server (with priority)",
+        "Name to free text"
+       ]
+      },
+      {
+       "label": "Used for",
+       "cells": [
+        "Reaching a host",
+        "Aliases such as www",
+        "Email routing",
+        "SPF, DKIM, domain verification"
+       ]
+      },
+      {
+       "label": "Restriction",
+       "cells": [
+        "None",
+        "Cannot coexist with other records at the same name; not allowed at the zone apex",
+        "None",
+        "None"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "reveal",
+     "prompt": "You must move traffic to a new IP in an hour and the record has a 24 hour TTL. What should you have done earlier?",
+     "hint": "Think about caches.",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "Lower the TTL (for example to 60 s) **before** the change, wait at least the old TTL for caches to expire, change the record, then raise the TTL again. The repo notes recommend exactly this pattern for migrations."
+      }
+     ]
+    },
+    {
+     "t": "code",
+     "lang": "bash",
+     "code": "dig +short api.example.com A          # does it resolve?\ndig @1.1.1.1 api.example.com A        # ask a specific public resolver\ndig +trace api.example.com            # walk root -> TLD -> authoritative\ndig api.example.com +noall +answer    # TTL is the number column",
+     "caption": "Everyday DNS commands (from the DNS and troubleshooting notes)"
+    }
+   ]
+  },
+  {
+   "id": "http-tls",
+   "kind": "concepts",
+   "title": "HTTP and TLS",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "HTTP is a stateless request-response protocol. **HTTPS** is HTTP inside **TLS**, which gives encryption, integrity and server authentication via certificates signed by a CA chain (root, intermediate, server certificate). **SNI** lets one IP address serve many certificates by sending the hostname in the handshake."
+    },
+    {
+     "t": "compare",
+     "title": "Status code families",
+     "columns": [
+      "2xx",
+      "3xx",
+      "4xx",
+      "5xx"
+     ],
+     "rows": [
+      {
+       "label": "Meaning",
+       "cells": [
+        "Success",
+        "Redirect or cache hit",
+        "Client error",
+        "Server error"
+       ]
+      },
+      {
+       "label": "Examples",
+       "cells": [
+        "200, 201, 204",
+        "301, 302, 304",
+        "400, 401, 403, 404, 429",
+        "500, 502, 503, 504"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "callout",
+     "tone": "tip",
+     "title": "502 vs 503 vs 504 on a load balancer",
+     "text": "The notes give a handy rule: 502 means the backend returned an invalid response, 503 means no healthy backends, 504 means the backend took too long."
+    },
+    {
+     "t": "compare",
+     "title": "TLS 1.2 vs TLS 1.3",
+     "columns": [
+      "TLS 1.2",
+      "TLS 1.3"
+     ],
+     "rows": [
+      {
+       "label": "Handshake round trips",
+       "cells": [
+        "2",
+        "1"
+       ]
+      },
+      {
+       "label": "Forward secrecy",
+       "cells": [
+        "Depends on cipher suite",
+        "Mandatory"
+       ]
+      },
+      {
+       "label": "Certificate visible on the wire",
+       "cells": [
+        "Yes",
+        "Encrypted"
+       ]
+      },
+      {
+       "label": "Status in the notes",
+       "cells": [
+        "Acceptable",
+        "Preferred"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "code",
+     "lang": "bash",
+     "code": "echo | openssl s_client -connect example.com:443 -servername example.com 2>/dev/null \\\n  | openssl x509 -noout -dates",
+     "caption": "Check a certificate's validity dates (from http-https-tls.md)",
+     "file": "Cloud-Learnings/03-networking/http-https-tls.md"
+    },
+    {
+     "t": "expand",
+     "title": "HSTS and 0-RTT",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "`Strict-Transport-Security: max-age=31536000; includeSubDomains; preload` tells browsers to use HTTPS only. The notes warn that rolling back a preloaded policy is hard, so start with a short `max-age`. TLS 1.3 0-RTT resumption lets a client send data immediately but is not replay-safe for non-idempotent requests."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "cidr",
+   "kind": "how",
+   "title": "CIDR and subnetting",
+   "level": "beginner",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "An IPv4 address has 32 bits. `10.0.0.0/16` means the first **16 bits are the network** and the remaining 16 bits are for hosts, giving 2^16 = 65,536 addresses. Each extra prefix bit halves the block. Classic subnets reserve the network and broadcast addresses (2^n - 2 usable). **AWS reserves 5 addresses per subnet**, so a /24 has 251 usable addresses and the smallest AWS subnet is /28."
+    },
+    {
+     "t": "demo",
+     "id": "cidr"
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "import ipaddress\n\nnet = ipaddress.ip_network('10.0.1.64/26')\nprint(net.netmask)            # 255.255.255.192\nprint(net.network_address)    # 10.0.1.64\nprint(net.broadcast_address)  # 10.0.1.127\nprint(net.num_addresses - 2)  # 62 classic hosts\n\nvpc = ipaddress.ip_network('10.0.0.0/16')\nsubnets = list(vpc.subnets(new_prefix=24))\nprint(len(subnets), subnets[0], subnets[1])   # 256 10.0.0.0/24 10.0.1.0/24\nprint(subnets[0].num_addresses - 5)           # 251 usable in AWS",
+     "caption": "Verify subnet arithmetic with the standard library (the repo shows a similar one-liner)"
+    },
+    {
+     "t": "reveal",
+     "prompt": "How many /24 subnets fit in a /16, and how many /20 subnets?",
+     "hint": "Each extra prefix bit doubles the count.",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "A /16 holds 2^(24-16) = **256** /24 subnets and 2^(20-16) = **16** /20 subnets (checked with `ipaddress`)."
+      }
+     ]
+    },
+    {
+     "t": "compare",
+     "title": "Private ranges (RFC 1918)",
+     "columns": [
+      "10.0.0.0/8",
+      "172.16.0.0/12",
+      "192.168.0.0/16"
+     ],
+     "rows": [
+      {
+       "label": "Range",
+       "cells": [
+        "10.0.0.0 - 10.255.255.255",
+        "172.16.0.0 - 172.31.255.255",
+        "192.168.0.0 - 192.168.255.255"
+       ]
+      },
+      {
+       "label": "Addresses",
+       "cells": [
+        "16,777,216",
+        "1,048,576",
+        "65,536"
+       ]
+      },
+      {
+       "label": "Note in repo",
+       "cells": [
+        "Enterprise networks, VPCs",
+        "Docker default, some VPCs",
+        "Home networks; avoid for VPCs (conflicts with VPNs)"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "callout",
+     "tone": "warn",
+     "title": "VPC CIDRs must not overlap",
+     "text": "Peering and VPN need non-overlapping CIDRs. Plan one /16 per environment (for example 10.0, 10.1, 10.2) and leave room to grow."
+    }
+   ]
+  },
+  {
+   "id": "routing-nat-fw",
+   "kind": "concepts",
+   "title": "Routing, NAT and firewalls",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "A **route table** maps destination CIDRs to next hops and the **longest prefix wins**. A packet to 10.0.1.5 matches `10.0.0.0/16 -> local` before `0.0.0.0/0 -> igw`. **NAT** rewrites addresses so private hosts can reach the internet: SNAT rewrites the source, DNAT rewrites the destination, and PAT shares one public IP by using different ports. In a VPC, public subnets route `0.0.0.0/0` to an Internet Gateway; private subnets route it to a NAT Gateway that lives in a public subnet."
+    },
+    {
+     "t": "diagram",
+     "title": "Standard VPC layout",
+     "direction": "LR",
+     "nodes": [
+      {
+       "id": "net",
+       "label": "Internet",
+       "detail": "Public internet.",
+       "group": "edge"
+      },
+      {
+       "id": "igw",
+       "label": "Internet Gateway",
+       "detail": "Routes public subnet traffic to and from the internet.",
+       "group": "edge"
+      },
+      {
+       "id": "alb",
+       "label": "Load balancer",
+       "detail": "In public subnets, receives client traffic.",
+       "group": "public"
+      },
+      {
+       "id": "nat",
+       "label": "NAT Gateway",
+       "detail": "Lives in a public subnet; gives private hosts outbound-only internet access.",
+       "group": "public"
+      },
+      {
+       "id": "app",
+       "label": "App servers",
+       "detail": "Private subnet; default route goes to the NAT Gateway.",
+       "group": "private"
+      },
+      {
+       "id": "db",
+       "label": "Database",
+       "detail": "Database subnet with no internet route; reachable from the app tier only.",
+       "group": "data"
+      }
+     ],
+     "edges": [
+      [
+       "net",
+       "igw"
+      ],
+      [
+       "igw",
+       "alb"
+      ],
+      [
+       "alb",
+       "app"
+      ],
+      [
+       "app",
+       "nat",
+       "outbound"
+      ],
+      [
+       "nat",
+       "igw"
+      ],
+      [
+       "app",
+       "db"
+      ]
+     ]
+    },
+    {
+     "t": "compare",
+     "title": "Security group vs network ACL",
+     "columns": [
+      "Security group",
+      "Network ACL"
+     ],
+     "rows": [
+      {
+       "label": "Attached to",
+       "cells": [
+        "Network interface (ENI)",
+        "Subnet"
+       ]
+      },
+      {
+       "label": "State",
+       "cells": [
+        "Stateful: return traffic allowed",
+        "Stateless: return traffic needs its own rule"
+       ]
+      },
+      {
+       "label": "Rule type",
+       "cells": [
+        "Allow only",
+        "Allow and deny"
+       ]
+      },
+      {
+       "label": "Default",
+       "cells": [
+        "Deny inbound, allow outbound",
+        "Default NACL allows all; custom NACL denies all until you add rules"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "reveal",
+     "prompt": "An instance in a private subnet cannot reach the internet. The route table shows `0.0.0.0/0 -> igw-...`. What is wrong?",
+     "hint": "Which gateway serves private subnets?",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "Private subnet instances have no public IP, so an Internet Gateway cannot translate for them. The default route must point to a **NAT Gateway** in a public subnet, whose own subnet routes to the IGW."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "lb-cdn",
+   "kind": "concepts",
+   "title": "Load balancing, CDN and zero trust",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "A **load balancer** spreads traffic across healthy backends. An **L4** balancer (AWS NLB) routes by IP and port, passes TLS through and handles any TCP/UDP protocol. An **L7** balancer (AWS ALB) reads HTTP, so it can route by host or path and terminate TLS. Health checks (interval, timeout, healthy and unhealthy thresholds) remove bad backends. A **CDN** caches content at edge locations close to users. **Zero trust** drops the idea of a trusted internal network: every request is authenticated, authorised and ideally encrypted (mTLS), whatever its source."
+    },
+    {
+     "t": "demo",
+     "id": "load-balancer"
+    },
+    {
+     "t": "compare",
+     "title": "L4 vs L7 load balancing",
+     "columns": [
+      "L4 (NLB)",
+      "L7 (ALB)"
+     ],
+     "rows": [
+      {
+       "label": "Sees",
+       "cells": [
+        "IP, port",
+        "HTTP host, path, headers, cookies"
+       ]
+      },
+      {
+       "label": "TLS",
+       "cells": [
+        "Pass-through to backend",
+        "Usually terminated at the balancer"
+       ]
+      },
+      {
+       "label": "Cost per request",
+       "cells": [
+        "Lower",
+        "Higher"
+       ]
+      },
+      {
+       "label": "Use for",
+       "cells": [
+        "Raw TCP/UDP, extreme throughput",
+        "Path routing, canary, web apps"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "troubleshoot",
+   "kind": "code",
+   "title": "Troubleshooting from the outside in",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "The repo's method: define the problem, find its scope, then test **DNS, then IP reach, then port reach, then the application**, and use packet capture last. Each step isolates a layer."
+    },
+    {
+     "t": "code",
+     "lang": "bash",
+     "code": "dig +short api.example.com                          # 1. DNS\nping -c 3 10.0.1.50                                # 2. IP reach (ICMP may be blocked)\nnc -zv -w 3 10.0.1.50 443                          # 3. TCP port reach\ncurl -sv --connect-timeout 3 https://api.example.com/health   # 4. app + TLS",
+     "caption": "A layered diagnosis sequence based on troubleshooting.md",
+     "file": "Cloud-Learnings/03-networking/troubleshooting.md"
+    },
+    {
+     "t": "callout",
+     "tone": "warn",
+     "title": "Check the repo note: resolver comment",
+     "text": "In troubleshooting.md the step labelled 'bypass local resolver - query authoritative directly' runs `dig @8.8.8.8 ...`. 8.8.8.8 is Google's public recursive resolver, not an authoritative server. To query authoritative servers directly, use the NS records from `dig NS example.com` or `dig +trace`."
+    },
+    {
+     "t": "reveal",
+     "prompt": "`ping` fails to a cloud instance, but the app works. Does that mean ping is broken?",
+     "hint": "What does a security group allow by default?",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "No. ICMP is often blocked by security groups or NACLs. Test the real service with `nc` or `curl` before concluding a host is unreachable (the repo notes make the same point)."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "mistakes",
+   "kind": "mistakes",
+   "title": "Common mistakes",
+   "level": "intermediate",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Most mistakes come from confusing layers: treating a CNAME like an A record, reading CIDR hosts wrongly, mixing up stateful and stateless filters, and trusting ping. The interactive list covers the details."
+    }
+   ]
+  },
+  {
+   "id": "best",
+   "kind": "best-practices",
+   "title": "Best practices",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "- Size VPCs generously and keep CIDRs unique across environments and on-premises.\n- Put each tier in its own subnet; reference security groups instead of IP ranges between tiers.\n- Use a dedicated health endpoint that checks real dependencies.\n- Prefer TLS 1.3 (1.2 minimum); disable older versions.\n- Lower DNS TTLs before planned changes.\n- Troubleshoot layer by layer and write down what you tested."
+    }
+   ]
+  },
+  {
+   "id": "advanced",
+   "kind": "advanced",
+   "title": "Going deeper",
+   "level": "advanced",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "expand",
+     "title": "Why /31 and /32 do not follow 2^n - 2",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "The formula assumes a network and a broadcast address. A /31 (RFC 3021, mentioned in the repo table) is used for point-to-point links and has no broadcast, so both addresses are usable. A /32 is a single host address, as used in security group rules for one IP."
+      }
+     ]
+    },
+    {
+     "t": "expand",
+     "title": "Why DNS CNAMEs fail at the apex",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "The zone apex must hold SOA and NS records, and a CNAME cannot coexist with other records at the same name. Providers offer ALIAS-style records (Route 53 Alias, CNAME flattening) that resolve to addresses at query time instead."
+      }
+     ]
+    },
+    {
+     "t": "expand",
+     "title": "MTU and silent failures (not in the repo notes)",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "If a path blocks the ICMP messages used for path MTU discovery, large packets can be dropped silently while small ones (ping, TCP handshake) work. This is a classic cause of connections that hang after the handshake. Verify with `ping -M do -s <size>` on Linux."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "related",
+   "kind": "related",
+   "title": "Related topics",
+   "level": "beginner",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Next: *AWS Core Services* applies these ideas to VPCs, subnets and load balancers, and *NGINX* shows L7 proxying and TLS termination in practice."
+    }
+   ]
+  }
+ ],
+ "mistakes": [
+  {
+   "id": "m1",
+   "title": "Treating hosts as 2^n",
+   "wrong": "A /24 always gives 254 usable hosts in AWS.",
+   "why": "AWS reserves 5 addresses per subnet, so a /24 gives 251.",
+   "fix": "Subtract 5 in AWS, and 2 in classic networks."
+  },
+  {
+   "id": "m2",
+   "title": "CNAME at the zone apex",
+   "wrong": "Point example.com at a load balancer with a CNAME.",
+   "why": "A CNAME cannot coexist with the SOA/NS records at the apex.",
+   "fix": "Use an ALIAS-style record such as Route 53 Alias."
+  },
+  {
+   "id": "m3",
+   "title": "Forgetting return traffic on a NACL",
+   "wrong": "Allowing inbound 443 on a NACL is enough.",
+   "why": "NACLs are stateless; the response (ephemeral ports) needs an outbound rule.",
+   "fix": "Add the outbound rule, or use security groups, which are stateful."
+  },
+  {
+   "id": "m4",
+   "title": "Ping as the only test",
+   "wrong": "If ping fails the host is down.",
+   "why": "ICMP is commonly filtered while TCP services work.",
+   "fix": "Test the actual port with nc or curl."
+  },
+  {
+   "id": "m5",
+   "title": "Overlapping CIDRs",
+   "wrong": "Every VPC can use 10.0.0.0/16.",
+   "why": "Peering and VPN need distinct ranges.",
+   "fix": "Plan address space per environment up front."
+  }
+ ],
+ "quiz": [
+  {
+   "id": "q1",
+   "type": "tf",
+   "kind": "concept",
+   "difficulty": 1,
+   "prompt": "A TCP connection is established with a three-way handshake: SYN, SYN-ACK, ACK.",
+   "answer": true,
+   "explain": "The client sends SYN, the server replies SYN-ACK, and the client confirms with ACK.",
+   "hint": "Count the packets before data flows."
+  },
+  {
+   "id": "q2",
+   "type": "mcq",
+   "kind": "concept",
+   "difficulty": 1,
+   "prompt": "Which DNS record type can NOT be placed at the zone apex in standard DNS?",
+   "options": [
+    "A",
+    "CNAME",
+    "NS",
+    "MX"
+   ],
+   "answer": 1,
+   "explain": "A CNAME cannot coexist with other records at the same name, and the apex always has SOA and NS records.",
+   "wrong": {
+    "0": "A records are fine at the apex.",
+    "2": "NS records are required at the apex.",
+    "3": "MX records are normally set at the apex for email."
+   },
+   "hint": "Which record type is an alias for another name?"
+  },
+  {
+   "id": "q3",
+   "type": "mcq",
+   "kind": "concept",
+   "difficulty": 1,
+   "prompt": "What does the /26 in 10.0.1.64/26 tell you?",
+   "options": [
+    "26 hosts are available",
+    "The third octet is 26",
+    "The first 26 bits identify the network",
+    "The subnet has 26 addresses"
+   ],
+   "answer": 2,
+   "explain": "The prefix length is the number of fixed network bits. 32 - 26 = 6 host bits, so 64 addresses.",
+   "wrong": {
+    "0": "Hosts are 2^(32-26) - 2 = 62, not 26.",
+    "1": "The prefix is a bit count, not an octet value.",
+    "3": "It has 64 addresses, not 26."
+   },
+   "hint": "Count network bits, not hosts."
+  },
+  {
+   "id": "q4",
+   "type": "mcq",
+   "kind": "code",
+   "difficulty": 2,
+   "prompt": "What does this print?",
+   "code": {
+    "lang": "python",
+    "code": "import ipaddress\nn = ipaddress.ip_network('10.0.1.64/26')\nprint(n.num_addresses - 2, n.num_addresses - 5)"
+   },
+   "options": [
+    "62 62",
+    "64 64",
+    "251 251",
+    "62 59"
+   ],
+   "answer": 3,
+   "explain": "A /26 has 64 addresses: 64 - 2 = 62 classic hosts and 64 - 5 = 59 in an AWS subnet.",
+   "wrong": {
+    "0": "The AWS subnet reserves 5, not 2.",
+    "1": "64 is the total, not usable.",
+    "2": "251 is for a /24."
+   },
+   "hint": "Subtract 2 for the first value and 5 for the second."
+  },
+  {
+   "id": "q5",
+   "type": "multi",
+   "kind": "concept",
+   "difficulty": 2,
+   "prompt": "Which statements about security groups are true?",
+   "options": [
+    "They are stateful",
+    "They support explicit deny rules",
+    "They attach to network interfaces",
+    "They are evaluated in rule-number order"
+   ],
+   "answer": [
+    0,
+    2
+   ],
+   "explain": "Security groups are stateful allow-lists attached to ENIs.",
+   "wrong": {
+    "1": "Security groups have allow rules only; explicit deny is a NACL feature.",
+    "3": "Ordered rule numbers belong to NACLs; security groups evaluate all rules together."
+   },
+   "hint": "Compare with NACLs."
+  },
+  {
+   "id": "q6",
+   "type": "mcq",
+   "kind": "scenario",
+   "difficulty": 2,
+   "prompt": "Users get HTTP 503 from your ALB for every request. Which cause fits best?",
+   "options": [
+    "The backend took too long to answer",
+    "There are no healthy targets in the target group",
+    "The backend sent a malformed response",
+    "The client sent a bad request"
+   ],
+   "answer": 1,
+   "explain": "The repo's rule: 503 means no healthy backends.",
+   "wrong": {
+    "0": "That is 504.",
+    "2": "That is 502.",
+    "3": "That would be a 4xx."
+   },
+   "hint": "Think about health checks."
+  },
+  {
+   "id": "q7",
+   "type": "mcq",
+   "kind": "debug",
+   "difficulty": 2,
+   "prompt": "A private-subnet instance cannot reach the internet. Its route table is shown. What is the fix?",
+   "code": {
+    "lang": "text",
+    "code": "10.0.0.0/16  -> local\n0.0.0.0/0    -> igw-0abc1234"
+   },
+   "options": [
+    "Point 0.0.0.0/0 at a NAT Gateway in a public subnet",
+    "Add a security group rule for port 80",
+    "Attach an Internet Gateway to the instance",
+    "Change the subnet to /28"
+   ],
+   "answer": 0,
+   "explain": "Without a public IP the instance cannot use the IGW directly. A NAT Gateway in a public subnet translates its outbound traffic.",
+   "wrong": {
+    "1": "Security groups are not the problem; the route is.",
+    "2": "An IGW attaches to a VPC, not an instance.",
+    "3": "Subnet size is irrelevant."
+   },
+   "hint": "Which gateway serves instances without public IPs?"
+  },
+  {
+   "id": "q8",
+   "type": "short",
+   "kind": "concept",
+   "difficulty": 2,
+   "prompt": "Which routing rule decides between 10.0.0.0/16 and 0.0.0.0/0 for a packet to 10.0.1.5? (two or three words)",
+   "accept": [
+    "longest prefix",
+    "longest-prefix",
+    "most specific"
+   ],
+   "modelAnswer": "Longest prefix match: the most specific route wins.",
+   "explain": "10.0.0.0/16 matches 16 bits, 0.0.0.0/0 matches none, so the /16 wins.",
+   "hint": "Specific beats general."
+  },
+  {
+   "id": "q9",
+   "type": "tf",
+   "kind": "concept",
+   "difficulty": 3,
+   "prompt": "TLS 1.3 completes its handshake in one round trip, compared with two for TLS 1.2.",
+   "answer": true,
+   "explain": "TLS 1.3 sends key shares in the first flight, saving a round trip.",
+   "hint": "Recall the handshake diagrams."
+  },
+  {
+   "id": "q10",
+   "type": "mcq",
+   "kind": "scenario",
+   "difficulty": 3,
+   "prompt": "A long-lived idle connection through an AWS NAT Gateway silently dies after about six minutes. What is the most likely cause and fix?",
+   "options": [
+    "TIME_WAIT exhaustion; raise MSL",
+    "TLS certificate expiry; renew it",
+    "The NAT idle timeout (350 s per the notes); send keepalives more often",
+    "Round-robin balancing; use IP hash"
+   ],
+   "answer": 2,
+   "explain": "The repo notes an idle timeout of 350 seconds on NAT Gateways. Keepalives below that keep the mapping alive.",
+   "wrong": {
+    "0": "TIME_WAIT affects closed connections, not idle ones.",
+    "1": "Expiry would break new handshakes, not drop idle sockets.",
+    "3": "Balancing algorithm does not cause idle drops."
+   },
+   "hint": "What timer sits in the NAT device?"
+  },
+  {
+   "id": "q11",
+   "type": "tf",
+   "kind": "concept",
+   "difficulty": 1,
+   "prompt": "Two VPCs that need peering can both use 10.0.0.0/16.",
+   "answer": false,
+   "explain": "Peering requires non-overlapping CIDRs.",
+   "hint": "How would a router know which side owns 10.0.1.5?"
+  }
+ ],
+ "exercises": [
+  {
+   "id": "e1",
+   "title": "Subnet arithmetic with Python",
+   "difficulty": 1,
+   "kind": "code",
+   "objective": "Compute network, broadcast and counts.",
+   "concepts": [
+    "CIDR",
+    "ipaddress"
+   ],
+   "statement": "Using `ipaddress`, print for `192.168.10.130/26`: the network address, broadcast address, and number of usable hosts (classic rule).",
+   "starter": {
+    "lang": "python",
+    "code": "import ipaddress\n# your code\n"
+   },
+   "hints": [
+    "Pass strict=False because the address has host bits set.",
+    "The block size of a /26 is 64."
+   ],
+   "expected": "Network 192.168.10.128, broadcast 192.168.10.191, 62 hosts.",
+   "checklist": [
+    "I used strict=False",
+    "I got 62 hosts",
+    "I can explain why the network is .128"
+   ],
+   "solution": [
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "import ipaddress\nn = ipaddress.ip_network('192.168.10.130/26', strict=False)\nprint(n.network_address, n.broadcast_address, n.num_addresses - 2)\n# 192.168.10.128 192.168.10.191 62"
+    }
+   ],
+   "explanation": "Blocks of 64 start at .0, .64, .128, .192, and .130 falls inside the .128 block.",
+   "extra": "Repeat for a /28 and compare the AWS usable count."
+  },
+  {
+   "id": "e2",
+   "title": "Why can't the private instance reach the internet?",
+   "difficulty": 2,
+   "kind": "debug",
+   "objective": "Diagnose a routing fault layer by layer.",
+   "concepts": [
+    "route tables",
+    "NAT"
+   ],
+   "statement": "A private instance fails `curl https://example.com`. DNS resolves, the security group allows all outbound, and the route table is `10.0.0.0/16 -> local`, `0.0.0.0/0 -> igw-0abc1234`. List the fix and the verification steps.",
+   "hints": [
+    "Does a private instance have a public IP?",
+    "Where must the NAT Gateway live?"
+   ],
+   "expected": "Default route targets a NAT Gateway in a public subnet, and that subnet routes to the IGW.",
+   "checklist": [
+    "I named the NAT Gateway",
+    "I placed it in a public subnet",
+    "I listed a verification command"
+   ],
+   "solution": [
+    {
+     "t": "md",
+     "text": "1. Create a NAT Gateway (with an Elastic IP) in a **public** subnet.\n2. Change the private route table to `0.0.0.0/0 -> nat-...`.\n3. Verify with `curl -sv --connect-timeout 3 https://example.com` from the instance.\n4. For HA, use one NAT Gateway per AZ."
+    }
+   ],
+   "explanation": "An IGW only translates for instances that have a public IPv4 address. The NAT Gateway has one and translates for everyone behind it."
+  },
+  {
+   "id": "e3",
+   "title": "Design a 3-AZ VPC address plan",
+   "difficulty": 3,
+   "kind": "design",
+   "objective": "Carve a /16 into tiered subnets.",
+   "concepts": [
+    "CIDR",
+    "VPC design",
+    "AWS reserved addresses"
+   ],
+   "statement": "From `10.0.0.0/16`, design public, private and database subnets for three AZs, each a /24, with no overlap. Print them and the usable AWS host count per subnet.",
+   "hints": [
+    "Use `vpc.subnets(new_prefix=24)` and slice.",
+    "Leave gaps between tiers (as the repo's layout does)."
+   ],
+   "expected": "Nine non-overlapping /24 subnets, 251 usable addresses each.",
+   "checklist": [
+    "No overlaps",
+    "Tiers are easy to recognise",
+    "I subtracted 5 for AWS"
+   ],
+   "solution": [
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "import ipaddress\nvpc = ipaddress.ip_network('10.0.0.0/16')\nall24 = list(vpc.subnets(new_prefix=24))\nplan = {\n    'public':   [all24[0], all24[1], all24[2]],\n    'private':  [all24[10], all24[11], all24[12]],\n    'database': [all24[20], all24[21], all24[22]],\n}\nflat = [n for v in plan.values() for n in v]\nassert all(not a.overlaps(b) for i, a in enumerate(flat) for b in flat[i+1:])\nfor tier, nets in plan.items():\n    print(tier, [str(n) for n in nets], nets[0].num_addresses - 5)"
+    }
+   ],
+   "explanation": "This mirrors the layout in cidr-subnetting.md (public .0-.2, private .10-.12, database .20-.22).",
+   "extra": "Reserve a /20 block for future EKS pods."
+  },
+  {
+   "id": "e4",
+   "title": "Layered diagnosis plan",
+   "difficulty": 2,
+   "kind": "scenario",
+   "objective": "Choose the right tool per layer.",
+   "concepts": [
+    "troubleshooting"
+   ],
+   "statement": "Users report `https://api.example.com` times out for some people in one region. Write the ordered checks you would run and what each result rules out.",
+   "hints": [
+    "Start with the name.",
+    "Port reach before application."
+   ],
+   "expected": "A DNS, IP, port, TLS/app sequence with interpretation.",
+   "checklist": [
+    "Ordered by layer",
+    "Each step names a tool",
+    "I considered scope (who is affected)"
+   ],
+   "solution": [
+    {
+     "t": "md",
+     "text": "1. `dig +short` from affected and unaffected regions: stale or wrong records.\n2. `mtr --report`: packet loss on a path.\n3. `nc -zv -w 3 host 443`: firewall or listener.\n4. `curl -sv`: TLS errors and HTTP status (502/503/504 point to the load balancer or backend).\n5. `tcpdump` only if still unclear."
+    }
+   ],
+   "explanation": "This is the outside-in order from troubleshooting.md."
+  }
+ ],
+ "interview": [
+  {
+   "id": "i1",
+   "level": 1,
+   "type": "conceptual",
+   "question": "What happens when you type https://example.com into a browser?",
+   "hint": "Name, connection, security, request.",
+   "answer": "1. Check caches, then DNS resolution via the recursive resolver.\n2. TCP three-way handshake to port 443.\n3. TLS handshake (ClientHello with SNI, certificate validation, key exchange).\n4. HTTP request and response over the encrypted channel.\n5. Encapsulation down the layers, routing hop by hop.",
+   "keyPoints": [
+    "DNS first",
+    "TCP handshake",
+    "TLS with SNI and certificate chain",
+    "HTTP request",
+    "Layers encapsulate"
+   ],
+   "commonWrong": [
+    {
+     "answer": "The browser connects straight to example.com",
+     "why": "It first needs an IP from DNS."
+    }
+   ],
+   "followups": [
+    {
+     "q": "Where does SNI matter?",
+     "a": "It lets one IP serve many certificates by naming the host before the cert is chosen."
+    }
+   ]
+  },
+  {
+   "id": "i2",
+   "level": 2,
+   "type": "conceptual",
+   "question": "Stateful vs stateless firewall: how do security groups and NACLs differ?",
+   "hint": "Think return traffic.",
+   "answer": "Security groups are stateful, allow-only, and attach to ENIs. NACLs are stateless, support allow and deny, and attach to subnets, so return traffic on ephemeral ports needs explicit rules.",
+   "keyPoints": [
+    "Stateful tracks connections",
+    "NACL needs return rules",
+    "NACL supports deny",
+    "SG on ENI, NACL on subnet"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Use NACLs for everything",
+     "why": "Their stateless rules are harder to manage; most filtering belongs in security groups."
+    }
+   ],
+   "followups": [
+    {
+     "q": "When would you use a NACL deny?",
+     "a": "To block a known bad IP range at the subnet edge."
+    }
+   ]
+  },
+  {
+   "id": "i3",
+   "level": 1,
+   "type": "coding",
+   "question": "Divide 10.0.0.0/16 into /20 subnets and report how many AWS-usable addresses each has.",
+   "hint": "ipaddress.subnets.",
+   "answer": "```python\nimport ipaddress\nsubs = list(ipaddress.ip_network('10.0.0.0/16').subnets(new_prefix=20))\nprint(len(subs), subs[0].num_addresses - 5)  # 16 4091\n```",
+   "keyPoints": [
+    "16 subnets",
+    "4096 addresses each",
+    "5 AWS reserved"
+   ],
+   "commonWrong": [
+    {
+     "answer": "4094 usable",
+     "why": "That is the classic count; AWS reserves 5."
+    }
+   ],
+   "followups": [
+    {
+     "q": "How would you check for overlap?",
+     "a": "Use `a.overlaps(b)`."
+    }
+   ]
+  },
+  {
+   "id": "i4",
+   "level": 3,
+   "type": "debugging",
+   "question": "Intermittent 504s appear behind an ALB. How do you investigate?",
+   "hint": "Which hop is slow?",
+   "answer": "Separate load balancer from backend: check ALB target response time and health, backend latency and saturation, keepalive/idle timeout mismatches, and whether failures cluster on one target. Use `curl -w` timings and logs correlated by request ID.",
+   "keyPoints": [
+    "504 means backend too slow",
+    "Check target health and latency",
+    "Idle timeout mismatches",
+    "Correlate with request IDs"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Increase the timeout",
+     "why": "That hides slow backends."
+    }
+   ],
+   "followups": [
+    {
+     "q": "What if 502 instead?",
+     "a": "The backend sent an invalid response or closed the connection early."
+    }
+   ]
+  },
+  {
+   "id": "i5",
+   "level": 2,
+   "type": "scenario",
+   "question": "Design the network for a 3-tier web app on AWS.",
+   "hint": "Public, private, data.",
+   "answer": "One /16 VPC; three AZs; public subnets hold the ALB and NAT Gateways; private subnets hold the app; database subnets have no internet route. Security groups chain ALB -> app -> database by group reference. Use VPC endpoints to reach AWS services privately.",
+   "keyPoints": [
+    "Multi-AZ",
+    "Tiered subnets",
+    "NAT per AZ",
+    "SG referencing SG",
+    "Non-overlapping CIDR"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Put databases in public subnets for convenience",
+     "why": "This widens the attack surface."
+    }
+   ],
+   "followups": [
+    {
+     "q": "How do you reduce NAT costs?",
+     "a": "Gateway endpoints for S3/DynamoDB and interface endpoints for other services keep traffic off the NAT."
+    }
+   ]
+  }
+ ],
+ "flashcards": [
+  {
+   "id": "f1",
+   "kind": "concept",
+   "front": "Encapsulation order",
+   "back": "App data, TCP segment, IP packet, Ethernet frame, bits."
+  },
+  {
+   "id": "f2",
+   "kind": "concept",
+   "front": "TCP vs UDP",
+   "back": "TCP is reliable and ordered with a handshake; UDP is connectionless and low-latency (DNS, QUIC)."
+  },
+  {
+   "id": "f3",
+   "kind": "definition",
+   "front": "TTL (DNS)",
+   "back": "How long a resolver may cache a record, in seconds."
+  },
+  {
+   "id": "f4",
+   "kind": "concept",
+   "front": "Why can't you CNAME the zone apex?",
+   "back": "A CNAME cannot coexist with other records, and the apex has SOA and NS. Use ALIAS or CNAME flattening."
+  },
+  {
+   "id": "f5",
+   "kind": "concept",
+   "front": "Hosts in a /24 (classic vs AWS)",
+   "back": "254 classic; 251 in AWS (5 reserved)."
+  },
+  {
+   "id": "f6",
+   "kind": "definition",
+   "front": "CIDR prefix",
+   "back": "The number of leading fixed network bits; 32 - prefix = host bits."
+  },
+  {
+   "id": "f7",
+   "kind": "concept",
+   "front": "Longest prefix match",
+   "back": "The most specific matching route wins."
+  },
+  {
+   "id": "f8",
+   "kind": "concept",
+   "front": "Security group vs NACL",
+   "back": "SG: stateful, allow-only, on ENI. NACL: stateless, allow/deny, on subnet."
+  },
+  {
+   "id": "f9",
+   "kind": "concept",
+   "front": "502 / 503 / 504",
+   "back": "Invalid backend response / no healthy backends / backend timeout."
+  },
+  {
+   "id": "f10",
+   "kind": "concept",
+   "front": "L4 vs L7 balancer",
+   "back": "L4 routes by IP and port (NLB); L7 reads HTTP (ALB)."
+  },
+  {
+   "id": "f11",
+   "kind": "definition",
+   "front": "SNI",
+   "back": "TLS extension where the client names the host so one IP can serve many certificates."
+  }
+ ]
+}

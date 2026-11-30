@@ -1,0 +1,1234 @@
+{
+  "id": "html-css-foundations",
+  "summary": "How an HTML page is structured and how CSS selectors, the cascade, the box model, positioning, flexbox and grid decide what the browser draws.",
+  "minutes": 40,
+  "tags": [
+    "html",
+    "css",
+    "selectors",
+    "specificity",
+    "box model",
+    "flexbox",
+    "grid"
+  ],
+  "sources": [
+    {
+      "path": "WebLearnings/README.md",
+      "note": "HTML basics, CSS rules, selectors, colours, pseudo-classes, conflicts, box model, positioning, float/flexbox/grid layouts, responsiveness"
+    }
+  ],
+  "recap": {
+    "summary": "HTML describes the content and its meaning; CSS describes how it looks. The browser resolves conflicting CSS rules with the cascade (importance, specificity, then source order), and lays every element out as a box made of content, padding, border and margin.",
+    "keyPoints": [
+      "A CSS rule is a selector plus declarations (property: value;).",
+      "Conflicts are resolved by importance, then inline style, then specificity (ID > class/pseudo-class > element), then the later rule wins.",
+      "Text properties such as color and font-family are inherited; margin, padding and border are not.",
+      "Box model: content, then padding, then border, then margin. With the default box-sizing, width applies to the content only.",
+      "Block boxes stack vertically and fill the width; inline boxes flow in a line; inline-block mixes both.",
+      "Use flexbox for one-dimensional layouts and grid for two-dimensional ones.",
+      "An absolutely positioned element is placed relative to its nearest positioned ancestor, so give the parent position: relative.",
+      "Add the viewport meta tag and use media queries for responsive pages."
+    ],
+    "definitions": [
+      {
+        "term": "Selector",
+        "meaning": "The part of a CSS rule that says which elements the declarations apply to, such as p, .card or #nav."
+      },
+      {
+        "term": "Specificity",
+        "meaning": "A weight computed from a selector (IDs, then classes/pseudo-classes, then elements) used to pick a winner between conflicting rules."
+      },
+      {
+        "term": "Box model",
+        "meaning": "The rule that every element is a rectangle made of content, padding, border and margin."
+      },
+      {
+        "term": "Margin collapsing",
+        "meaning": "Adjacent vertical margins of block boxes merge into one, whose size is the larger of the two."
+      },
+      {
+        "term": "Pseudo-class",
+        "meaning": "A selector suffix describing a state or position of an element, such as :hover or :first-child."
+      }
+    ]
+  },
+  "sections": [
+    {
+      "id": "intro",
+      "kind": "intro",
+      "title": "What are HTML and CSS?",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "**HTML** (Hyper Text Markup Language) is the structure of a web page: headings, paragraphs, lists, links and images. **CSS** (Cascading Style Sheets) is the styling: colours, fonts, spacing and layout.\n\nThe repository's WebLearnings notes start with the bare HTML skeleton and a handful of elements, then spend most of their time on CSS: rules, selectors, colours, the box model, positioning and the three layout tools (float, flexbox, grid)."
+        },
+        {
+          "t": "code",
+          "lang": "html",
+          "code": "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"UTF-8\">\n  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n  <title>Title</title>\n</head>\n<body>\n  Content\n</body>\n</html>",
+          "caption": "The basic page skeleton from the repo notes (the X-UA-Compatible meta line is omitted here)"
+        },
+        {
+          "t": "md",
+          "text": "`<head>` holds information about the page (character encoding, title, links to CSS). `<body>` holds what the user sees."
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "text": "Sections marked *repo* follow the WebLearnings notes. Sections marked *supplement* add background the notes do not cover, such as the cascade order details and a runnable specificity calculator.",
+          "title": "How to read this lesson"
+        }
+      ]
+    },
+    {
+      "id": "why",
+      "kind": "why",
+      "title": "Why it matters",
+      "level": "beginner",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "- Every web UI, from a Flask template to a React app, ends up as HTML and CSS in the browser.\n- Most layout bugs (\"why is my style ignored?\", \"why is there a gap?\") come from three ideas: the cascade, the box model and `display`/`position`.\n- Interviews for web roles routinely ask: specificity, box-sizing, centring, flexbox versus grid, `position` values.\n- The next topic, *Flask & Jinja Templates*, produces HTML pages; you need this vocabulary to read and style them."
+        }
+      ]
+    },
+    {
+      "id": "html-elements",
+      "kind": "concepts",
+      "title": "HTML building blocks",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "An HTML element is a tag with content, for example `<p>text</p>`. The notes cover these everyday elements:"
+        },
+        {
+          "t": "md",
+          "text": "| Element | Purpose | Default box |\n|---|---|---|\n| `h1` to `h6` | Headings, from most to least important | block |\n| `p` | A paragraph | block |\n| `ol` / `ul` with `li` | Ordered (numbered) and unordered (bulleted) lists | block |\n| `div` | A generic container with no meaning | block |\n| `nav`, `header`, `article` | Semantic containers: navigation, page or section header, self-contained content | block |\n| `span` | A generic wrapper for part of a line of text | inline |\n| `a href=\"...\"` | A link | inline |\n| `img src=\"...\" alt=\"...\"` | An image; `alt` is the text alternative | inline (replaced element) |"
+        },
+        {
+          "t": "callout",
+          "tone": "tip",
+          "text": "Prefer semantic elements (`nav`, `header`, `article`) over a `div` when one fits. Screen readers and search engines use them, and your CSS selectors become clearer."
+        }
+      ]
+    },
+    {
+      "id": "css-rules",
+      "kind": "concepts",
+      "title": "CSS rules, selectors and colours",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "A **rule** is a selector followed by declarations in braces. Each declaration is `property: value;`.\n\nCSS can be added three ways: **inline** (the `style` attribute), **internal** (a `<style>` element in `<head>`) and **external** (a `.css` file linked with `<link rel=\"stylesheet\">`). External is the one to use in real projects, because one file styles many pages."
+        },
+        {
+          "t": "code",
+          "lang": "css",
+          "code": "h1 {\n  color: blue;\n  text-align: center;\n  font-size: 20px;\n}\n\nh1, h2, h3 { font-family: sans-serif; }   /* several selectors, one rule */\ndiv p { font-size: 20px; }                /* p anywhere inside a div */",
+          "caption": "Rule structure and combined selectors (based on the repo notes, with the typos fixed)"
+        },
+        {
+          "t": "tabs",
+          "tabs": [
+            {
+              "label": "Basic selectors",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "- **Element:** `p { ... }` matches every `<p>`.\n- **Class:** `.head2 { ... }` matches every element with `class=\"head2\"`. An element can have several space-separated classes.\n- **ID:** `#head1 { ... }` matches the one element with `id=\"head1\"`. An id must be unique in the page.\n- **Universal:** `* { ... }` matches everything."
+                }
+              ]
+            },
+            {
+              "label": "Pseudo-classes",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "A pseudo-class selects an element in a particular state or position.\n\n- `li:first-child`, `li:last-child`, `li:nth-child(2)` (also `odd` / `even`): position among siblings.\n- `a:link`, `a:visited`, `a:hover`, `a:active`: link states.\n\nThe notes stress that order matters for these: the element must really be the first, last or nth child of its parent."
+                }
+              ]
+            },
+            {
+              "label": "Colours",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "The notes show three notations, all describing red, green and blue light:\n\n- `rgb(255, 0, 0)`: each channel 0 to 255.\n- `rgba(255, 0, 0, 0.5)`: the same plus an alpha (transparency) from 0.0 to 1.0.\n- `#ff0000`: hexadecimal, each channel `00` to `ff`.\n\nWhen all three channels are equal you get a grey between black and white."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "text": "The notes contain small errors that would break if copied: `font-size:2opx` (should be `20px`), `font-family;sans-serif;` (the colon is a semicolon), `rgba(255, 0, 0, 0, 1)` (rgba takes exactly four values, e.g. `rgba(255, 0, 0, 1)`), the `a:visited` example uses the selector `a:link`, the `a:active` example is written as `Selector:hover` with `backgroud-color`, and `::after` / `::before` are written `content=\"\"` instead of `content: \"\";`. I checked these by reading `WebLearnings/README.md`; I did not render them in a browser.",
+          "title": "Typos in the repo notes (verified by reading the file)"
+        }
+      ]
+    },
+    {
+      "id": "cascade",
+      "kind": "how",
+      "title": "How the browser resolves conflicting rules",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Several rules can target the same element and property. The **cascade** picks one winner. The repo gives the priority order: `!important`, then inline style, then ID, then class or pseudo-class, then element, then universal. Equal rules are broken by position: the later one wins."
+        },
+        {
+          "t": "stepper",
+          "title": "Which colour does the h1 get?",
+          "diagram": {
+            "direction": "LR",
+            "nodes": [
+              {
+                "id": "rules",
+                "label": "All matching rules",
+                "detail": "Every rule whose selector matches the element, from every stylesheet.",
+                "group": "input"
+              },
+              {
+                "id": "imp",
+                "label": "!important?",
+                "detail": "A declaration marked !important beats normal ones.",
+                "group": "cascade"
+              },
+              {
+                "id": "inl",
+                "label": "Inline style?",
+                "detail": "The style attribute beats any selector in a stylesheet.",
+                "group": "cascade"
+              },
+              {
+                "id": "spec",
+                "label": "Specificity",
+                "detail": "Compare IDs, then classes/pseudo-classes, then elements.",
+                "group": "cascade"
+              },
+              {
+                "id": "ord",
+                "label": "Source order",
+                "detail": "If still tied, the rule that appears later wins.",
+                "group": "cascade"
+              },
+              {
+                "id": "win",
+                "label": "Winning value",
+                "detail": "The value the browser applies. If nothing matched, an inherited or default value is used.",
+                "group": "output"
+              }
+            ],
+            "edges": [
+              [
+                "rules",
+                "imp"
+              ],
+              [
+                "imp",
+                "inl"
+              ],
+              [
+                "inl",
+                "spec"
+              ],
+              [
+                "spec",
+                "ord"
+              ],
+              [
+                "ord",
+                "win"
+              ]
+            ]
+          },
+          "steps": [
+            {
+              "title": "Collect candidates",
+              "text": "Take every rule that matches: `h1 { color: red }`, `.title { color: green }`, `#main { color: blue }` all match `<h1 id=\"main\" class=\"title\">`.",
+              "highlight": [
+                "rules"
+              ]
+            },
+            {
+              "title": "Importance",
+              "text": "If one declaration has `!important` it wins, and the rest are skipped. None here.",
+              "highlight": [
+                "imp"
+              ]
+            },
+            {
+              "title": "Inline style",
+              "text": "No `style` attribute on this element, so nothing to apply at this step.",
+              "highlight": [
+                "inl"
+              ]
+            },
+            {
+              "title": "Specificity",
+              "text": "`h1` is (0,0,1), `.title` is (0,1,0), `#main` is (1,0,0). The ID rule is the heaviest.",
+              "highlight": [
+                "spec"
+              ]
+            },
+            {
+              "title": "Order and result",
+              "text": "No tie remains, so source order is not needed. The h1 is blue.",
+              "highlight": [
+                "ord",
+                "win"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "text": "Specificity is compared column by column (IDs, then classes, then elements); a thousand elements never beat one class. For the repo's remark that internal and external rules go to \"the last saved one\": it is the last one *in document order* (for example a `<style>` after a `<link>`), not the last one saved on disk.",
+          "title": "Two refinements the repo notes leave out"
+        },
+        {
+          "t": "reveal",
+          "prompt": "An element has `p { color: red; }` in a stylesheet and `<p style=\"color: green;\">` in the HTML. A teammate adds `#intro { color: blue; }` and the paragraph has id `intro`. What colour is the text?",
+          "hint": "Walk down the priority list from the top.",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "**Green.** There is no `!important`, so the inline `style` attribute comes next and beats both the ID rule and the element rule. The ID rule would only win over the element rule."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "box-model",
+      "kind": "example",
+      "title": "The box model, margins and padding",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Every element is drawn as a rectangle made of four layers, from inside out: **content**, **padding** (space between content and border), **border**, and **margin** (space outside the border). By default the `width` property sets the content width only, so the final width is `left border + left padding + width + right padding + right border`, as the repo notes say."
+        },
+        {
+          "t": "diagram",
+          "title": "The four layers of the box model",
+          "direction": "LR",
+          "nodes": [
+            {
+              "id": "margin",
+              "label": "Margin",
+              "detail": "Outer space around the border. Transparent; pushes neighbours away. Vertical margins of siblings can collapse.",
+              "group": "outside"
+            },
+            {
+              "id": "border",
+              "label": "Border",
+              "detail": "The line around the padding. Counts toward the element's visible size.",
+              "group": "box"
+            },
+            {
+              "id": "padding",
+              "label": "Padding",
+              "detail": "Space between the content and the border. Takes the element's background colour.",
+              "group": "box"
+            },
+            {
+              "id": "content",
+              "label": "Content",
+              "detail": "Text, images or child elements. Sized by width and height (with the default box-sizing).",
+              "group": "box"
+            }
+          ],
+          "edges": [
+            [
+              "margin",
+              "border",
+              "wraps"
+            ],
+            [
+              "border",
+              "padding",
+              "wraps"
+            ],
+            [
+              "padding",
+              "content",
+              "wraps"
+            ]
+          ],
+          "caption": "Read from left (outermost) to right (innermost)."
+        },
+        {
+          "t": "code",
+          "lang": "css",
+          "code": "div {\n  padding: 10px;              /* all four sides */\n  padding: 10px 20px;         /* top/bottom 10, left/right 20 */\n  padding: 10px 20px 30px 40px; /* top right bottom left (clockwise) */\n}\n\n.container {\n  width: 700px;\n  margin-left: auto;\n  margin-right: auto;         /* the repo's centring trick for a block with a width */\n}",
+          "caption": "Shorthand values and horizontal centring, from the repo notes"
+        },
+        {
+          "t": "reveal",
+          "prompt": "A div has `width: 200px; padding: 10px; border: 5px solid black;` and the default box-sizing. How wide is it on screen, not counting margins?",
+          "hint": "Add both sides of padding and border.",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "200 + (2 x 10) + (2 x 5) = **230px**. With `box-sizing: border-box` the same declarations would give a 200px wide box, because the width then includes padding and border."
+            }
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "text": "The repo says `box-sizing: border-box` \"will adjust the margin and padding\". More exactly, it makes `width` and `height` include padding and border (margin stays outside). And the repo's \"collapsing margin\" rule applies to **vertical** margins between block boxes; horizontal margins do not collapse.",
+          "title": "Two precision notes on the repo text"
+        }
+      ]
+    },
+    {
+      "id": "display-position",
+      "kind": "concepts",
+      "title": "Block, inline, inline-block and positioning",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "compare",
+          "title": "The three kinds of box",
+          "columns": [
+            "Block",
+            "Inline",
+            "Inline-block"
+          ],
+          "rows": [
+            {
+              "label": "Line break",
+              "cells": [
+                "Starts on a new line and the next element too",
+                "None; flows within a line of text",
+                "None"
+              ]
+            },
+            {
+              "label": "Width",
+              "cells": [
+                "Fills the parent unless width is set",
+                "Only as wide as its content",
+                "Only as wide as its content, unless width is set"
+              ]
+            },
+            {
+              "label": "width / height",
+              "cells": [
+                "Apply",
+                "Do not apply",
+                "Apply"
+              ]
+            },
+            {
+              "label": "Vertical margin",
+              "cells": [
+                "Applies (and can collapse)",
+                "Has no effect",
+                "Applies"
+              ]
+            },
+            {
+              "label": "Typical elements",
+              "cells": [
+                "div, p, h1, ul, li, header, nav",
+                "span, a, strong, em",
+                "buttons, or any element given display: inline-block"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "md",
+          "text": "**Positioning.** Normal flow lays elements out in HTML order. `position: relative` keeps the element in the flow and lets you nudge it. `position: absolute` takes the element **out of flow** (neighbours ignore it, so it may overlap) and places it with `top`, `right`, `bottom`, `left` relative to its nearest *positioned* ancestor. That is why the notes say: make the parent `relative`."
+        },
+        {
+          "t": "code",
+          "lang": "css",
+          "code": ".card { position: relative; }          /* the reference box */\n.card .badge {\n  position: absolute;               /* out of flow */\n  top: 0;\n  right: 0;                         /* pinned to the card's top-right corner */\n}",
+          "caption": "Absolute positioning inside a relative parent"
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "text": "The notes say inline boxes ignore width and height and list `<img>` and `<button>` as inline examples, and file `position: relative` under \"normal flow\" with a placeholder selector `class{...}`. Per the CSS specification and MDN (I could not run a browser here, so please verify in devtools): width and height do apply to replaced elements such as `img`, buttons are inline-block by default, `li` is `display: list-item`, and relative positioning keeps the element in flow but offsets it visually. `class { ... }` in the notes is a placeholder, not a valid selector.",
+          "title": "Check the repo's inline-box claims"
+        }
+      ]
+    },
+    {
+      "id": "layouts",
+      "kind": "code",
+      "title": "Layouts: float, flexbox and grid",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The notes present three generations of layout tools. **Float** is the old one: floated elements leave normal flow, so the parent collapses to zero height unless you clear the float. **Flexbox** lays items out in one dimension (a row or a column). **Grid** lays them out in two dimensions."
+        },
+        {
+          "t": "tabs",
+          "tabs": [
+            {
+              "label": "Clearfix (float)",
+              "blocks": [
+                {
+                  "t": "code",
+                  "lang": "css",
+                  "code": ".clearfix::after {\n  content: \"\";\n  clear: both;\n  display: block;\n}",
+                  "caption": "The repo's clearfix: makes a container wrap its floated children"
+                },
+                {
+                  "t": "md",
+                  "text": "Add `class=\"clearfix\"` to the parent of floated elements."
+                }
+              ]
+            },
+            {
+              "label": "Flexbox",
+              "blocks": [
+                {
+                  "t": "code",
+                  "lang": "css",
+                  "code": ".row {\n  display: flex;\n  gap: 16px;                    /* space between items */\n  justify-content: space-between; /* along the main axis */\n  align-items: center;          /* along the cross axis */\n}\n.row .grow { flex: 1; }         /* grow to take free space */",
+                  "caption": "A navigation bar style row"
+                },
+                {
+                  "t": "md",
+                  "text": "`flex-direction` chooses the main axis. `flex: 1` is shorthand that lets an item grow to fill free space."
+                }
+              ]
+            },
+            {
+              "label": "Grid",
+              "blocks": [
+                {
+                  "t": "code",
+                  "lang": "css",
+                  "code": ".cards {\n  display: grid;\n  grid-template-columns: repeat(3, 1fr);  /* three equal columns */\n  gap: 16px;\n}\n.cards .wide { grid-column: 1 / -1; }      /* span every column */",
+                  "caption": "A three-column card grid"
+                },
+                {
+                  "t": "md",
+                  "text": "`1fr` is one fraction of the free space. `grid-column: 2 / 5` starts at line 2 and ends at line 5, so it covers **columns 2, 3 and 4**."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "text": "In `WebLearnings/README.md` the comment on `grid-column: 2 / 5` says \"from 2nd column to 5th column\" and the one on `grid-row: 1 / 3` says \"to 4rd row\". Grid placement uses **line numbers**, and the end line is exclusive: `2 / 5` covers columns 2 to 4, and `1 / 3` covers rows 1 and 2. The same file also has `row-gap;1px;` where `row-gap: 1px;` is meant.",
+          "title": "Verified comment errors in the repo's grid examples"
+        },
+        {
+          "t": "reveal",
+          "prompt": "You must build a page header (logo left, links right, vertically centred) and below it a gallery of 12 equal-sized photos in rows. Which tool for each?",
+          "hint": "Count the dimensions.",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "The header is one row of items: **flexbox** (`justify-content: space-between; align-items: center`). The gallery needs rows and columns together: **grid** (for example `repeat(4, 1fr)`). The notes put it simply: 1-D layout, flexbox; 2-D layout, grid. They also work well together."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "responsive",
+      "kind": "advanced",
+      "title": "Responsive pages",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Add the viewport tag in `<head>` so phones do not zoom out a desktop layout, then use **media queries** to change rules at certain widths:"
+        },
+        {
+          "t": "code",
+          "lang": "css",
+          "code": "@media (max-width: 600px) {\n  .cards { grid-template-columns: 1fr; }   /* one column on narrow screens */\n}",
+          "caption": "A media query: true when the viewport is 600px wide or less"
+        },
+        {
+          "t": "md",
+          "text": "The notes rank breakpoints: copying popular device sizes is bad, a few round values (600, 900, 1200px) are good, and the best choice is wherever *your* design starts to break. They also mention `rem`, `vh` and `vw` units."
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "text": "The notes say `1 rem = 1em = 16px`. `rem` is relative to the root element's font size (16px by default in browsers), but `em` is relative to the current element's font size, so they are equal only when the element's font size equals the root's. Also `@media(max-width:100em/16*100px)` is not valid CSS: media query lengths cannot contain arithmetic like that. Write a plain length such as `max-width: 100em`.",
+          "title": "Unit and syntax errors in the responsive notes"
+        }
+      ]
+    },
+    {
+      "id": "specificity-tool",
+      "kind": "code",
+      "title": "Specificity, computed",
+      "level": "advanced",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Specificity is easiest to trust once you have computed it. This small script counts the three columns for simple selectors and compares them as tuples, which is exactly how the cascade compares them."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import re\n\ndef specificity(sel):\n    \"\"\"Return (ids, classes+pseudo-classes, elements+pseudo-elements) for a simple selector.\"\"\"\n    pe = len(re.findall(r'::[\\w-]+', sel))\n    sel = re.sub(r'::[\\w-]+', '', sel)\n    ids = len(re.findall(r'#[\\w-]+', sel))\n    sel = re.sub(r'#[\\w-]+', '', sel)\n    classes = len(re.findall(r'\\.[\\w-]+|:[\\w-]+(?:\\([^)]*\\))?', sel))\n    sel = re.sub(r'\\.[\\w-]+|:[\\w-]+(?:\\([^)]*\\))?', '', sel)\n    elements = len(re.findall(r'[a-zA-Z][\\w-]*', sel)) + pe\n    return (ids, classes, elements)\n\nprint(specificity('p'))               # (0, 0, 1)\nprint(specificity('.card p'))         # (0, 1, 1)\nprint(specificity('#nav a:hover'))    # (1, 1, 1)\nprint(specificity('ul li.item::first-letter'))  # (0, 1, 3)\nprint(specificity('*'))               # (0, 0, 0)\n\n# Tuples compare left to right, exactly how the cascade compares them.\nassert specificity('#nav a') > specificity('.menu .link a')\nassert specificity('.a.b') > specificity('.a')",
+          "caption": "A simplified specificity calculator (does not handle attribute selectors, :not(), or combinator subtleties)"
+        },
+        {
+          "t": "expand",
+          "title": "Inheritance and the universal selector",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "Some properties pass from parent to child automatically (`color`, `font-family`, `font-size`, `line-height`, `text-align`); this is what the repo means by \"text properties are inherited\". Box properties such as `margin`, `padding`, `border` and `background` are **not** inherited. The universal selector `*` has specificity (0,0,0), so any other rule beats it, and a rule on `*` also applies directly to every element, which overrides inherited values."
+            }
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "Link pseudo-class order (LVHA)",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "Links can match several state selectors at once (a hovered link is also `:link`). They have equal specificity, so source order decides. Write them in the order **L**ink, **V**isited, **H**over, **A**ctive. If `a:hover` comes before `a:link`, the `:link` colour wins even while hovering."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mistakes",
+      "kind": "mistakes",
+      "title": "Common mistakes",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Most CSS surprises are one of: expecting source order to beat specificity, forgetting that padding and border add to the width, and absolutely positioning something without a positioned parent. The interactive list below covers the main ones."
+        }
+      ]
+    },
+    {
+      "id": "best-practices",
+      "kind": "best-practices",
+      "title": "Best practices",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "- Put CSS in an external stylesheet and link it from `<head>`.\n- Use classes for styling; keep IDs for anchors and scripts. Low, flat specificity is easier to override.\n- Avoid `!important`; fix the specificity instead.\n- Set `box-sizing: border-box` on all elements so widths are predictable.\n- Use flexbox for rows or columns of items, grid for page structure, and avoid floats for new layouts.\n- Choose semantic elements and always give images an `alt` attribute.\n- Design for narrow screens first; add media queries where the layout breaks.\n- Check text contrast: the notes cite at least 4.5:1 for normal text and 3:1 for large text."
+        }
+      ]
+    },
+    {
+      "id": "related",
+      "kind": "related",
+      "title": "Related topics",
+      "level": "beginner",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "*Flask & Jinja Templates* generates the HTML you style here, and *Node.js and MERN Basics* builds on the same HTML/CSS foundation. The WebLearnings notes also contain design rules (typography, colour, whitespace) that are worth reading after you master the mechanics."
+        }
+      ]
+    }
+  ],
+  "mistakes": [
+    {
+      "id": "m1",
+      "title": "Expecting the later rule to always win",
+      "wrong": "If I write my rule last, it overrides everything above it.",
+      "why": "Source order only breaks ties. A rule with a higher specificity, an inline style, or !important wins regardless of position.",
+      "fix": "Inspect the element in devtools to see which rule won and why, then raise your selector's specificity or lower the other's."
+    },
+    {
+      "id": "m2",
+      "title": "Forgetting that padding and border add to the width",
+      "wrong": "width: 50% with padding: 20px gives exactly half the parent.",
+      "why": "With the default content-box sizing, width applies to the content only, so padding and border make the box wider and two such boxes no longer fit side by side.",
+      "fix": "Use box-sizing: border-box so width includes padding and border."
+    },
+    {
+      "id": "m3",
+      "title": "Absolute positioning without a positioned parent",
+      "wrong": "position: absolute; top: 0; right: 0 puts the badge in its card's corner.",
+      "why": "It is placed relative to the nearest positioned ancestor, and falls back to the page (initial containing block) if there is none.",
+      "fix": "Set position: relative on the card."
+    },
+    {
+      "id": "m4",
+      "title": "Putting :hover before :link",
+      "wrong": "Link state rules can be written in any order.",
+      "why": "They have the same specificity, so a later a:link rule overrides an earlier a:hover while hovering.",
+      "fix": "Keep the order link, visited, hover, active."
+    },
+    {
+      "id": "m5",
+      "title": "Using IDs to style many elements",
+      "wrong": "IDs are just classes with a different symbol.",
+      "why": "An id must be unique per page and has much higher specificity, which makes later overrides awkward.",
+      "fix": "Use a class for reusable styles."
+    }
+  ],
+  "quiz": [
+    {
+      "id": "q1",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "In the box model, padding is the space between an element's border and its margin.",
+      "answer": false,
+      "explain": "Padding sits between the content and the border. The margin is outside the border.",
+      "hint": "Which layer touches the content?"
+    },
+    {
+      "id": "q2",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "Given `p { color: red; }`, `.b { color: green; }` and `#a { color: blue; }`, what colour is `<p id=\"a\" class=\"b\">`?",
+      "options": [
+        "red",
+        "green",
+        "blue",
+        "black"
+      ],
+      "answer": 2,
+      "explain": "All three rules match and none is !important. The ID selector has the highest specificity, so blue wins.",
+      "wrong": {
+        "0": "The element selector has the lowest specificity of the three.",
+        "1": "A class beats an element but loses to an ID.",
+        "3": "Black is the browser default and applies only when no rule sets a colour."
+      },
+      "hint": "Rank ID, class and element selectors."
+    },
+    {
+      "id": "q3",
+      "type": "mcq",
+      "kind": "code",
+      "difficulty": 2,
+      "prompt": "With the default box-sizing, how wide is this box on screen (excluding margin)?",
+      "code": {
+        "lang": "css",
+        "code": "div {\n  width: 200px;\n  padding: 10px;\n  border: 5px solid black;\n}"
+      },
+      "options": [
+        "200px",
+        "230px",
+        "210px",
+        "220px"
+      ],
+      "answer": 1,
+      "explain": "200 + 2 x 10 (padding) + 2 x 5 (border) = 230px.",
+      "wrong": {
+        "0": "That ignores padding and border.",
+        "2": "That counts the padding on only one side.",
+        "3": "That counts padding on both sides but forgets the border."
+      },
+      "hint": "Each of padding and border appears on two sides."
+    },
+    {
+      "id": "q4",
+      "type": "multi",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "Which of these elements are block-level by default? Select all that apply.",
+      "options": [
+        "div",
+        "span",
+        "p",
+        "a",
+        "ul"
+      ],
+      "answer": [
+        0,
+        2,
+        4
+      ],
+      "explain": "div, p and ul start on a new line and fill the width. span and a are inline.",
+      "wrong": {
+        "1": "span is the generic inline wrapper.",
+        "3": "a is an inline element."
+      },
+      "hint": "Which ones force a line break?"
+    },
+    {
+      "id": "q5",
+      "type": "mcq",
+      "kind": "debug",
+      "difficulty": 2,
+      "prompt": "The link turns teal but never orange when hovered. What is the bug?",
+      "code": {
+        "lang": "css",
+        "code": "a:hover { color: orange; }\na:link  { color: teal; }"
+      },
+      "options": [
+        "a:hover needs !important in every case",
+        "Colours must be written in hex",
+        "a:link cannot be combined with a:hover",
+        "Both selectors have equal specificity and a:link comes later, so it wins; put a:hover after a:link"
+      ],
+      "answer": 3,
+      "explain": "A hovered link matches both rules with specificity (0,1,1). The later a:link overrides a:hover. Use the order link, visited, hover, active.",
+      "wrong": {
+        "0": "!important would hide the real ordering problem and is not required.",
+        "1": "Named colours are valid.",
+        "2": "The two states can match at the same time; that is the problem."
+      },
+      "hint": "Compare the specificity of the two selectors, then look at their order."
+    },
+    {
+      "id": "q6",
+      "type": "short",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "Which declaration turns an element into a flex container?",
+      "accept": [
+        "display: flex",
+        "display:flex"
+      ],
+      "modelAnswer": "display: flex;",
+      "explain": "Setting display: flex on the parent makes its children flex items laid out along the main axis.",
+      "hint": "It is a value of the display property."
+    },
+    {
+      "id": "q7",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 2,
+      "prompt": "A container holds two floated columns and its border collapses to a thin line at the top. What is the standard fix from the notes?",
+      "options": [
+        "Add a clearfix: .clearfix::after { content: \"\"; clear: both; display: block; } on the container",
+        "Set position: absolute on the container",
+        "Remove the border",
+        "Change the columns to display: inline"
+      ],
+      "answer": 0,
+      "explain": "Floated children leave normal flow, so the parent has no height. Clearing after them makes the parent wrap them.",
+      "wrong": {
+        "1": "Absolute positioning removes the container from the flow too and does not make it wrap its floats.",
+        "2": "Removing the border hides the symptom but the container is still zero-height.",
+        "3": "Inline boxes cannot be sized as the columns require."
+      },
+      "hint": "The parent needs something after the floats that forces it to extend."
+    },
+    {
+      "id": "q8",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 3,
+      "prompt": "Two stacked blocks have margin-bottom: 30px and margin-top: 20px. The gap between them is 50px.",
+      "answer": false,
+      "explain": "Adjacent vertical margins collapse to the larger one, so the gap is 30px.",
+      "hint": "Think about the repo note on collapsing margins."
+    },
+    {
+      "id": "q9",
+      "type": "mcq",
+      "kind": "code",
+      "difficulty": 3,
+      "prompt": "In a grid with 5 columns, how many columns does this item cover?",
+      "code": {
+        "lang": "css",
+        "code": ".item { grid-column: 2 / 5; }"
+      },
+      "options": [
+        "4",
+        "3",
+        "2",
+        "5"
+      ],
+      "answer": 1,
+      "explain": "The placement runs from grid line 2 to grid line 5, and the end line is exclusive, so it covers columns 2, 3 and 4.",
+      "wrong": {
+        "0": "That counts columns 2 to 5 inclusive, but line 5 is the end edge of column 4.",
+        "2": "That would be 2 / 4.",
+        "3": "That would be 1 / -1."
+      },
+      "hint": "Count the tracks between the lines, not the line numbers."
+    },
+    {
+      "id": "q10",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 3,
+      "prompt": "A badge with position: absolute; top: 0; right: 0 appears in the corner of the whole page instead of its card. What fixes it?",
+      "options": [
+        "Add z-index: 1 to the badge",
+        "Change the badge to float: right",
+        "Use margin: auto on the badge",
+        "Add position: relative to the card"
+      ],
+      "answer": 3,
+      "explain": "An absolute element is offset from its nearest positioned ancestor. Making the card relative makes it the reference box.",
+      "wrong": {
+        "0": "z-index changes stacking, not the reference box.",
+        "1": "Float is a different mechanism and does not set the reference box for top and right.",
+        "2": "Auto margins do not set the containing block."
+      },
+      "hint": "What is top: 0 measured from?"
+    }
+  ],
+  "exercises": [
+    {
+      "id": "e1",
+      "title": "Centre a fixed-width container",
+      "difficulty": 1,
+      "kind": "concept",
+      "objective": "Apply the box model to centre a block horizontally.",
+      "concepts": [
+        "margin",
+        "width",
+        "box model"
+      ],
+      "statement": "Write CSS so that a `.container` div is 600px wide, centred horizontally, has 20px padding and a 1px solid border, and the 600px includes padding and border.",
+      "hints": [
+        "Auto left and right margins centre a block that has a width.",
+        "The default width excludes padding and border.",
+        "Use box-sizing."
+      ],
+      "expected": "A 600px wide box (padding and border included) centred in the page.",
+      "checklist": [
+        "Width is set",
+        "Left and right margin are auto",
+        "box-sizing: border-box is used",
+        "Border and padding are present"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "css",
+          "code": ".container {\n  box-sizing: border-box;\n  width: 600px;\n  margin: 0 auto;\n  padding: 20px;\n  border: 1px solid black;\n}"
+        }
+      ],
+      "explanation": "`margin: 0 auto` gives 0 top/bottom and auto left/right, which splits the free horizontal space equally. With border-box the content area is 600 - 40 - 2 = 558px.",
+      "extra": "Remove the width and observe why auto margins then have no effect (the block already fills the width)."
+    },
+    {
+      "id": "e2",
+      "title": "Find the five bugs in the repo snippets",
+      "difficulty": 2,
+      "kind": "debug",
+      "objective": "Spot typos and invalid values by reading CSS carefully.",
+      "concepts": [
+        "syntax",
+        "pseudo-classes",
+        "grid"
+      ],
+      "statement": "Each line below is adapted from `WebLearnings/README.md`. Find the five faults and write the corrected CSS.",
+      "starter": {
+        "lang": "css",
+        "code": "p { font-size: 2opx; }\nh1, h2 { font-family; sans-serif; }\np { color: rgba(255, 0, 0, 0, 1); }\na:active { backgroud-color: #000000; }\n.grid { display: grid; row-gap;1px; }"
+      },
+      "hints": [
+        "Read each value character by character.",
+        "Two lines have a punctuation mix-up.",
+        "rgba takes four numbers."
+      ],
+      "expected": "Five corrected declarations that all parse.",
+      "checklist": [
+        "2opx became 20px",
+        "The semicolon after font-family became a colon",
+        "rgba has four values",
+        "backgroud was spelled background",
+        "row-gap uses a colon"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "css",
+          "code": "p { font-size: 20px; }\nh1, h2 { font-family: sans-serif; }\np { color: rgba(255, 0, 0, 1); }\na:active { background-color: #000000; }\n.grid { display: grid; row-gap: 1px; }"
+        }
+      ],
+      "explanation": "The browser silently ignores an invalid declaration, which is why such typos only show up as a style that does nothing. Devtools mark invalid declarations with a strike-through or warning.",
+      "extra": "Open a browser, paste the broken version and find how devtools displays each invalid declaration."
+    },
+    {
+      "id": "e3",
+      "title": "Design a responsive card page",
+      "difficulty": 3,
+      "kind": "design",
+      "objective": "Combine flexbox, grid and a media query.",
+      "concepts": [
+        "flexbox",
+        "grid",
+        "media queries",
+        "position"
+      ],
+      "statement": "Build a page with a header (logo on the left, three links on the right, vertically centred) and a card area showing three cards per row on wide screens and one per row at 600px wide or less. Each card should have a small \"New\" badge pinned to its top-right corner.",
+      "starter": {
+        "lang": "html",
+        "code": "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"UTF-8\">\n  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n  <title>Cards</title>\n  <style>\n    /* your CSS here */\n  </style>\n</head>\n<body>\n  <header class=\"bar\">\n    <strong>Logo</strong>\n    <nav class=\"links\"><a href=\"#\">Home</a> <a href=\"#\">Docs</a> <a href=\"#\">About</a></nav>\n  </header>\n  <main class=\"cards\">\n    <article class=\"card\"><span class=\"badge\">New</span>One</article>\n    <article class=\"card\"><span class=\"badge\">New</span>Two</article>\n    <article class=\"card\"><span class=\"badge\">New</span>Three</article>\n  </main>\n</body>\n</html>"
+      },
+      "hints": [
+        "The header is a single row: which layout tool?",
+        "The cards are a 2-D arrangement; use repeat() with fr units.",
+        "The badge needs a positioned parent."
+      ],
+      "expected": "Header split left/right, three-column grid that collapses to one column, badge in each card's corner.",
+      "checklist": [
+        "Header uses display: flex with space-between and align-items: center",
+        "Cards use display: grid with repeat(3, 1fr)",
+        "A max-width: 600px media query switches to one column",
+        "The card is position: relative and the badge absolute"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "css",
+          "code": "* { box-sizing: border-box; }\n.bar { display: flex; justify-content: space-between; align-items: center; padding: 12px 16px; }\n.links a { margin-left: 12px; }\n.cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; padding: 16px; }\n.card { position: relative; padding: 24px; border: 1px solid #ccc; }\n.badge { position: absolute; top: 0; right: 0; padding: 2px 6px; background: orangered; color: white; }\n@media (max-width: 600px) {\n  .cards { grid-template-columns: 1fr; }\n}"
+        }
+      ],
+      "explanation": "Flexbox handles the one-dimensional header, grid handles the card layout, the media query only overrides one property, and the relative parent makes the absolute badge land inside each card.",
+      "extra": "Make the number of columns automatic with `repeat(auto-fill, minmax(200px, 1fr))` and remove the media query."
+    }
+  ],
+  "interview": [
+    {
+      "id": "i1",
+      "level": 1,
+      "type": "conceptual",
+      "question": "How does CSS decide which rule wins when several target the same element?",
+      "hint": "Think of a priority list, then a tie-break.",
+      "answer": "The cascade: first `!important` declarations, then inline styles, then selector **specificity** (IDs, then classes/pseudo-classes/attributes, then elements), and finally **source order**, where the later rule wins. Specificity is compared column by column, not summed.\n\nExample: `#a { }` beats `.b.c.d { }`, which beats `div p span { }`.",
+      "keyPoints": [
+        "Importance and inline style come first",
+        "Specificity: ID, then class/pseudo-class, then element",
+        "Source order breaks ties",
+        "Inheritance and defaults only apply when no rule matches"
+      ],
+      "commonWrong": [
+        {
+          "answer": "The last rule in the file always wins.",
+          "why": "Order is only the final tie-break."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What is the specificity of `ul li.item:hover`?",
+          "a": "(0,2,2): one class and one pseudo-class, two elements."
+        },
+        {
+          "q": "How do you override a high-specificity rule without !important?",
+          "a": "Match or exceed its specificity with a more specific selector, or restructure so the original rule is less specific."
+        }
+      ]
+    },
+    {
+      "id": "i2",
+      "level": 1,
+      "type": "conceptual",
+      "question": "Explain the CSS box model and what box-sizing: border-box changes.",
+      "hint": "Four layers.",
+      "answer": "Every element is a box: content, padding, border, margin. By default (`content-box`) `width` sets only the content width, so padding and border make the box larger. With `border-box`, `width` includes padding and border, so a 50% wide box with padding is still 50%.",
+      "keyPoints": [
+        "Content, padding, border, margin",
+        "Default width excludes padding and border",
+        "border-box includes padding and border",
+        "Margin is never part of width"
+      ],
+      "commonWrong": [
+        {
+          "answer": "border-box includes the margin in the width.",
+          "why": "Margin always stays outside the box."
+        }
+      ],
+      "followups": [
+        {
+          "q": "Do vertical margins add up between siblings?",
+          "a": "Not for adjacent block siblings: they collapse to the larger margin."
+        }
+      ]
+    },
+    {
+      "id": "i3",
+      "level": 1,
+      "type": "coding",
+      "question": "How do you horizontally centre a block element, and how do you centre something both ways?",
+      "hint": "Two different techniques.",
+      "answer": "For a block with a set width, use `margin-left: auto; margin-right: auto` (or `margin: 0 auto`). To centre in both directions, make the parent a flex container:\n```css\n.parent { display: flex; justify-content: center; align-items: center; }\n```\nCentring inline content such as text uses `text-align: center` on the parent.",
+      "keyPoints": [
+        "Auto margins need a width",
+        "Flexbox centres on both axes",
+        "text-align centres inline content",
+        "Grid with place-items: center also works"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Use text-align: center on a div to centre the div.",
+          "why": "It centres inline content inside the div, not the div itself."
+        }
+      ],
+      "followups": []
+    },
+    {
+      "id": "i4",
+      "level": 2,
+      "type": "conceptual",
+      "question": "When would you choose flexbox and when grid?",
+      "hint": "One dimension or two.",
+      "answer": "Flexbox is for laying items out along one axis (a nav bar, a toolbar, a row of buttons) and lets items grow and shrink to share space. Grid defines rows and columns together and is best for page layouts and card galleries. They combine well: a grid of cards where each card uses flexbox internally.",
+      "keyPoints": [
+        "Flexbox is one-dimensional",
+        "Grid is two-dimensional",
+        "Flex sizes from content; grid sizes from the track definition",
+        "They are complementary"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Grid replaces flexbox.",
+          "why": "The notes and common practice use both; they solve different problems."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What does 1fr mean?",
+          "a": "One fraction of the free space in the grid container."
+        },
+        {
+          "q": "How do you make a grid item span the whole row?",
+          "a": "grid-column: 1 / -1."
+        }
+      ]
+    },
+    {
+      "id": "i5",
+      "level": 2,
+      "type": "debugging",
+      "question": "A parent div containing floated children has no height and its background does not show. Why, and how do you fix it?",
+      "hint": "Floats leave the flow.",
+      "answer": "Floated elements are taken out of normal flow, so the parent does not include them in its height. Fix it with a clearfix (`.clearfix::after { content: \"\"; display: block; clear: both; }`), by giving the parent `overflow: auto`, or by switching the layout to flexbox or grid, which avoids the problem.",
+      "keyPoints": [
+        "Floats are out of flow",
+        "Parent collapses",
+        "Clearfix with ::after",
+        "Flex or grid is the modern fix"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Set a fixed height on the parent.",
+          "why": "That breaks when the content size changes."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What does clear: both do?",
+          "a": "It moves the element below any left or right floats."
+        }
+      ]
+    },
+    {
+      "id": "i6",
+      "level": 3,
+      "type": "scenario",
+      "question": "An absolutely positioned dropdown appears at the top of the page, not under its button. What do you check?",
+      "hint": "What is it positioned against?",
+      "answer": "An absolute element is positioned relative to the nearest ancestor whose `position` is not `static`. Check that the wrapper around the button and dropdown has `position: relative`; then set `top: 100%` and `left: 0` on the dropdown. Also check `overflow: hidden` on an ancestor, which can clip it, and `z-index` for stacking.",
+      "keyPoints": [
+        "Nearest positioned ancestor is the reference",
+        "Add position: relative to the wrapper",
+        "top: 100% places it under the wrapper",
+        "Check overflow clipping and z-index"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Use margin-top with a big value.",
+          "why": "The element is still positioned against the wrong box."
+        }
+      ],
+      "followups": [
+        {
+          "q": "Does absolute positioning affect siblings?",
+          "a": "No; the element is out of flow, so siblings lay out as if it were not there."
+        }
+      ]
+    }
+  ],
+  "flashcards": [
+    {
+      "id": "f1",
+      "kind": "concept",
+      "front": "CSS priority order (cascade)?",
+      "back": "!important, inline style, ID, class/pseudo-class, element, universal; ties go to the later rule."
+    },
+    {
+      "id": "f2",
+      "kind": "definition",
+      "front": "Specificity of #nav a:hover",
+      "back": "(1,1,1): one ID, one pseudo-class, one element."
+    },
+    {
+      "id": "f3",
+      "kind": "concept",
+      "front": "Box model layers, inside out?",
+      "back": "Content, padding, border, margin."
+    },
+    {
+      "id": "f4",
+      "kind": "concept",
+      "front": "What does box-sizing: border-box do?",
+      "back": "Makes width and height include padding and border (not margin)."
+    },
+    {
+      "id": "f5",
+      "kind": "concept",
+      "front": "How to centre a block horizontally?",
+      "back": "Give it a width and set margin-left and margin-right to auto."
+    },
+    {
+      "id": "f6",
+      "kind": "concept",
+      "front": "Which properties are inherited?",
+      "back": "Text properties such as color, font-family, line-height, text-align. Not margin, padding, border or background."
+    },
+    {
+      "id": "f7",
+      "kind": "definition",
+      "front": "Margin collapsing",
+      "back": "Adjacent vertical margins of block boxes merge into one, the larger value."
+    },
+    {
+      "id": "f8",
+      "kind": "concept",
+      "front": "Flexbox or grid?",
+      "back": "Flexbox for one-dimensional layouts, grid for two-dimensional layouts."
+    },
+    {
+      "id": "f9",
+      "kind": "concept",
+      "front": "Where is an absolute element positioned?",
+      "back": "Relative to its nearest positioned ancestor, so set the parent to position: relative."
+    },
+    {
+      "id": "f10",
+      "kind": "concept",
+      "front": "Order of link pseudo-classes?",
+      "back": "LVHA: :link, :visited, :hover, :active."
+    }
+  ]
+}

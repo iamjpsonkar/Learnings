@@ -1,0 +1,356 @@
+{
+  "id": "django-fundamentals",
+  "summary": "Build a Django site step by step: project and apps, URL routing, views, templates, static files, models and migrations, forms, template inheritance and class-based views.",
+  "minutes": 40,
+  "tags": ["django", "mvt", "orm", "templates", "forms", "class-based views"],
+  "sources": [
+    { "path": "Django_learnings/README.md", "note": "Whole walkthrough: virtualenv, project, apps, views, templates, static, models, MVT, forms, model forms, inheritance, filters, class-based views" },
+    { "path": "Django_learnings/first_app/views.py", "note": "Function-based and class-based views" },
+    { "path": "Django_learnings/first_app/urls.py", "note": "App URLconf with app_name and named routes" },
+    { "path": "Django_learnings/first_app/models.py", "note": "Topic, Webpage, AccessRecord, School, Student, UserProfileInfo" },
+    { "path": "Django_learnings/first_app/forms.py", "note": "Form, ModelForm, custom validators and clean()" },
+    { "path": "Django_learnings/first_app/templatetags/my_extras.py", "note": "Custom template filters" },
+    { "path": "Django_learnings/first_project/settings.py", "note": "TEMPLATES, STATICFILES_DIRS" }
+  ],
+  "recap": {
+    "summary": "A Django project is a container of settings and URL routes; each feature lives in an app. A request flows URLconf -> view -> (model) -> template -> response. Models describe tables, migrations create them, forms validate input, and class-based views package common CRUD patterns.",
+    "keyPoints": [
+      "django-admin startproject makes the project; manage.py startapp makes an app; the app must be added to INSTALLED_APPS.",
+      "The dev server is started with python manage.py runserver (there is no startserver).",
+      "Routes in urls.py do not start with a slash: path('data/', ...), and include() nests an app's urls.py.",
+      "Templates are looked up in the TEMPLATES DIRS list and in each app's templates/ folder (APP_DIRS).",
+      "Static files use {% load static %} and {% static 'css/x.css' %}; the settings list is STATICFILES_DIRS.",
+      "After editing models run makemigrations then migrate.",
+      "Every POST form needs {% csrf_token %}; form.is_valid() fills form.cleaned_data.",
+      "ListView, DetailView, CreateView, UpdateView, DeleteView replace boilerplate views."
+    ],
+    "definitions": [
+      { "term": "MVT", "meaning": "Model-View-Template: models handle data, views hold logic, templates render HTML. Django itself plays the controller role (routing)." },
+      { "term": "Migration", "meaning": "A generated Python file that records a model change so it can be applied to the database as a table or column change." },
+      { "term": "URLconf", "meaning": "A urls.py module whose urlpatterns list maps URL paths to views." },
+      { "term": "ModelForm", "meaning": "A form class generated from a model, so fields and validation are not repeated." },
+      { "term": "CSRF token", "meaning": "A hidden per-session value Django checks on POST requests to reject forged cross-site submissions." }
+    ]
+  },
+  "sections": [
+    {
+      "id": "intro", "kind": "intro", "title": "What is Django?", "level": "beginner", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "**Django** is a Python web framework that comes with routing, an ORM (object-relational mapper, which lets you use Python classes instead of SQL), templates, forms and an admin site.\n\nThe repository's `Django_learnings/README.md` builds one project, `first_project`, with one app, `first_app`, and adds a feature in each chapter. The real code lives next to the notes in `Django_learnings/first_app/` and `Django_learnings/templates/`." },
+        { "t": "callout", "tone": "note", "title": "How to read this lesson", "text": "Sections marked *repo* follow the repository notes and code. Sections marked *supplement* add background the repo does not cover. All Django snippets are marked as not runnable here because they need a Django project around them." }
+      ]
+    },
+    {
+      "id": "why", "kind": "why", "title": "Why Django?", "level": "beginner", "origin": "supplement",
+      "blocks": [
+        { "t": "md", "text": "- **Batteries included:** admin, auth, forms and migrations ship in the box, so you do not choose and glue ten libraries.\n- **Convention over configuration:** the same project layout everywhere, so any Django developer can find things.\n- **Secure defaults:** CSRF protection, escaping in templates and an ORM that uses parameterised queries.\n- **Interviews and jobs:** Django and Flask are the two most common Python web frameworks; Django questions usually probe the request cycle, ORM and migrations." }
+      ]
+    },
+    {
+      "id": "setup", "kind": "concepts", "title": "Environment, project and app", "level": "beginner", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "A **virtual environment** keeps this project's packages separate from the rest of your machine. Then you create a **project** (settings plus routing) and inside it one or more **apps** (a feature such as blog or payments)." },
+        { "t": "code", "lang": "bash", "caption": "Setup commands from the README (the corrected server command is runserver)", "code": "python -m venv django_venv\nsource django_venv/bin/activate     # macOS/Linux; README uses django_venv/Scripts/activate (Windows Git Bash)\npip install django\ndjango-admin startproject first_project\ncd first_project\npython manage.py startapp first_app\npython manage.py runserver" },
+        { "t": "compare", "title": "Project vs app", "columns": ["Project", "App"], "rows": [
+          { "label": "Created by", "cells": ["`django-admin startproject first_project`", "`python manage.py startapp first_app`"] },
+          { "label": "Holds", "cells": ["`settings.py`, root `urls.py`, `wsgi.py`/`asgi.py`", "`models.py`, `views.py`, `admin.py`, `migrations/`, its own `urls.py`"] },
+          { "label": "Count", "cells": ["One per website", "Many; each is a reusable feature"] },
+          { "label": "Needs registering?", "cells": ["No", "Yes: add the app name to `INSTALLED_APPS` in `settings.py`"] }
+        ] },
+        { "t": "callout", "tone": "warn", "title": "Check the repo note: two typos in the README commands", "text": "The README says `python manage.py startserver`. That command does not exist; I ran it on Django 4.2.30 and got `Unknown command: 'startserver'`. The correct command is `runserver`. Also, `source django_venv/Scripts/activate` is the Windows (Git Bash) path; on macOS and Linux it is `django_venv/bin/activate`." }
+      ]
+    },
+    {
+      "id": "request-flow", "kind": "how", "title": "How a request travels (MVT)", "level": "beginner", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "The README describes **MVT**: the Model handles data, the View runs logic and picks a template, the Template renders HTML. Django's URL dispatcher plays the controller role, so there is no separate controller file." },
+        { "t": "stepper", "title": "Following GET /first_app/data/", "diagram": {
+          "direction": "LR",
+          "nodes": [
+            { "id": "browser", "label": "Browser", "detail": "Sends GET /first_app/data/ to the server.", "group": "client" },
+            { "id": "root", "label": "first_project/urls.py", "detail": "Matches the prefix first_app/ and hands the rest to include('first_app.urls').", "group": "routing" },
+            { "id": "app", "label": "first_app/urls.py", "detail": "Matches data/ and names the view data_index.", "group": "routing" },
+            { "id": "view", "label": "views.data_index", "detail": "Runs the logic: queries the model and builds a context dict.", "group": "logic" },
+            { "id": "model", "label": "Model / DB", "detail": "AccessRecord.objects.order_by('date') runs a SELECT through the ORM.", "group": "data" },
+            { "id": "tpl", "label": "data_index.html", "detail": "Template loops over the context and produces HTML.", "group": "presentation" }
+          ],
+          "edges": [["browser", "root", "request"], ["root", "app", "include"], ["app", "view", "match"], ["view", "model", "query"], ["model", "view", "rows"], ["view", "tpl", "render(context)"], ["tpl", "browser", "HttpResponse"]]
+        }, "steps": [
+          { "title": "Request arrives", "text": "The browser asks for /first_app/data/. Django starts at the project's root URLconf.", "highlight": ["browser", "root"] },
+          { "title": "Prefix matched", "text": "first_project/urls.py has path('first_app/', include('first_app.urls')), so the remaining 'data/' goes to the app's URLconf.", "highlight": ["root", "app"] },
+          { "title": "View chosen", "text": "first_app/urls.py maps 'data/' to views.data_index.", "highlight": ["app", "view"] },
+          { "title": "Model queried", "text": "The view asks the ORM for AccessRecord rows ordered by date. The ORM turns that into SQL.", "highlight": ["view", "model"] },
+          { "title": "Template rendered", "text": "render() merges the context into data_index.html and returns an HttpResponse that goes back to the browser.", "highlight": ["view", "tpl", "browser"] }
+        ] },
+        { "t": "reveal", "prompt": "The README writes `path('/', views.index, name='index')` in urls.py. Is the leading slash correct?", "hint": "Django strips the leading slash from the incoming URL before matching.", "blocks": [
+          { "t": "md", "text": "No. Routes should not start with `/`. I added that pattern to a fresh Django 4.2.30 project and `manage.py check` reported `urls.W002: Your URL pattern '/' has a route beginning with a '/'. Remove this slash as it is unnecessary.` Use `path('', views.index, name='index')`, which is what the real `first_app/urls.py` in the repo does." }
+        ] }
+      ]
+    },
+    {
+      "id": "views-templates", "kind": "example", "title": "Views, URLs, templates and static files", "level": "beginner", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "A **view** is a Python function (or class) that takes a request and returns a response. Returning raw HTML strings gets painful quickly, so views usually call `render()` with a **template**, an HTML file with placeholders." },
+        { "t": "code", "lang": "python", "run": false, "file": "Django_learnings/first_app/views.py", "caption": "A view that queries a model and renders a template", "code": "def data_index(request=None):\n    webpage_list=AccessRecord.objects.order_by('date')\n    date_dict={'access_record':webpage_list}\n    return render(request,'first_app/data_index.html',context=date_dict)" },
+        { "t": "code", "lang": "python", "run": false, "file": "Django_learnings/first_project/urls.py", "caption": "Project URLconf nesting the app's routes", "code": "urlpatterns = [\n    path('',views.index,name=\"index\"),\n    path('first_app/',include('first_app.urls')),\n    path('admin/', admin.site.urls),\n]" },
+        { "t": "code", "lang": "html", "caption": "Template: {% for %} loops over the context, {{ }} prints values (from the README's data_index.html)", "code": "{% for acc in access_record %}\n    <tr>\n        <td>{{ acc.name }}</td>\n        <td>{{ acc.date }}</td>\n    </tr>\n{% endfor %}" },
+        { "t": "md", "text": "**Where do templates and static files live?** The README sets a project-level `templates/` and `static/` directory. In `first_project/settings.py` these are `TEMPLATES_DIR` (added to `TEMPLATES[0]['DIRS']`) and `STATIC_DIR` (added to the list `STATICFILES_DIRS`). In HTML you write `{% load static %}` and then `{% static 'css/mycss.css' %}`." },
+        { "t": "callout", "tone": "warn", "title": "Check the repo note: STATICFILES_DIR is not a Django setting", "text": "The README tells you to write `STATICFILES_DIR=[...]`. Django only reads `STATICFILES_DIRS` (with an S). With the typo your CSS and images are silently not found. The real `settings.py` in the repo uses the correct `STATICFILES_DIRS`." },
+        { "t": "reveal", "prompt": "You put `index.html` in `first_project/templates/first_app/` but get `TemplateDoesNotExist`. What two things should you check?", "hint": "Django must know that directory exists, and the name you pass to render() must match the path under it.", "blocks": [
+          { "t": "md", "text": "1. The directory is listed in `TEMPLATES[0]['DIRS']` (the repo defines `TEMPLATES_DIR = os.path.join(BASE_DIR,'templates')` and lists it).\n2. The string passed to `render()` is relative to that directory: `'first_app/index.html'`, not `'templates/first_app/index.html'`.\n\nThe repo's `settings.py` also has `APP_DIRS: True`, so `first_app/templates/first_app/` works too; the school CBV templates live there." }
+        ] }
+      ]
+    },
+    {
+      "id": "models", "kind": "code", "title": "Models, migrations and the admin", "level": "beginner", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "A **model** is a Python class that describes a table. Each class attribute is a column; `ForeignKey` links two tables. Django does not create the table until you run **migrations**." },
+        { "t": "code", "lang": "python", "run": false, "file": "Django_learnings/first_app/models.py", "caption": "Related models from the repo", "code": "class Topic(models.Model):\n    top_name=models.CharField(max_length=264,unique=True)\n\n    def __str__(self):\n        return self.top_name\n\nclass Webpage(models.Model):\n    topic=models.ForeignKey(Topic,on_delete=models.CASCADE)\n    name=models.CharField(max_length=264,unique=True)\n    url=models.URLField(unique=True)\n\n    def __str__(self):\n        return self.name" },
+        { "t": "stepper", "title": "From class to table", "steps": [
+          { "title": "Write or change the model", "text": "Edit first_app/models.py, for example add a new field or class." },
+          { "title": "makemigrations", "text": "python manage.py makemigrations first_app writes a numbered file such as migrations/0004_school_student.py describing the change." },
+          { "title": "migrate", "text": "python manage.py migrate applies pending migration files to the database and records them." },
+          { "title": "Use it", "text": "Use the ORM, for example Topic.objects.all() in python manage.py shell, or register the model in admin.py to edit rows in /admin." }
+        ] },
+        { "t": "md", "text": "The README's order is `migrate`, `makemigrations first_app`, `migrate`. The first `migrate` creates Django's built-in tables (auth, admin, sessions); after that the cycle is `makemigrations` then `migrate`. To use the admin you also run `python manage.py createsuperuser` and register models with `admin.site.register(Topic)`." },
+        { "t": "expand", "title": "Populating test data with Faker", "blocks": [
+          { "t": "md", "text": "The repo's `Django_learnings/populate_first_app.py` sets `DJANGO_SETTINGS_MODULE`, calls `django.setup()` and uses `get_or_create` so re-running the script does not create duplicates. `get_or_create` returns a tuple `(object, created)`, which is why the script indexes `[0]`." }
+        ] }
+      ]
+    },
+    {
+      "id": "forms", "kind": "concepts", "title": "Forms and ModelForms", "level": "intermediate", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "A **form class** describes the fields, renders the HTML and validates the submitted data. The usual pattern: on GET show an empty form; on POST bind the data, check `is_valid()`, then read `form.cleaned_data`." },
+        { "t": "code", "lang": "python", "run": false, "file": "Django_learnings/first_app/views.py", "caption": "The GET/POST pattern from the repo", "code": "def form_name_view(request):\n    form=forms.FormName()\n\n    if request.method=='POST':\n        form=forms.FormName(request.POST)\n\n        if form.is_valid():\n            print(\"Name:  \",form.cleaned_data['name'])\n\n    return render(request,'first_app/basicform.html',context={'form':form})" },
+        { "t": "compare", "title": "Form vs ModelForm", "columns": ["forms.Form", "forms.ModelForm"], "rows": [
+          { "label": "Fields come from", "cells": ["You list each field by hand", "A model via `class Meta: model = ...; fields = ...`"] },
+          { "label": "Saving", "cells": ["You use `cleaned_data` yourself", "`form.save()` creates or updates the row"] },
+          { "label": "Repo example", "cells": ["`FormName` (name, email, text)", "`NewUserForm`, `UserForm`, `UserProfileInfoForm`"] },
+          { "label": "Best for", "cells": ["Contact forms, searches, non-DB input", "Create/edit pages for a model"] }
+        ] },
+        { "t": "callout", "tone": "tip", "title": "Always include the CSRF token", "text": "Put `{% csrf_token %}` inside every `<form method=\"POST\">`. Without it, Django's CSRF middleware rejects the POST with a 403 error. Use `form.as_p` to render fields as paragraphs while you learn." },
+        { "t": "callout", "tone": "warn", "title": "Check the repo code: clean() can raise KeyError", "text": "`FormName.clean()` in `Django_learnings/first_app/forms.py` reads `all_cleaned_data['email']` and `['verify_email']` directly. If either field already failed validation (for example an invalid email), it is missing from `cleaned_data` and the form raises `KeyError`. I reproduced this with a two-field form: `is_valid()` raised `KeyError: 'email'` for input `{'email': 'bad', ...}`. Use `.get()` and compare only when both are present. Exercise 3 asks you to fix it." }
+      ]
+    },
+    {
+      "id": "inheritance", "kind": "concepts", "title": "Template inheritance and filters", "level": "intermediate", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "Pages share a header, nav and CSS. Put that once in a **base template** with `{% block body_block %}` placeholders; child templates `{% extends %}` it and fill the block." },
+        { "t": "tabs", "tabs": [
+          { "label": "Base template", "blocks": [
+            { "t": "code", "lang": "html", "caption": "templates/first_app/base_template.html (trimmed)", "code": "<!DOCTYPE html>\n{% load static %}\n<html lang=\"en\">\n  <head>\n    <link href=\"{% static 'css/mycss.css' %}\" rel=\"stylesheet\">\n  </head>\n  <body>\n    <div class=\"container\">\n      {% block body_block %}\n      <!-- replaced by child templates -->\n      {% endblock %}\n    </div>\n  </body>\n</html>" }
+          ] },
+          { "label": "Child template", "blocks": [
+            { "t": "code", "lang": "html", "caption": "A child fills only the block", "code": "{% extends 'first_app/base_template.html' %}\n{% block body_block %}\n  <h1>Basic Form</h1>\n  <form method=\"POST\">\n    {{ form.as_p }}\n    {% csrf_token %}\n    <input type=\"submit\" value=\"Submit\"/>\n  </form>\n{% endblock %}" }
+          ] },
+          { "label": "Filters", "blocks": [
+            { "t": "code", "lang": "html", "caption": "Built-in filters from the README", "code": "<p>text in CAPITAL: {{ text|upper }}</p>\n<p>number+998: {{ number|add:\"998\" }}</p>" },
+            { "t": "md", "text": "Custom filters are registered in `first_app/templatetags/my_extras.py` and loaded in a template with `{% load my_extras %}`. A filter is just a Python function whose first argument is the value and second is the optional argument after the colon." }
+          ] }
+        ] },
+        { "t": "callout", "tone": "note", "text": "In Django, `{% extends %}` must be the first template *tag* in a child template. The README puts `<!DOCTYPE html>` above it in the child templates; that is harmless because everything outside blocks in a child template is ignored, but it is also pointless, so you can drop it." },
+        { "t": "code", "lang": "python", "caption": "The logic of the repo's cut3 filter, runnable without Django", "code": "def cut3(text, args):\n    # a template call {{ text|cut3:\"lo\" }} passes the string \"lo\" as args\n    for arg in args:\n        text = text.replace(arg, \"\")\n    return text\n\nprint(cut3(\"hello world\", \"lo\"))  # he wrd (removes every 'l' and every 'o')" }
+      ]
+    },
+    {
+      "id": "cbv", "kind": "advanced", "title": "Class-based views", "level": "intermediate", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "A **class-based view (CBV)** is a class whose methods (`get`, `post`) handle HTTP methods. Django ships generic ones for the common CRUD pages, so a list page can be two lines. In `urls.py` you call `.as_view()` to turn the class into a function." },
+        { "t": "compare", "title": "Generic views used in the repo", "columns": ["ListView", "DetailView", "CreateView / UpdateView", "DeleteView"], "rows": [
+          { "label": "Shows", "cells": ["All rows of a model", "One row by `pk`", "A form to add or edit a row", "A confirmation page, then deletes"] },
+          { "label": "Default template", "cells": ["`first_app/school_list.html`", "`first_app/school_detail.html`", "`first_app/school_form.html`", "`first_app/school_confirm_delete.html`"] },
+          { "label": "Default context name", "cells": ["`school_list` (repo renames it `schools`)", "`school` (repo renames it `school_detail`)", "`form`", "`school`"] },
+          { "label": "Must set", "cells": ["`model`", "`model`", "`model` and `fields`; a way to redirect", "`model` and `success_url`"] }
+        ] },
+        { "t": "code", "lang": "python", "run": false, "file": "Django_learnings/first_app/views.py", "caption": "Generic views from the repo", "code": "class SchoolListView(ListView):\n    model=School\n    context_object_name ='schools'\n\nclass SchoolCreateView(CreateView):\n    fields=('name','principal','location')\n    model=School\n\nclass SchoolDeleteView(DeleteView):\n    model=School\n    success_url=reverse_lazy(\"first_app:list\")" },
+        { "t": "code", "lang": "python", "run": false, "file": "Django_learnings/first_app/urls.py", "caption": "URL patterns: <int:pk> captures the primary key; names are namespaced by app_name", "code": "app_name = \"first_app\"\n\nurlpatterns = [\n    path('cblv/',views.SchoolListView.as_view(),name=\"list\"),\n    path('cblv/<int:pk>/',views.SchoolDetailView.as_view(),name=\"detail\"),\n    path('create/',views.SchoolCreateView.as_view(),name=\"create\"),\n    path('update/<int:pk>/',views.SchoolUpdateView.as_view(),name=\"update\"),\n    path('delete/<int:pk>/',views.SchoolDeleteView.as_view(),name=\"delete\"),\n]" },
+        { "t": "reveal", "prompt": "After a successful CreateView submit, where does Django redirect, and why does the repo's `School` model define `get_absolute_url`?", "hint": "Read the comment above get_absolute_url in models.py.", "blocks": [
+          { "t": "md", "text": "CreateView and UpdateView redirect to `object.get_absolute_url()` when no `success_url` is set. Without it Django raises `ImproperlyConfigured: No URL to redirect to`. The repo defines `get_absolute_url` returning `reverse('first_app:detail', kwargs={'pk': self.pk})`, so the user lands on the school's detail page." }
+        ] }
+      ]
+    },
+    {
+      "id": "mistakes", "kind": "mistakes", "title": "Common mistakes", "level": "intermediate", "origin": "supplement",
+      "blocks": [
+        { "t": "md", "text": "Most beginner bugs are wiring bugs: the app is not registered, a setting is misspelled, the migration step is skipped, or a form is missing its token. The interactive list below covers the main ones." }
+      ]
+    },
+    {
+      "id": "best-practices", "kind": "best-practices", "title": "Best practices", "level": "intermediate", "origin": "supplement",
+      "blocks": [
+        { "t": "md", "text": "- Keep one virtual environment per project and pin dependencies in `requirements.txt` (the README mentions `pip install -r requirements.txt`).\n- Use `app_name` and `{% url 'first_app:detail' pk=obj.pk %}` instead of hard-coded URLs.\n- Redirect after a successful POST (the Post/Redirect/Get pattern) rather than calling another view directly; the repo's `signup_user` returns `index(request)`, which leaves the browser on the POST URL so a refresh resubmits the form.\n- Keep logic in views or model methods and presentation in templates.\n- Never run with `DEBUG = True` or the generated `SECRET_KEY` in production; the settings file itself warns that its quick-start values are unsuitable for production." }
+      ]
+    },
+    {
+      "id": "deeper", "kind": "advanced", "title": "Going deeper", "level": "advanced", "origin": "supplement",
+      "blocks": [
+        { "t": "expand", "title": "What does objects.order_by() actually return?", "blocks": [
+          { "t": "md", "text": "A **QuerySet**, which is lazy: no SQL runs until you iterate, slice, or call something like `len()` or `list()`. That is why the template loop `{% for acc in access_record %}` triggers the query. Related rows accessed in a loop (for example `school_detail.students.all` per school) can cause the N+1 query problem; `select_related` and `prefetch_related` are the fixes." }
+        ] },
+        { "t": "expand", "title": "WSGI vs ASGI", "blocks": [
+          { "t": "md", "text": "`wsgi.py` and `asgi.py` are the entry points listed in the README. WSGI is the classic synchronous server interface (used by Gunicorn, uWSGI); ASGI is the asynchronous one (used by Uvicorn, Daphne) and enables async views and websockets." }
+        ] },
+        { "t": "expand", "title": "Hashing passwords in the repo's register view", "blocks": [
+          { "t": "md", "text": "`register` saves the user form and then calls `user.set_password(user.password)` so the password is stored as a hash, not plain text. `UserProfileInfo` uses a `OneToOneField` to Django's built-in `User` and an `ImageField`, which needs the Pillow library and a `MEDIA` setup (the repo defines `MEDIA_DIR`)." }
+        ] }
+      ]
+    },
+    {
+      "id": "related", "kind": "related", "title": "Related topics", "level": "beginner", "origin": "supplement",
+      "blocks": [
+        { "t": "md", "text": "Flask with Jinja templates solves the same problem with a smaller core. Django's ORM talks to databases such as PostgreSQL, so *SQL and PostgreSQL* explains what migrations generate." }
+      ]
+    }
+  ],
+  "mistakes": [
+    { "id": "m1", "title": "Forgetting to register the app", "wrong": "Creating an app with startapp is enough for Django to use it.", "why": "Django only discovers models, templates and migrations of apps listed in INSTALLED_APPS.", "fix": "Add 'first_app' to INSTALLED_APPS in settings.py, then run makemigrations and migrate." },
+    { "id": "m2", "title": "Editing models but skipping migrations", "wrong": "Changing models.py changes the database.", "why": "The database only changes when a migration is created and applied.", "fix": "Run python manage.py makemigrations <app> and then python manage.py migrate after every model change." },
+    { "id": "m3", "title": "Misspelled settings fail silently", "wrong": "STATICFILES_DIR = [...] works like STATICFILES_DIRS.", "why": "Django ignores unknown setting names, so static files are simply not found and no error explains why.", "fix": "Use the exact names STATICFILES_DIRS and TEMPLATES[0]['DIRS']; check python manage.py check output." },
+    { "id": "m4", "title": "POST form without csrf_token", "wrong": "A form works without {% csrf_token %} as it does in plain HTML.", "why": "CsrfViewMiddleware rejects POST requests without a valid token with a 403.", "fix": "Add {% csrf_token %} inside every POST form." },
+    { "id": "m5", "title": "Leading slash in routes", "wrong": "path('/', ...) is the root URL.", "why": "Django matches routes without the leading slash, so the pattern never matches as intended and triggers system check warning urls.W002.", "fix": "Use path('', ...) for the root and path('data/', ...) for others." }
+  ],
+  "quiz": [
+    { "id": "q1", "type": "tf", "kind": "concept", "difficulty": 1, "prompt": "The command to start Django's development server is `python manage.py startserver`.", "answer": false, "explain": "The command is `runserver`. `startserver` is not a Django command and gives 'Unknown command'.", "hint": "Think of what a server does when it is running." },
+    { "id": "q2", "type": "mcq", "kind": "concept", "difficulty": 1, "prompt": "Which file inside an app is where you define database tables as Python classes?", "options": ["models.py", "views.py", "admin.py", "apps.py"], "answer": 0, "explain": "Each subclass of models.Model in models.py becomes a table after migration.", "wrong": { "1": "views.py holds the request-handling logic.", "2": "admin.py only registers models with the admin site.", "3": "apps.py holds the app configuration class." }, "hint": "Which file name is also the name of the M in MVT?" },
+    { "id": "q3", "type": "mcq", "kind": "concept", "difficulty": 1, "prompt": "In the MVT pattern, which part chooses the template and prepares the data for it?", "options": ["Model", "Template", "View", "Migration"], "answer": 2, "explain": "The view holds the logic: it talks to models and calls render() with a template and context.", "wrong": { "0": "The model only describes and accesses data.", "1": "The template only presents what it is given.", "3": "A migration is a database change file, not a part of MVT." }, "hint": "Which part contains functions like index(request)?" },
+    { "id": "q4", "type": "mcq", "kind": "debug", "difficulty": 2, "prompt": "The CSS from static/css/mycss.css never loads, though the template uses {% static 'css/mycss.css' %} correctly. What is the most likely cause?", "code": { "lang": "python", "code": "STATIC_DIR = os.path.join(BASE_DIR, \"static\")\nSTATIC_URL = 'static/'\nSTATICFILES_DIR = [\n    STATIC_DIR,\n]" }, "options": ["STATIC_URL must start with a slash", "The setting should be STATICFILES_DIRS", "STATIC_DIR must be a tuple, not a string", "The template must also load the file from TEMPLATES_DIR"], "answer": 1, "explain": "Django reads STATICFILES_DIRS. The misspelled name is ignored, so the project-level static folder is never searched.", "wrong": { "0": "'static/' is the default value Django generates.", "2": "Each entry in the list is a path string; that is fine.", "3": "Static files and templates are separate lookups." }, "hint": "Compare the setting name with the Django docs, letter by letter." },
+    { "id": "q5", "type": "multi", "kind": "concept", "difficulty": 2, "prompt": "Which of these are true about CreateView and UpdateView in the repo? Select all that apply.", "options": ["They need a `fields` list or a form_class", "After success they can redirect using get_absolute_url() of the saved object", "They never need {% csrf_token %} in the template", "They render a template named after the model, such as school_form.html, by default"], "answer": [0, 1, 3], "explain": "ModelFormMixin requires fields (or form_class), the default success redirect uses get_absolute_url(), and the default template is <model>_form.html.", "wrong": { "2": "The generated form is a normal POST form, so the CSRF token is still required." }, "hint": "Read the comments in views.py and models.py about errors the repo hit." },
+    { "id": "q6", "type": "mcq", "kind": "scenario", "difficulty": 2, "prompt": "You added a `price` field to a model, restarted the server, and the page now fails with 'no such column'. What should you have done?", "options": ["Delete the template cache", "Run `python manage.py makemigrations` then `python manage.py migrate`", "Add the app to INSTALLED_APPS again", "Call `collectstatic`"], "answer": 1, "explain": "The model changed but the table did not. Migrations are what alter the table.", "wrong": { "0": "Templates have nothing to do with a missing column.", "2": "The app is already registered; registration does not change tables.", "3": "collectstatic gathers static files for deployment only." }, "hint": "Which step turns a model change into a database change?" },
+    { "id": "q7", "type": "short", "kind": "concept", "difficulty": 2, "prompt": "Which hidden-field template tag must appear inside a POST form to avoid a 403 error from Django?", "accept": ["csrf_token", "csrf"], "modelAnswer": "{% csrf_token %}", "explain": "It inserts the per-session CSRF token that CsrfViewMiddleware verifies on POST.", "hint": "It is an abbreviation of cross-site request forgery." },
+    { "id": "q8", "type": "tf", "kind": "concept", "difficulty": 2, "prompt": "A `ListView` for model `School` with no `context_object_name` exposes its rows to the template as `school_list` (as well as `object_list`).", "answer": true, "explain": "The default name is the lower-cased model name plus _list. The repo overrides it with context_object_name='schools'.", "hint": "The repo comment next to context_object_name states the default." },
+    { "id": "q9", "type": "mcq", "kind": "code", "difficulty": 2, "prompt": "Given this child template, what is rendered inside the base template's `<div>`?", "code": { "lang": "html", "code": "{% extends 'first_app/base_template.html' %}\n{% block body_block %}\n  <h1>Hi</h1>\n{% endblock %}\n<p>Footer</p>" }, "options": ["<h1>Hi</h1> and <p>Footer</p>", "Only <h1>Hi</h1>; content outside blocks in a child is ignored", "Nothing, because extends must be last", "The base block's default content plus <h1>Hi</h1>"], "answer": 1, "explain": "In a child template that extends another, only content inside {% block %} tags is used; anything outside is ignored.", "wrong": { "0": "Content outside blocks is not rendered when a template extends another.", "2": "extends must be the first tag, not the last.", "3": "Overriding a block replaces the parent block's content, it does not append to it." }, "hint": "What does the child template replace: the whole page or just blocks?" },
+    { "id": "q10", "type": "mcq", "kind": "debug", "difficulty": 3, "prompt": "This form view crashes with KeyError: 'email' when a user types 'abc' as the email. What is the cause?", "code": { "lang": "python", "code": "class FormName(forms.Form):\n    email = forms.EmailField()\n    verify_email = forms.EmailField()\n\n    def clean(self):\n        data = super().clean()\n        if data['email'] != data['verify_email']:\n            raise forms.ValidationError('Email not matching!!!')" }, "options": ["EmailField cannot be used with clean()", "clean() must return a value, otherwise Django raises KeyError", "A field that failed its own validation is removed from cleaned_data, so indexing it fails", "super().clean() clears cleaned_data on every call"], "answer": 2, "explain": "Field-level validation runs first; failed fields are dropped from cleaned_data. Use data.get('email') and only compare when both exist.", "wrong": { "0": "Cross-field checks in clean() are the documented use for it.", "1": "Returning None is fine in modern Django; the error is the missing key.", "3": "super().clean() returns the existing cleaned_data; it does not clear it." }, "hint": "What is in cleaned_data after a field fails its own validation?" }
+  ],
+  "exercises": [
+    {
+      "id": "e1", "title": "Wire up a hello route", "difficulty": 1, "kind": "implementation",
+      "objective": "Connect a view to a URL through a project and an app URLconf.",
+      "concepts": ["views", "urls", "include"],
+      "statement": "In a project called `first_project` with an app `first_app`, make `http://127.0.0.1:8000/first_app/` return the heading `Hello World!!!`. Write the view, the app `urls.py` and the line to add in the project `urls.py`.",
+      "hints": ["The view returns an HttpResponse.", "The app URLconf uses an empty route ''.", "The project URLconf needs include()."],
+      "expected": "Visiting /first_app/ shows the heading.",
+      "checklist": ["View returns HttpResponse", "App route has no leading slash", "Project urls.py uses include('first_app.urls')", "App is in INSTALLED_APPS"],
+      "solution": [
+        { "t": "code", "lang": "python", "run": false, "code": "# first_app/views.py\nfrom django.http import HttpResponse\n\ndef index(request=None):\n    return HttpResponse('<h1>Hello World!!!</h1>')\n\n# first_app/urls.py\nfrom django.urls import path\nfrom first_app import views\n\nurlpatterns = [\n    path('', views.index, name='index'),\n]\n\n# first_project/urls.py (add to urlpatterns)\nfrom django.urls import include, path\npath('first_app/', include('first_app.urls')),\n\n# first_project/settings.py\n# INSTALLED_APPS = [..., 'first_app']" }
+      ],
+      "explanation": "The project URLconf strips the first_app/ prefix and hands the rest to the app's URLconf, which matches the empty route.",
+      "extra": "Add app_name = 'first_app' and reverse the route with {% url 'first_app:index' %}."
+    },
+    {
+      "id": "e2", "title": "Add a model and show its rows", "difficulty": 2, "kind": "implementation",
+      "objective": "Go from model to migration to template.",
+      "concepts": ["models", "migrations", "context", "templates"],
+      "statement": "Add a `Topic` model (`top_name`, max 264 chars, unique) with a readable `__str__`. Create and apply the migration, then write a view and template that list all topic names in a `<ul>`.",
+      "hints": ["Remember the two migration commands.", "A view passes a dict as context.", "Use {% for t in topics %} in the template."],
+      "expected": "Visiting the route lists every topic in the database.",
+      "checklist": ["makemigrations and migrate were run", "View passes the queryset in context", "Template loops with {% for %}", "__str__ returns top_name"],
+      "solution": [
+        { "t": "code", "lang": "python", "run": false, "code": "# first_app/models.py\nclass Topic(models.Model):\n    top_name = models.CharField(max_length=264, unique=True)\n\n    def __str__(self):\n        return self.top_name\n\n# first_app/views.py\ndef topic_list(request):\n    return render(request, 'first_app/topic_list.html', {'topics': Topic.objects.order_by('top_name')})\n\n# shell: python manage.py makemigrations first_app && python manage.py migrate" },
+        { "t": "code", "lang": "html", "code": "<ul>\n  {% for t in topics %}\n    <li>{{ t }}</li>\n  {% endfor %}\n</ul>" }
+      ],
+      "explanation": "The model defines the table, the migration creates it, the view fetches rows lazily and the template triggers iteration.",
+      "extra": "Register Topic in admin.py, add three topics through /admin and confirm they appear."
+    },
+    {
+      "id": "e3", "title": "Fix the crashing clean()", "difficulty": 3, "kind": "debug",
+      "objective": "Write robust cross-field validation.",
+      "concepts": ["forms", "clean", "cleaned_data"],
+      "statement": "The repo's `FormName.clean()` raises KeyError when the email is invalid. Rewrite it so that it never raises KeyError and only reports `Email not matching!!!` when both emails are valid and different.",
+      "starter": { "lang": "python", "run": false, "code": "def clean(self):\n    all_cleaned_data = super().clean()\n    email = all_cleaned_data['email']\n    vemail = all_cleaned_data['verify_email']\n    if email != vemail:\n        raise forms.ValidationError(\"Email not matching!!!\")" },
+      "hints": ["What does cleaned_data contain for a field that failed validation?", "dict.get returns None for a missing key.", "Compare only when both values are not None."],
+      "expected": "An invalid email shows the field error only; mismatching valid emails show the non-field error; no exception.",
+      "checklist": ["Uses .get()", "Skips comparison when a value is missing", "Still raises ValidationError on mismatch", "Returns cleaned_data (good practice)"],
+      "solution": [
+        { "t": "code", "lang": "python", "run": false, "code": "def clean(self):\n    cleaned = super().clean()\n    email = cleaned.get('email')\n    vemail = cleaned.get('verify_email')\n    if email and vemail and email != vemail:\n        raise forms.ValidationError('Email not matching!!!')\n    return cleaned" }
+      ],
+      "explanation": "Django removes fields that failed their own validators from cleaned_data. Using .get() avoids KeyError, and the field's own error message is already shown.",
+      "extra": "Attach the mismatch error to the verify_email field with self.add_error('verify_email', 'Email not matching!!!') instead of raising."
+    },
+    {
+      "id": "e4", "title": "Design a CRUD feature for schools", "difficulty": 3, "kind": "design",
+      "objective": "Choose generic views, URLs and templates for a CRUD feature.",
+      "concepts": ["class-based views", "URL design", "templates"],
+      "statement": "Design the five URLs, view classes and template names needed for listing, viewing, creating, editing and deleting `School` objects using generic class-based views. State what each view needs to work (model, fields, success URL) and which template Django will look for by default.",
+      "hints": ["Use the repo's urls.py as a reference.", "Which views need a form? Which need a pk?", "DeleteView needs somewhere to go afterwards."],
+      "expected": "A table of route, view class, required attributes and default template.",
+      "checklist": ["Five routes with <int:pk> where needed", "fields set on Create and Update", "success_url or get_absolute_url set", "Default template names listed"],
+      "solution": [
+        { "t": "md", "text": "| Route | View | Needs | Default template |\n|---|---|---|---|\n| `cblv/` | `ListView` | `model`, optional `context_object_name` | `first_app/school_list.html` |\n| `cblv/<int:pk>/` | `DetailView` | `model` | `first_app/school_detail.html` |\n| `create/` | `CreateView` | `model`, `fields`, `get_absolute_url` on model | `first_app/school_form.html` |\n| `update/<int:pk>/` | `UpdateView` | `model`, `fields` | `first_app/school_form.html` |\n| `delete/<int:pk>/` | `DeleteView` | `model`, `success_url=reverse_lazy('first_app:list')` | `first_app/school_confirm_delete.html` |" }
+      ],
+      "explanation": "Create and Update share one form template; Delete shows a confirmation page, which is why a school_confirm_delete.html exists in the repo's templates folder.",
+      "extra": "Protect create, update and delete with LoginRequiredMixin so anonymous users cannot change data."
+    }
+  ],
+  "interview": [
+    {
+      "id": "i1", "level": 1, "type": "conceptual",
+      "question": "Explain the Django request-response cycle and what MVT means.",
+      "hint": "Start at the URL and end at the response.",
+      "answer": "The request reaches Django's URL dispatcher, which matches the path in `urlpatterns` (following `include()` into app URLconfs) to a **view**. The view runs logic, may read or write **models** through the ORM, and usually calls `render()` with a **template** and a context dict, returning an `HttpResponse`.\n\n**MVT**: Model = data layer, View = logic, Template = presentation. Django itself acts as the controller by doing the routing.",
+      "keyPoints": ["URLconf maps path to view", "View holds logic and talks to models", "Template renders HTML from a context", "Django framework acts as the controller"],
+      "commonWrong": [ { "answer": "The View in Django is the HTML page.", "why": "In Django the template is the HTML; the view is Python logic." } ],
+      "followups": [ { "q": "Where does middleware fit?", "a": "Middleware wraps the whole cycle: it can modify the request before the view and the response after it (for example the CSRF check and sessions)." } ]
+    },
+    {
+      "id": "i2", "level": 1, "type": "conceptual",
+      "question": "What is the difference between a Django project and an app?",
+      "hint": "Think website vs feature.",
+      "answer": "A project is the whole website: settings, root URLs, WSGI/ASGI entry points. An app is one self-contained feature with its own models, views, templates and migrations. One project contains many apps and an app can be reused in other projects. An app must be listed in `INSTALLED_APPS`.",
+      "keyPoints": ["Project = configuration container", "App = reusable feature", "INSTALLED_APPS registers apps", "App can have its own urls.py"],
+      "commonWrong": [ { "answer": "An app is a separate server process.", "why": "Apps are Python packages inside one process." } ],
+      "followups": [ { "q": "How do you route to an app's URLs?", "a": "In the project urls.py use `path('first_app/', include('first_app.urls'))`." } ]
+    },
+    {
+      "id": "i3", "level": 2, "type": "conceptual",
+      "question": "How do models, makemigrations and migrate work together?",
+      "hint": "What files are created and when does SQL run?",
+      "answer": "A model class describes a table. `makemigrations` compares your models to existing migration files and writes a new numbered migration (Python code) in the app's `migrations/` folder. `migrate` runs migrations that are not yet applied and records them in the `django_migrations` table. Migrations are committed to version control so every environment reaches the same schema.",
+      "keyPoints": ["makemigrations creates files, does not touch the DB", "migrate applies them", "Applied state is tracked in the database", "Commit migrations to git"],
+      "commonWrong": [ { "answer": "makemigrations updates the database.", "why": "It only writes migration files; migrate executes them." } ],
+      "followups": [
+        { "q": "How can you see the SQL a migration will run?", "a": "`python manage.py sqlmigrate first_app 0001`." },
+        { "q": "What if two developers create migration 0005 at once?", "a": "You get conflicting leaf nodes; run `makemigrations --merge` to create a merge migration." }
+      ]
+    },
+    {
+      "id": "i4", "level": 2, "type": "coding",
+      "question": "Write a ModelForm-based view that creates a School and handles invalid input.",
+      "hint": "GET shows an empty form, POST binds data.",
+      "answer": "```python\nfrom django.shortcuts import render, redirect\nfrom django.forms import ModelForm\nfrom first_app.models import School\n\nclass SchoolForm(ModelForm):\n    class Meta:\n        model = School\n        fields = ('name', 'principal', 'location')\n\ndef school_create(request):\n    if request.method == 'POST':\n        form = SchoolForm(request.POST)\n        if form.is_valid():\n            school = form.save()\n            return redirect('first_app:detail', pk=school.pk)\n    else:\n        form = SchoolForm()\n    return render(request, 'first_app/school_form.html', {'form': form})\n```\nAn invalid POST falls through and re-renders the bound form with errors. Redirect after success (Post/Redirect/Get) so a refresh does not resubmit.",
+      "keyPoints": ["Meta.model and explicit fields", "Bound form on POST, unbound on GET", "is_valid() before save()", "Redirect after success", "csrf_token in the template"],
+      "commonWrong": [ { "answer": "Use fields = '__all__' everywhere.", "why": "It can expose fields you did not intend to be user-editable; listing fields explicitly is safer." } ],
+      "followups": [ { "q": "What does save(commit=False) do?", "a": "It returns the unsaved instance so you can set extra attributes (like profile.user in the repo's register view) before calling save()." } ]
+    },
+    {
+      "id": "i5", "level": 3, "type": "scenario",
+      "question": "A page that lists schools and their students is slow. How do you find and fix the cause?",
+      "hint": "Count the queries.",
+      "answer": "Likely an N+1 problem: the list view runs one query for schools, and the template runs another query for `school.students.all` per school. Confirm with django-debug-toolbar or `connection.queries` and fix with `prefetch_related('students')` in the view's `get_queryset` (use `select_related` for forward ForeignKey/OneToOne). Also paginate the list and add database indexes for fields you filter on.",
+      "keyPoints": ["Identify N+1 by counting queries", "prefetch_related for reverse/many relations", "select_related for forward FK", "Paginate large lists"],
+      "commonWrong": [ { "answer": "Cache the template.", "why": "That hides the symptom; the repeated queries still occur on every cache miss." } ],
+      "followups": [ { "q": "When is a QuerySet evaluated?", "a": "Lazily: on iteration, slicing with a step, len(), list(), bool() or repr; the same QuerySet object caches its results after the first evaluation." } ]
+    },
+    {
+      "id": "i6", "level": 3, "type": "debugging",
+      "question": "Your POST form returns 403 Forbidden in Django but works in the browser on another page. What do you check?",
+      "hint": "Think about the CSRF middleware.",
+      "answer": "Check that the template contains `{% csrf_token %}` inside the `<form>`; that the form uses `method=\"POST\"`; that the page is rendered through `render()` (which supplies the request context) and not a raw `HttpResponse`; and that cookies are enabled. For AJAX calls send the token in the `X-CSRFToken` header. Never disable the middleware to make the error go away.",
+      "keyPoints": ["csrf_token tag present", "render() with request", "AJAX needs the header", "Do not remove CsrfViewMiddleware"],
+      "commonWrong": [ { "answer": "Add @csrf_exempt to the view.", "why": "That removes the protection; fix the missing token instead." } ],
+      "followups": [ { "q": "Why does CSRF protection exist?", "a": "A malicious site could make the user's browser submit a request with the user's session cookie; the secret token proves the form came from your site." } ]
+    }
+  ],
+  "flashcards": [
+    { "id": "f1", "kind": "concept", "front": "Command to start the Django dev server?", "back": "python manage.py runserver (not startserver)." },
+    { "id": "f2", "kind": "concept", "front": "Create a project and an app", "back": "django-admin startproject <name>, then python manage.py startapp <app>; add the app to INSTALLED_APPS." },
+    { "id": "f3", "kind": "definition", "front": "MVT", "back": "Model (data), View (logic), Template (presentation). Django's URL dispatcher acts as the controller." },
+    { "id": "f4", "kind": "concept", "front": "Migration workflow", "back": "Edit models, python manage.py makemigrations <app>, then python manage.py migrate." },
+    { "id": "f5", "kind": "concept", "front": "Which setting lists extra static folders?", "back": "STATICFILES_DIRS (with an S); use {% load static %} and {% static 'path' %} in templates." },
+    { "id": "f6", "kind": "concept", "front": "How do you nest an app's URLs?", "back": "path('first_app/', include('first_app.urls')) in the project urls.py; routes carry no leading slash." },
+    { "id": "f7", "kind": "definition", "front": "ModelForm", "back": "A form generated from a model through class Meta (model, fields); form.save() writes the row." },
+    { "id": "f8", "kind": "concept", "front": "Why {% csrf_token %}?", "back": "Django rejects POSTs without a valid token (403); it blocks cross-site request forgery." },
+    { "id": "f9", "kind": "concept", "front": "Template inheritance tags", "back": "{% extends 'base.html' %} in the child, {% block name %}...{% endblock %} in both; only blocks are rendered in the child." },
+    { "id": "f10", "kind": "concept", "front": "What does ListView expose to its template by default?", "back": "object_list and <model>_list (for example school_list); override with context_object_name." }
+  ]
+}

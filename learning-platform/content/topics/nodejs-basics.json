@@ -1,0 +1,318 @@
+{
+  "id": "nodejs-basics",
+  "summary": "Learn what Node.js is, how its single-threaded event loop handles I/O, how to build an HTTP server and use modules and npm, and where Express, MongoDB and React fit in the MERN stack.",
+  "minutes": 35,
+  "tags": ["nodejs", "event loop", "http", "npm", "express", "react", "mern"],
+  "sources": [
+    { "path": "Nodejs_Learnings/README.md", "note": "What Node is, features, install commands, console logging, REPL, modules, data types, os module, HTTP server" },
+    { "path": "Nodejs_Learnings/server.js", "note": "Runnable Hello World HTTP server on port 8081" },
+    { "path": "MERN_Learnings/README.md", "note": "MERN acronym; the Mongo, Express, React and Node sections are empty headings" },
+    { "path": "MERN_Learnings/01/src/App.js", "note": "Create React App starter component" },
+    { "path": "MERN_Learnings/01/src/index.js", "note": "React entry point that renders App" },
+    { "path": "MERN_Learnings/01/package.json", "note": "Dependencies and npm scripts of the React app" }
+  ],
+  "recap": {
+    "summary": "Node.js runs JavaScript outside the browser on Chrome's V8 engine. It handles many connections on one thread by using non-blocking I/O and an event loop, so blocking the thread is the main danger. MERN combines MongoDB, Express, React and Node; the repo only sets up a React starter and a plain Node HTTP server.",
+    "keyPoints": [
+      "Node.js = a JavaScript runtime (V8 engine) plus a library of built-in modules such as http, fs and os.",
+      "Its I/O is asynchronous and event driven on a single main thread: never block that thread.",
+      "require('http') loads a built-in module; npm install package_name adds third-party ones.",
+      "http.createServer(handler).listen(port) is a complete server; the handler gets a request and a response.",
+      "Order of async callbacks: synchronous code, then process.nextTick, then promise callbacks, then timers.",
+      "JavaScript has one number type, so the README's integer/float list is really 'number'.",
+      "MERN: MongoDB (database), Express (backend framework), React (frontend), Node (runtime).",
+      "Express and MongoDB are not in the repo notes; this lesson marks them as supplement."
+    ],
+    "definitions": [
+      { "term": "Runtime", "meaning": "A program that executes code and provides the libraries it needs; Node.js is a runtime for JavaScript outside the browser." },
+      { "term": "Event loop", "meaning": "The mechanism that picks the next ready callback to run, so one thread can juggle many waiting operations." },
+      { "term": "Non-blocking I/O", "meaning": "Starting a file or network operation and continuing other work; a callback or promise delivers the result later." },
+      { "term": "npm", "meaning": "Node's package manager and registry: npm install name downloads a package into node_modules and records it in package.json." },
+      { "term": "Component (React)", "meaning": "A JavaScript function that returns UI described in JSX." }
+    ]
+  },
+  "sections": [
+    {
+      "id": "intro", "kind": "intro", "title": "What is Node.js?", "level": "beginner", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "**Node.js** lets you run JavaScript outside the browser, for example to build web servers and tools. The repo's `Nodejs_Learnings/README.md` summarises it as `Node.js = Runtime Environment + JavaScript Library`: the runtime is built on Chrome's **V8** engine, and the library gives you modules such as `http` (servers) and `os` (system information).\n\nThe repo also has a `MERN_Learnings/` folder. Its README only names the four MERN parts and has empty headings for each, plus a Create React App project in `MERN_Learnings/01/`. This lesson teaches the Node part in depth and the rest at a starter level." },
+        { "t": "callout", "tone": "note", "title": "How to read this lesson", "text": "Sections marked *repo* follow the repository notes. Sections marked *supplement* add knowledge the repo does not cover (Express, MongoDB, the event loop internals, React state). The JavaScript snippets are not auto-run by the platform; I ran each supplement snippet by hand with Node 18 and Express 5.3.0 to check the output shown." }
+      ]
+    },
+    {
+      "id": "why", "kind": "why", "title": "Why Node.js?", "level": "beginner", "origin": "supplement",
+      "blocks": [
+        { "t": "md", "text": "- **One language end to end:** the same JavaScript you write for the browser can run on the server.\n- **Great for I/O-heavy work:** APIs, chat and streaming spend most time waiting on networks and disks, which is what Node's event loop is designed for.\n- **Huge ecosystem:** npm hosts a package for almost everything.\n- **Weak spot:** long CPU-bound loops freeze the single main thread, so heavy computation belongs in worker threads or another service." }
+      ]
+    },
+    {
+      "id": "features", "kind": "concepts", "title": "Features and the REPL", "level": "beginner", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "The README lists the headline features: built on V8, **asynchronous and event-driven I/O**, **single threaded with event looping**, highly scalable, data is streamed in chunks, open source under the MIT licence. Installing is `brew install nodejs` on macOS or `sudo apt-get install nodejs npm` on Debian-based Linux; packages are added with `npm install package_name`." },
+        { "t": "compare", "title": "JavaScript in the browser vs in Node.js", "columns": ["Browser", "Node.js"], "rows": [
+          { "label": "Runs in", "cells": ["A web page's sandbox", "Your operating system as a normal process"] },
+          { "label": "Special objects", "cells": ["`window`, `document` (the DOM)", "`process`, `require`, built-in modules like `fs`, `http`, `os`"] },
+          { "label": "Typical job", "cells": ["Update the UI", "Serve requests, read files, run tools"] },
+          { "label": "Modules", "cells": ["`<script type=\"module\">`", "`require()` (CommonJS) or `import` (ES modules)"] }
+        ] },
+        { "t": "code", "lang": "javascript", "caption": "Logging from the README (console.error writes to standard error)", "code": "console.log('Hello World!');\nconsole.error('Error logging');\nconsole.warn('Warning logging');\nconsole.log('Value of a is %s.', 'a');   // Value of a is a." },
+        { "t": "md", "text": "Typing `node` with no file opens the **REPL** (Read, Eval, Print, Loop). Useful commands from the README: `.help` lists commands, `.save filename` and `.load filename` write and read sessions, `.break` abandons a multi-line expression, and `ctrl + d` (or ctrl + c twice) exits." },
+        { "t": "callout", "tone": "warn", "title": "Check the repo notes: three details to correct", "text": "1. The README's `os` method table lists `os.networkinterfaces()`. JavaScript is case sensitive: I ran `typeof os.networkinterfaces` and got `undefined`; the real method is `os.networkInterfaces()` (the README's own example code uses the correct spelling).\n2. The 'Data Types' list names integer and float separately. JavaScript has a single `number` type: `typeof 1` and `typeof 1.5` are both `'number'`. The full list also includes `bigint`, `symbol` and `object`; note that `typeof null` is `'object'`.\n3. `console.error(new Error('...'))` prints the message and then a stack trace, not only the one line the README shows." }
+      ]
+    },
+    {
+      "id": "event-loop", "kind": "how", "title": "How the event loop works", "level": "intermediate", "origin": "supplement",
+      "blocks": [
+        { "t": "md", "text": "Your JavaScript runs on **one thread**. When you start a slow operation (read a file, call a database) Node hands it to the operating system or a helper thread pool and moves on. When the operation finishes, its callback is put in a queue, and the **event loop** runs it once the thread is free." },
+        { "t": "stepper", "title": "One request that reads a file", "diagram": {
+          "direction": "LR",
+          "nodes": [
+            { "id": "js", "label": "Your JS (main thread)", "detail": "Runs your handler code one piece at a time; nothing else runs while it is busy.", "group": "thread" },
+            { "id": "api", "label": "Node API call", "detail": "Calls like fs.readFile start the work and return immediately.", "group": "thread" },
+            { "id": "os", "label": "OS / thread pool", "detail": "Does the slow work (disk, network) outside your JavaScript.", "group": "background" },
+            { "id": "queue", "label": "Callback queue", "detail": "Finished operations wait here as callbacks or settled promises.", "group": "queue" },
+            { "id": "loop", "label": "Event loop", "detail": "When the main thread is idle, takes the next callback and runs it.", "group": "queue" }
+          ],
+          "edges": [["js", "api", "start read"], ["api", "os", "delegate"], ["js", "loop", "returns, idle"], ["os", "queue", "done"], ["queue", "loop", "next"], ["loop", "js", "run callback"]]
+        }, "steps": [
+          { "title": "Start the work", "text": "The handler calls fs.readFile(...). Node passes the read to the system and returns at once.", "highlight": ["js", "api", "os"] },
+          { "title": "Keep serving", "text": "The main thread is free to accept other requests while the disk works.", "highlight": ["js", "loop"] },
+          { "title": "Result ready", "text": "The OS reports completion; the callback (or promise resolution) is queued.", "highlight": ["os", "queue"] },
+          { "title": "Callback runs", "text": "The loop picks it up when the thread is idle and your code continues with the data.", "highlight": ["queue", "loop", "js"] }
+        ] },
+        { "t": "reveal", "prompt": "Predict the output order of this script.", "hint": "Synchronous code first. Then nextTick, then promises, then timers.", "blocks": [
+          { "t": "code", "lang": "javascript", "code": "console.log('1 start');\nsetTimeout(() => console.log('5 timeout 0'), 0);\nPromise.resolve().then(() => console.log('4 promise'));\nprocess.nextTick(() => console.log('3 nextTick'));\nconsole.log('2 end of script');" },
+          { "t": "md", "text": "The numbers in the labels are the order I observed when running it with Node 18: `1 start`, `2 end of script`, `3 nextTick`, `4 promise`, `5 timeout 0`. The script finishes first; then the `nextTick` queue and promise callbacks run; the timer fires on a later turn of the loop even with a 0 ms delay. (I left `setImmediate` out: its order relative to `setTimeout(..., 0)` from the main module is not guaranteed.)" }
+        ] }
+      ]
+    },
+    {
+      "id": "http-server", "kind": "example", "title": "Your first HTTP server", "level": "beginner", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "The repo's `Nodejs_Learnings/server.js` is a complete web server in a few lines. `http.createServer` takes a function that runs for every request; `listen(8081)` starts it." },
+        { "t": "code", "lang": "javascript", "file": "Nodejs_Learnings/server.js", "caption": "The repo's server (comments trimmed)", "code": "var http = require(\"http\");\nhttp.createServer(function (request, response) {\n    response.writeHead(200, {'Content-Type': 'text/plain'});\n    console.log(\"Received a request\");\n    response.end('Hello World\\n');\n}).listen(8081);\nconsole.log('Server running at http://127.0.0.1:8081/');" },
+        { "t": "callout", "tone": "note", "title": "I ran this", "text": "Start it with `node Nodejs_Learnings/server.js` and call `curl -i localhost:8081`. I got `HTTP/1.1 200 OK`, `Content-Type: text/plain` and the body `Hello World`, and the server printed `Received a request`." }
+      ]
+    },
+    {
+      "id": "routing-json", "kind": "code", "title": "Routing and JSON by hand, then with Express", "level": "intermediate", "origin": "supplement",
+      "blocks": [
+        { "t": "md", "text": "The repo's server answers every URL the same way. Real APIs branch on the method and URL, read request bodies, and return JSON. First with only Node's `http` module, then with **Express**, a small framework that does the repetitive parts." },
+        { "t": "tabs", "tabs": [
+          { "label": "Plain http", "blocks": [
+            { "t": "code", "lang": "javascript", "caption": "Tested with curl: /health returns {\"status\":\"ok\"}, POST /echo returns the parsed JSON or a 400, other paths 404", "code": "const http = require('http');\n\nconst server = http.createServer((req, res) => {\n  const send = (status, body) => {\n    res.writeHead(status, { 'Content-Type': 'application/json' });\n    res.end(JSON.stringify(body));\n  };\n\n  if (req.method === 'GET' && req.url === '/health') return send(200, { status: 'ok' });\n\n  if (req.method === 'POST' && req.url === '/echo') {\n    let raw = '';\n    req.on('data', (chunk) => { raw += chunk; });\n    req.on('end', () => {\n      try { send(200, { received: JSON.parse(raw) }); }\n      catch (err) { send(400, { error: 'invalid JSON' }); }\n    });\n    return;\n  }\n  send(404, { error: 'not found' });\n});\n\nserver.listen(8082, () => console.log('listening on 8082'));" }
+          ] },
+          { "label": "Express", "blocks": [
+            { "t": "code", "lang": "javascript", "caption": "Needs npm install express. Tested with Express 5.3.0: valid POST gives 201, missing name gives 400", "code": "const express = require('express');\nconst app = express();\napp.use(express.json());          // parses JSON request bodies into req.body\n\nconst items = [];\napp.get('/items', (req, res) => res.json(items));\napp.post('/items', (req, res) => {\n  if (!req.body || !req.body.name) return res.status(400).json({ error: 'name is required' });\n  const item = { id: items.length + 1, name: req.body.name };\n  items.push(item);\n  res.status(201).json(item);\n});\n\napp.listen(3000, () => console.log('listening on 3000'));" }
+          ] }
+        ] },
+        { "t": "md", "text": "Express adds **routing** (`app.get`, `app.post`), **middleware** (functions like `express.json()` that run before your route) and helpers such as `res.json()` and `res.status()`." }
+      ]
+    },
+    {
+      "id": "modules-async", "kind": "code", "title": "Modules, npm and async file access", "level": "intermediate", "origin": "supplement",
+      "blocks": [
+        { "t": "md", "text": "`require('http')` (shown in the README) loads a **module**. Built-ins such as `http`, `fs`, `os` and `path` need no install; third-party ones come from `npm install`, which saves them in `package.json` (the React app's `package.json` in the repo lists its dependencies and `scripts` such as `npm start`)." },
+        { "t": "code", "lang": "javascript", "caption": "Async/await with fs/promises; checked with Node 18", "code": "const fsp = require('fs/promises');\nconst os = require('os');\nconst path = require('path');\n\nconst file = path.join(os.tmpdir(), 'node-lesson-demo.txt');\n\nasync function main() {\n  await fsp.writeFile(file, 'hello node\\n');\n  const text = await fsp.readFile(file, 'utf8');\n  console.log(text.trim());                 // hello node\n  try {\n    await fsp.readFile(path.join(os.tmpdir(), 'does-not-exist.txt'), 'utf8');\n  } catch (err) {\n    console.log(err.code);                  // ENOENT\n  }\n  await fsp.unlink(file);\n}\nmain();" },
+        { "t": "reveal", "prompt": "Why is `fs.readFileSync` fine in a startup script but dangerous inside a request handler?", "hint": "What else can the single thread do while it waits?", "blocks": [
+          { "t": "md", "text": "`readFileSync` blocks the main thread until the disk answers, so no other request is served meanwhile. At startup nothing else is waiting, so it is harmless. In a handler, use `fs.readFile` with a callback or `fs/promises` with `await`." }
+        ] }
+      ]
+    },
+    {
+      "id": "mern", "kind": "concepts", "title": "The MERN stack and React", "level": "intermediate", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "The MERN README defines the acronym: **M**ongoDB (NoSQL database), **E**xpress (backend), **R**eact (frontend), **N**ode (server). Its headings for each part are empty, so the next blocks mark what is repo and what is supplement." },
+        { "t": "diagram", "title": "How MERN parts talk", "direction": "LR", "nodes": [
+          { "id": "browser", "label": "React app (browser)", "detail": "Renders the UI and calls the API with fetch. In the repo: MERN_Learnings/01.", "group": "frontend" },
+          { "id": "express", "label": "Express routes", "detail": "Supplement: receives HTTP requests, validates them and returns JSON.", "group": "backend" },
+          { "id": "node", "label": "Node.js runtime", "detail": "Runs the Express app on the event loop (repo: Nodejs_Learnings).", "group": "backend" },
+          { "id": "mongo", "label": "MongoDB", "detail": "Supplement: document database that stores JSON-like records.", "group": "data" }
+        ], "edges": [["browser", "express", "HTTP + JSON"], ["express", "node", "runs on"], ["express", "mongo", "queries"], ["mongo", "express", "documents"], ["express", "browser", "JSON"]], "caption": "Node is the runtime that hosts Express; React runs in the browser." },
+        { "t": "code", "lang": "javascript", "file": "MERN_Learnings/01/src/App.js", "caption": "Repo: the starter component generated by Create React App (trimmed)", "code": "import logo from './logo.svg';\nimport './App.css';\n\nfunction App() {\n  return (\n    <div className=\"App\">\n      <header className=\"App-header\">\n        <img src={logo} className=\"App-logo\" alt=\"logo\" />\n        <p>Edit <code>src/App.js</code> and save to reload.</p>\n      </header>\n    </div>\n  );\n}\n\nexport default App;" },
+        { "t": "md", "text": "`src/index.js` creates a root with `ReactDOM.createRoot(document.getElementById('root'))` and renders `<App />` inside `React.StrictMode`. `package.json` defines `npm start` (dev server on http://localhost:3000, as `MERN_Learnings/01/README.md` says), `npm test`, `npm run build` and `npm run eject`. It depends on `react` ^19 and `react-scripts` 5.0.1." },
+        { "t": "code", "lang": "javascript", "caption": "Supplement: a component with state (not in the repo)", "code": "import { useState } from 'react';\n\nfunction Counter() {\n  const [count, setCount] = useState(0);   // state lives in the component\n  return <button onClick={() => setCount(count + 1)}>Clicked {count} times</button>;\n}" },
+        { "t": "callout", "tone": "tip", "title": "Create React App status", "text": "The `01` project is a Create React App (react-scripts) project. Check the React documentation for current recommendations: as far as I know CRA is no longer recommended for new projects and frameworks or Vite are suggested instead (please verify before starting a new app)." }
+      ]
+    },
+    {
+      "id": "mistakes", "kind": "mistakes", "title": "Common mistakes", "level": "intermediate", "origin": "supplement",
+      "blocks": [
+        { "t": "md", "text": "Typical Node errors come from blocking the single thread, mixing up async ordering, and forgetting that a server must always end its response. The interactive list below expands each." }
+      ]
+    },
+    {
+      "id": "best-practices", "kind": "best-practices", "title": "Best practices", "level": "intermediate", "origin": "supplement",
+      "blocks": [
+        { "t": "md", "text": "- Prefer `const`/`let` over `var` (the repo examples use `var`, which is older style).\n- Use promises with `async`/`await` instead of nested callbacks.\n- Never use `*Sync` file functions inside request handlers.\n- Always call `res.end()` (or a helper like `res.json`) so the client is not left waiting.\n- Read configuration such as ports from environment variables (`process.env.PORT`) instead of hard-coding them.\n- Validate every request body and return proper status codes (400 for bad input, 404 for unknown paths).\n- Commit `package.json` and the lock file, never `node_modules`." }
+      ]
+    },
+    {
+      "id": "deeper", "kind": "advanced", "title": "Going deeper", "level": "advanced", "origin": "supplement",
+      "blocks": [
+        { "t": "expand", "title": "Single-threaded, but not only one thread", "blocks": [
+          { "t": "md", "text": "Your JavaScript runs on one thread, but Node's I/O layer (libuv) uses a thread pool for some operations such as file system calls and DNS lookups. So 'Node is single threaded' describes where *your code* runs, not the whole process. For CPU-heavy work use `worker_threads` or run several processes (the `cluster` module or a process manager behind a load balancer)." }
+        ] },
+        { "t": "expand", "title": "CommonJS vs ES modules", "blocks": [
+          { "t": "md", "text": "The repo uses CommonJS (`require`). Node also supports ES modules (`import ... from`), enabled with `\"type\": \"module\"` in `package.json` or the `.mjs` extension. The React app in the repo uses `import` because its build tool compiles it." }
+        ] },
+        { "t": "expand", "title": "Streams and backpressure", "blocks": [
+          { "t": "md", "text": "The README says Node outputs data 'in chunks' instead of buffering it. That is true of streams (such as `fs.createReadStream` piped to a response), but your own code can still buffer, as the plain-http example above does by collecting the whole request body into a string. For large uploads or downloads use streams and let `pipe` handle backpressure." }
+        ] }
+      ]
+    },
+    {
+      "id": "related", "kind": "related", "title": "Related topics", "level": "beginner", "origin": "supplement",
+      "blocks": [
+        { "t": "md", "text": "*REST API Design* explains the verbs and status codes your Express routes should follow, and *Nginx Reverse Proxy* shows how production Node apps are usually exposed on ports 80 and 443." }
+      ]
+    }
+  ],
+  "mistakes": [
+    { "id": "m1", "title": "Blocking the event loop", "wrong": "A long loop or a *Sync call in a handler is fine because Node is fast.", "why": "All requests share one thread; while it is busy no other callback can run.", "fix": "Use async APIs; move CPU-heavy work to worker threads or another service." },
+    { "id": "m2", "title": "Assuming setTimeout(fn, 0) runs immediately", "wrong": "A 0 ms timer runs before the next line of code.", "why": "Callbacks run only after the current synchronous code finishes, and timers run after nextTick and promise callbacks.", "fix": "Reason about order: sync code, nextTick, promises, then timers." },
+    { "id": "m3", "title": "Never ending the response", "wrong": "Calling res.writeHead is enough to answer the client.", "why": "The connection stays open until response.end() (or res.json/res.send in Express) is called, so the client hangs.", "fix": "Always end the response on every code path, including errors." },
+    { "id": "m4", "title": "Treating JavaScript numbers like Java or C ints", "wrong": "There are separate integer and float types and 0.1 + 0.2 equals 0.3.", "why": "JavaScript numbers are double-precision floats; 0.1 + 0.2 is 0.30000000000000004. Integers beyond 2^53 lose precision.", "fix": "Use BigInt for huge integers and compare floats with a tolerance; store money as integer cents." },
+    { "id": "m5", "title": "Misspelled method names", "wrong": "os.networkinterfaces() works because the README lists it.", "why": "JavaScript is case sensitive; the real name is os.networkInterfaces().", "fix": "Check the official docs or use the REPL's tab completion." }
+  ],
+  "quiz": [
+    { "id": "q1", "type": "tf", "kind": "concept", "difficulty": 1, "prompt": "Node.js is a new programming language that replaces JavaScript on the server.", "answer": false, "explain": "Node.js is a runtime that runs JavaScript (on the V8 engine) outside the browser; the language is still JavaScript.", "hint": "Think of the README's formula: runtime environment plus library." },
+    { "id": "q2", "type": "mcq", "kind": "concept", "difficulty": 1, "prompt": "What does `.listen(8081)` do in the repo's `server.js`?", "options": ["Starts the server and makes it accept connections on port 8081", "Sends a request to port 8081", "Restricts the server to exactly 8081 requests", "Opens a file named 8081"], "answer": 0, "explain": "listen binds the server to the port so it can accept incoming connections.", "wrong": { "1": "Clients send requests; a server listens for them.", "2": "The number is a port, not a request limit.", "3": "It has nothing to do with files." }, "hint": "A server waits for connections on a port." },
+    { "id": "q3", "type": "mcq", "kind": "concept", "difficulty": 1, "prompt": "In MERN, which letter stands for the part that runs in the browser?", "options": ["M", "E", "N", "R"], "answer": 3, "explain": "R is React, the frontend library. Express and Node run on the server, MongoDB is the database.", "wrong": { "0": "MongoDB is a database server.", "1": "Express runs on the server inside Node.", "2": "Node is the server-side runtime." }, "hint": "Which one builds the UI?" },
+    { "id": "q4", "type": "mcq", "kind": "code", "difficulty": 2, "prompt": "What is the output order?", "code": { "lang": "javascript", "code": "console.log('A');\nsetTimeout(() => console.log('B'), 0);\nPromise.resolve().then(() => console.log('C'));\nconsole.log('D');" }, "options": ["A B C D", "A D B C", "A C D B", "A D C B"], "answer": 3, "explain": "A and D are synchronous. The promise callback (C) runs as a microtask before the timer callback (B).", "wrong": { "0": "Callbacks never run before the synchronous code finishes.", "1": "Promise microtasks run before timers, so C comes before B.", "2": "D is synchronous and runs before any callback, including C." }, "hint": "Promises beat timers; synchronous code beats both." },
+    { "id": "q5", "type": "multi", "kind": "concept", "difficulty": 2, "prompt": "Which statements about Node's execution model are true? Select all that apply.", "options": ["Your JavaScript code runs on a single main thread", "A blocking loop in one handler delays other requests", "Each request automatically gets its own thread running your handler", "Non-blocking I/O lets the thread serve other work while waiting"], "answer": [0, 1, 3], "explain": "One main thread plus non-blocking I/O is the model. Because the thread is shared, blocking it stalls everyone.", "wrong": { "2": "Handlers run on the shared main thread, not on a thread per request." }, "hint": "Think about who else can run while one handler is busy." },
+    { "id": "q6", "type": "mcq", "kind": "debug", "difficulty": 2, "prompt": "A curl request to this server never finishes. Why?", "code": { "lang": "javascript", "code": "const http = require('http');\nhttp.createServer((req, res) => {\n  res.writeHead(200, { 'Content-Type': 'text/plain' });\n  res.write('Hello');\n}).listen(8081);" }, "options": ["Port 8081 is reserved", "The handler never calls res.end(), so the response is never completed", "writeHead must come after write", "createServer needs a second callback"], "answer": 1, "explain": "The response stays open until end() is called, so the client waits for more data.", "wrong": { "0": "8081 is an ordinary port; the repo uses it.", "2": "writeHead must come before the body, as in the repo.", "3": "A single request handler is enough." }, "hint": "How does the server say the response is complete?" },
+    { "id": "q7", "type": "short", "kind": "concept", "difficulty": 2, "prompt": "Which Node.js global function loads a built-in module such as http (in the CommonJS style the repo uses)?", "accept": ["require"], "modelAnswer": "require('http')", "explain": "require loads CommonJS modules, both built-in ones and files or packages.", "hint": "var http = ___('http');" },
+    { "id": "q8", "type": "tf", "kind": "concept", "difficulty": 2, "prompt": "In JavaScript, `typeof 1` is 'number' and `typeof 1.5` is also 'number'.", "answer": true, "explain": "JavaScript has one number type (a 64-bit float). That is why the README's separate 'integer' and 'float' types are not distinct in the language.", "hint": "I checked this in Node while reviewing the README's data types list." },
+    { "id": "q9", "type": "mcq", "kind": "scenario", "difficulty": 3, "prompt": "Your Express API becomes unresponsive for all users whenever one user requests a report that loops over millions of rows in JavaScript. What is the best fix?", "options": ["Add await in front of the loop", "Run the computation in a worker thread or separate service and return when it is done", "Switch from Express to the plain http module", "Increase the port number"], "answer": 1, "explain": "A CPU-bound loop blocks the single main thread. Offloading it frees the event loop for other requests.", "wrong": { "0": "await only helps with awaitable operations; a synchronous loop still blocks.", "2": "Dropping Express changes nothing; the blocking code is the problem.", "3": "The port is unrelated." }, "hint": "What is the one resource all requests share?" },
+    { "id": "q10", "type": "mcq", "kind": "concept", "difficulty": 3, "prompt": "Which statement about `os.networkinterfaces()` as written in the repo README table is correct?", "options": ["It works but is deprecated", "It is undefined; the method is os.networkInterfaces() with a capital I", "It returns CPU information", "It only exists on Windows"], "answer": 1, "explain": "JavaScript identifiers are case sensitive, so the lowercase name does not exist (typeof gives 'undefined').", "wrong": { "0": "It does not exist at all, so it cannot be deprecated.", "2": "CPU information comes from os.cpus().", "3": "The correct os.networkInterfaces() is available on all platforms Node supports." }, "hint": "Compare the table with the spelling in the README's example code." }
+  ],
+  "exercises": [
+    {
+      "id": "e1", "title": "Run and extend the repo's server", "difficulty": 1, "kind": "implementation",
+      "objective": "Run a Node HTTP server and change its behaviour.",
+      "concepts": ["http.createServer", "response", "ports"],
+      "statement": "Copy `Nodejs_Learnings/server.js`, change it to listen on port 3001 and to reply with a JSON body `{\"message\":\"Hello World\"}` and the right content type. Verify it with curl.",
+      "starter": { "lang": "javascript", "code": "const http = require('http');\nhttp.createServer((request, response) => {\n  // your code\n}).listen(3001);" },
+      "hints": ["The content type for JSON is application/json.", "JSON.stringify turns an object into a string.", "Finish with response.end(body)."],
+      "expected": "`curl -i localhost:3001` shows 200, Content-Type application/json and the JSON body.",
+      "checklist": ["Content-Type is application/json", "Body produced with JSON.stringify", "response.end called", "Port changed to 3001"],
+      "solution": [
+        { "t": "code", "lang": "javascript", "code": "const http = require('http');\nhttp.createServer((request, response) => {\n  response.writeHead(200, { 'Content-Type': 'application/json' });\n  response.end(JSON.stringify({ message: 'Hello World' }));\n}).listen(3001, () => console.log('listening on 3001'));" }
+      ],
+      "explanation": "writeHead sets the status and headers, end sends the body and completes the response.",
+      "extra": "Return 404 with a JSON error for any path other than `/`."
+    },
+    {
+      "id": "e2", "title": "Predict async ordering", "difficulty": 2, "kind": "concept",
+      "objective": "Use the event loop model to predict output.",
+      "concepts": ["event loop", "microtasks", "timers"],
+      "statement": "Without running it, write the output order of the script below, then run it with node to check. Explain which rule decided the order of 'timer' and 'promise'.",
+      "starter": { "lang": "javascript", "code": "console.log('start');\nsetTimeout(() => console.log('timer'), 0);\nPromise.resolve().then(() => console.log('promise'));\nprocess.nextTick(() => console.log('tick'));\nconsole.log('end');" },
+      "hints": ["Synchronous lines run first.", "nextTick callbacks run before promise callbacks.", "Timers run on a later loop turn."],
+      "expected": "start, end, tick, promise, timer.",
+      "checklist": ["Sync output first", "tick before promise", "timer last", "I ran it to verify"],
+      "solution": [ { "t": "md", "text": "Output: `start`, `end`, `tick`, `promise`, `timer`.\n\nThe script's synchronous part finishes first. Then Node drains the `nextTick` queue, then the promise microtask queue, and only after that goes on to the timers phase of the event loop." } ],
+      "explanation": "Microtasks (nextTick, promise callbacks) always finish before the loop moves on to timers, even with a 0 ms delay.",
+      "extra": "Add a `setImmediate` call and discover why its order against setTimeout(..., 0) can vary."
+    },
+    {
+      "id": "e3", "title": "Fix the hanging endpoint", "difficulty": 2, "kind": "debug",
+      "objective": "Find missing response handling and bad error paths.",
+      "concepts": ["http", "error handling", "status codes"],
+      "statement": "This POST /echo handler hangs for invalid JSON and crashes the whole process. Fix it so invalid JSON gets a 400 JSON response and the server keeps running.",
+      "starter": { "lang": "javascript", "code": "const http = require('http');\nhttp.createServer((req, res) => {\n  let raw = '';\n  req.on('data', (c) => { raw += c; });\n  req.on('end', () => {\n    const data = JSON.parse(raw);   // throws on bad input\n    res.writeHead(200, { 'Content-Type': 'application/json' });\n    res.end(JSON.stringify({ received: data }));\n  });\n}).listen(8082);" },
+      "hints": ["JSON.parse throws a SyntaxError.", "Use try/catch around it.", "Both branches must end the response."],
+      "expected": "Valid JSON gets 200 with the data; invalid JSON gets 400 {\"error\":\"invalid JSON\"}; the process stays up.",
+      "checklist": ["try/catch around JSON.parse", "400 status on parse failure", "Response ended in both branches", "Server keeps running"],
+      "solution": [
+        { "t": "code", "lang": "javascript", "code": "const http = require('http');\nhttp.createServer((req, res) => {\n  let raw = '';\n  req.on('data', (c) => { raw += c; });\n  req.on('end', () => {\n    res.setHeader('Content-Type', 'application/json');\n    try {\n      const data = JSON.parse(raw);\n      res.writeHead(200);\n      res.end(JSON.stringify({ received: data }));\n    } catch (err) {\n      res.writeHead(400);\n      res.end(JSON.stringify({ error: 'invalid JSON' }));\n    }\n  });\n}).listen(8082);" }
+      ],
+      "explanation": "An exception thrown inside an event callback is not caught by any outer code and terminates the process. Catching it and responding with 400 keeps the server alive and the client informed.",
+      "extra": "Reject bodies over 1 MB by counting bytes in the data handler."
+    },
+    {
+      "id": "e4", "title": "Design a small MERN feature", "difficulty": 3, "kind": "design",
+      "objective": "Decide which layer does what in a MERN app.",
+      "concepts": ["MERN", "REST", "separation of concerns"],
+      "statement": "You must build a 'todo list' feature with MERN. Describe what lives in the React app, in the Express API (list the routes, verbs and status codes), and in MongoDB. State where validation should happen and why.",
+      "hints": ["React renders and calls the API.", "Think of GET, POST, PATCH and DELETE on /todos.", "Never trust validation done only in the browser."],
+      "expected": "A short design with three layers, a route table and a validation statement.",
+      "checklist": ["React handles UI and fetch calls", "Express exposes REST routes", "MongoDB stores documents", "Server-side validation included"],
+      "solution": [ { "t": "md", "text": "- **React:** a TodoList component with state, a form, and `fetch` calls to the API.\n- **Express routes:** `GET /todos` (200), `POST /todos` (201, 400 on invalid body), `PATCH /todos/:id` (200, 404), `DELETE /todos/:id` (204, 404).\n- **MongoDB:** a `todos` collection with documents like `{ title, done, createdAt }`.\n- **Validation:** on the server (Express) because anyone can call the API without your React code; browser validation is only for user experience." } ],
+      "explanation": "Each layer has one responsibility. The API is the boundary that protects the data, so it validates and returns correct status codes.",
+      "extra": "Add authentication: where would you store and verify a token?"
+    }
+  ],
+  "interview": [
+    {
+      "id": "i1", "level": 1, "type": "conceptual",
+      "question": "What is Node.js and why is it good for I/O-heavy applications?",
+      "hint": "Runtime, V8, event loop, non-blocking.",
+      "answer": "Node.js is a JavaScript runtime built on Chrome's V8 engine with a standard library (`http`, `fs`, `os`...). It runs your JavaScript on a single main thread and uses non-blocking, event-driven I/O: slow operations are delegated to the OS or a thread pool and their callbacks are queued, so one thread can serve many concurrent connections. That suits APIs, proxies and streaming. It is a poor fit for long CPU-bound computations that would block the thread.",
+      "keyPoints": ["Runtime plus library on V8", "Single main thread with event loop", "Non-blocking I/O", "Weak for CPU-bound work"],
+      "commonWrong": [ { "answer": "Node is multithreaded so each request has its own thread.", "why": "Your JavaScript runs on one thread; I/O is delegated, not threaded per request." } ],
+      "followups": [ { "q": "How do you use multiple CPU cores?", "a": "Run several Node processes (cluster or a process manager behind a load balancer) or use worker_threads for CPU-heavy tasks." } ]
+    },
+    {
+      "id": "i2", "level": 2, "type": "conceptual",
+      "question": "Explain the event loop. What is the order of nextTick, promises and timers?",
+      "hint": "Microtasks before timers.",
+      "answer": "After the current synchronous code finishes, Node runs `process.nextTick` callbacks, then promise (microtask) callbacks, and then continues through event loop phases where timers (`setTimeout`), I/O callbacks and `setImmediate` run. So `setTimeout(fn, 0)` runs after already queued promise callbacks. Long synchronous work delays every queued callback.",
+      "keyPoints": ["Sync code runs to completion first", "nextTick then promise microtasks", "Timers on later loop phases", "Blocking delays everything"],
+      "commonWrong": [ { "answer": "setTimeout 0 runs immediately.", "why": "It still waits for sync code and microtasks, and its minimum delay is at least 1 ms in Node." } ],
+      "followups": [
+        { "q": "Order of setTimeout 0 vs setImmediate from the main module?", "a": "Not guaranteed; it depends on process performance. Inside an I/O callback, setImmediate always runs first." },
+        { "q": "What is a microtask?", "a": "A callback from a settled promise (or queueMicrotask) that runs as soon as the current operation finishes, before the loop moves on." }
+      ]
+    },
+    {
+      "id": "i3", "level": 2, "type": "coding",
+      "question": "Write a Node server using only the http module with GET /health returning JSON and 404 for everything else.",
+      "hint": "Check req.method and req.url.",
+      "answer": "```javascript\nconst http = require('http');\nhttp.createServer((req, res) => {\n  res.setHeader('Content-Type', 'application/json');\n  if (req.method === 'GET' && req.url === '/health') {\n    res.writeHead(200);\n    return res.end(JSON.stringify({ status: 'ok' }));\n  }\n  res.writeHead(404);\n  res.end(JSON.stringify({ error: 'not found' }));\n}).listen(8082);\n```\nEvery path must end the response; a framework like Express replaces the manual if-chain with `app.get('/health', ...)`.",
+      "keyPoints": ["Branch on method and url", "Set Content-Type", "End the response on all paths", "Return 404 as the default"],
+      "commonWrong": [ { "answer": "Only handle /health and ignore other requests.", "why": "Unhandled requests would hang, never receiving a response." } ],
+      "followups": [ { "q": "What does Express add?", "a": "Routing, middleware (like express.json), response helpers and a consistent error handling pattern." } ]
+    },
+    {
+      "id": "i4", "level": 2, "type": "conceptual",
+      "question": "What does each letter in MERN do, and how do the layers communicate?",
+      "hint": "Browser to API to database.",
+      "answer": "**MongoDB** stores data as JSON-like documents. **Express** is a Node web framework that exposes a REST API. **React** is the browser UI library. **Node.js** is the runtime that hosts Express. The React app calls the Express API with `fetch` over HTTP (usually JSON); Express validates the request, queries MongoDB (often through Mongoose) and returns JSON that React renders.",
+      "keyPoints": ["MongoDB = database", "Express = API framework on Node", "React = UI in the browser", "Communicate via HTTP and JSON"],
+      "commonWrong": [ { "answer": "React talks directly to MongoDB.", "why": "The database must stay behind the API so credentials and validation live on the server." } ],
+      "followups": [ { "q": "Why not connect the browser to MongoDB directly?", "a": "It would expose credentials and skip server-side validation and authorization." } ]
+    },
+    {
+      "id": "i5", "level": 3, "type": "debugging",
+      "question": "A Node API has fine CPU on the host but latency spikes whenever an admin runs an export. How do you investigate and fix it?",
+      "hint": "What runs on the one thread during an export?",
+      "answer": "Suspect synchronous work on the main thread during the export: a large `JSON.stringify`, a synchronous loop, `*Sync` fs calls or a blocking library. Confirm by measuring event loop lag (for example with `perf_hooks.monitorEventLoopDelay`) or by profiling with `node --prof` / `--inspect`. Fix by streaming the export in chunks, using async APIs, moving it to a worker thread or a background job queue, and keeping request handlers short.",
+      "keyPoints": ["Measure event loop delay", "Profile to find the hot synchronous code", "Stream or chunk large work", "Offload to worker or queue"],
+      "commonWrong": [ { "answer": "Scale up the server memory.", "why": "The bottleneck is the single thread being busy, not memory." } ],
+      "followups": [ { "q": "Why does the whole API slow, not just the export request?", "a": "All requests share the same main thread; while it runs the export no other callback executes." } ]
+    },
+    {
+      "id": "i6", "level": 3, "type": "scenario",
+      "question": "An uncaught exception inside a request callback kills your Node process in production. How do you prevent and handle it?",
+      "hint": "Think try/catch, error middleware, and process managers.",
+      "answer": "Errors thrown in asynchronous callbacks are not caught by outer try/catch and can terminate the process. Prevent them by wrapping risky code (like `JSON.parse`) in try/catch, using `async`/`await` with try/catch or a wrapper for async route handlers, and adding Express error-handling middleware that returns a 500. Log with context. As a last line of defence, `process.on('uncaughtException')` should log and exit, and a process manager or container orchestrator restarts the service; do not keep running in an unknown state.",
+      "keyPoints": ["Async errors escape outer try/catch", "Handle errors close to the source", "Central error middleware", "Log and restart rather than continue corrupted"],
+      "commonWrong": [ { "answer": "Catch uncaughtException and keep going.", "why": "The process state may be inconsistent; restart cleanly instead." } ],
+      "followups": [ { "q": "What about unhandled promise rejections?", "a": "Recent Node versions terminate the process on them by default; handle them with catch or try/await and log via process.on('unhandledRejection')." } ]
+    }
+  ],
+  "flashcards": [
+    { "id": "f1", "kind": "definition", "front": "Node.js", "back": "A JavaScript runtime (V8) plus built-in library that runs JavaScript outside the browser." },
+    { "id": "f2", "kind": "concept", "front": "Why is Node good for I/O-heavy servers?", "back": "Non-blocking, event-driven I/O on one main thread lets it serve many waiting connections." },
+    { "id": "f3", "kind": "concept", "front": "What blocks the event loop?", "back": "Long synchronous code: big loops, *Sync file calls, blocking libraries. All requests share the thread." },
+    { "id": "f4", "kind": "concept", "front": "Order: sync, nextTick, promise, setTimeout 0", "back": "Sync code, then process.nextTick, then promise callbacks, then timers." },
+    { "id": "f5", "kind": "concept", "front": "Minimal Node HTTP server", "back": "require('http').createServer((req, res) => { res.writeHead(200, {...}); res.end('text'); }).listen(port);" },
+    { "id": "f6", "kind": "concept", "front": "What does MERN stand for?", "back": "MongoDB (database), Express (backend framework), React (frontend), Node.js (runtime)." },
+    { "id": "f7", "kind": "concept", "front": "Number types in JavaScript", "back": "One number type (64-bit float); BigInt for huge integers. typeof null is 'object'." },
+    { "id": "f8", "kind": "concept", "front": "npm install name", "back": "Downloads a package into node_modules and records it in package.json." },
+    { "id": "f9", "kind": "concept", "front": "What does Express add on top of http?", "back": "Routing, middleware (e.g. express.json()), and helpers like res.json() and res.status()." },
+    { "id": "f10", "kind": "concept", "front": "Commands of the React app in MERN_Learnings/01", "back": "npm start (dev server on :3000), npm test, npm run build, npm run eject." }
+  ]
+}

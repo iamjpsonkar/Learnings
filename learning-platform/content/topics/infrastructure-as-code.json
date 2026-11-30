@@ -1,0 +1,1324 @@
+{
+ "id": "infrastructure-as-code",
+ "summary": "How Terraform and OpenTofu provision infrastructure from declarative code and state, and how Ansible configures machines idempotently with playbooks, roles and Vault.",
+ "minutes": 45,
+ "tags": [
+  "terraform",
+  "opentofu",
+  "ansible",
+  "iac",
+  "state"
+ ],
+ "sources": [
+  {
+   "path": "Cloud-Learnings/11-terraform-opentofu/README.md",
+   "note": "Workflow, core concepts, Terraform vs OpenTofu"
+  },
+  {
+   "path": "Cloud-Learnings/11-terraform-opentofu/getting-started.md",
+   "note": "HCL syntax and first configuration"
+  },
+  {
+   "path": "Cloud-Learnings/11-terraform-opentofu/state.md",
+   "note": "Backends, state commands, workspaces, locking"
+  },
+  {
+   "path": "Cloud-Learnings/11-terraform-opentofu/variables-outputs.md",
+   "note": "Variable precedence"
+  },
+  {
+   "path": "Cloud-Learnings/11-terraform-opentofu/expressions.md",
+   "note": "count and for_each"
+  },
+  {
+   "path": "Cloud-Learnings/11-terraform-opentofu/modules.md",
+   "note": "Modules"
+  },
+  {
+   "path": "Cloud-Learnings/11-terraform-opentofu/providers.md",
+   "note": "Providers and lock file"
+  },
+  {
+   "path": "Cloud-Learnings/11-terraform-opentofu/testing.md",
+   "note": "terraform test and static analysis"
+  },
+  {
+   "path": "Cloud-Learnings/11-terraform-opentofu/opentofu.md",
+   "note": "OpenTofu features and matrix"
+  },
+  {
+   "path": "Cloud-Learnings/12-ansible/README.md",
+   "note": "Ansible concepts"
+  },
+  {
+   "path": "Cloud-Learnings/12-ansible/inventory.md",
+   "note": "Inventory"
+  },
+  {
+   "path": "Cloud-Learnings/12-ansible/playbooks.md",
+   "note": "Plays, tasks, handlers"
+  },
+  {
+   "path": "Cloud-Learnings/12-ansible/roles.md",
+   "note": "Role structure"
+  },
+  {
+   "path": "Cloud-Learnings/12-ansible/variables.md",
+   "note": "Variable precedence"
+  },
+  {
+   "path": "Cloud-Learnings/12-ansible/vault.md",
+   "note": "Ansible Vault"
+  }
+ ],
+ "recap": {
+  "summary": "IaC turns infrastructure into reviewed, versioned text. Terraform and OpenTofu provision declaratively with remote state; Ansible configures hosts over SSH using idempotent modules, roles and Vault.",
+  "keyPoints": [
+   "Terraform loop: init, plan, apply; plan never changes anything.",
+   "State maps config to real objects; keep it remote, locked and encrypted.",
+   "Use for_each for collections and count for 0/1 toggles.",
+   "Pin providers and commit .terraform.lock.hcl.",
+   "Modules package reusable resources with inputs and outputs.",
+   "Ansible is agentless, SSH-based and stateless.",
+   "Idempotent modules report changed only when something differs.",
+   "Encrypt secrets with Vault; never commit plain text."
+  ],
+  "definitions": [
+   {
+    "term": "Declarative",
+    "meaning": "Describe the desired end state and let the tool work out the steps."
+   },
+   {
+    "term": "Idempotent",
+    "meaning": "Repeating the operation leaves the system unchanged after the first success."
+   },
+   {
+    "term": "Backend",
+    "meaning": "Where Terraform stores state, such as S3 or HCP Terraform."
+   },
+   {
+    "term": "Playbook",
+    "meaning": "An Ansible YAML file of plays mapping hosts to tasks."
+   }
+  ]
+ },
+ "sections": [
+  {
+   "id": "intro",
+   "kind": "intro",
+   "title": "What is infrastructure as code?",
+   "level": "beginner",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "**Infrastructure as Code (IaC)** means describing servers, networks and settings in text files that live in Git, then letting a tool make reality match the files. The repo notes contrast manual provisioning (error-prone, no audit trail) with IaC (repeatable, reviewable, Git history as the audit trail).\n\nTwo tools do different jobs:\n\n- **Terraform / OpenTofu** *provision* infrastructure (VPCs, buckets, databases) declaratively, and remember what they made in a **state** file.\n- **Ansible** *configures* machines (install packages, template config files, restart services) over SSH, with no state file and no agent."
+    },
+    {
+     "t": "compare",
+     "title": "Terraform vs Ansible",
+     "columns": [
+      "Terraform / OpenTofu",
+      "Ansible"
+     ],
+     "rows": [
+      {
+       "label": "Primary use",
+       "cells": [
+        "Provisioning infrastructure",
+        "Configuration management and app deployment"
+       ]
+      },
+      {
+       "label": "Language",
+       "cells": [
+        "HCL",
+        "YAML"
+       ]
+      },
+      {
+       "label": "State",
+       "cells": [
+        "Stateful (state file)",
+        "Stateless; tasks are idempotent"
+       ]
+      },
+      {
+       "label": "Style",
+       "cells": [
+        "Declarative (desired state)",
+        "Ordered tasks (procedural) using idempotent modules"
+       ]
+      },
+      {
+       "label": "Typical combo",
+       "cells": [
+        "Create the VM and network",
+        "Configure what runs on the VM"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "callout",
+     "tone": "note",
+     "title": "How to read this lesson",
+     "text": "Sections marked *repo* follow the notes in `Cloud-Learnings/11-terraform-opentofu` and `Cloud-Learnings/12-ansible`. Sections marked *supplement* add background the notes do not cover. I could not run Terraform, OpenTofu or Ansible in this environment, so HCL and YAML here are checked by reading, not by execution."
+    }
+   ]
+  },
+  {
+   "id": "why",
+   "kind": "why",
+   "title": "Why it matters",
+   "level": "beginner",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "- **Repeatability:** the same files produce the same environment in dev, staging and production.\n- **Review:** a pull request shows exactly what infrastructure will change.\n- **Recovery:** rebuilding after a failure is a command, not tribal knowledge.\n- **Interviews:** 'what is Terraform state and why remote?', 'count vs for_each', 'what does idempotent mean?' are standard questions."
+    }
+   ]
+  },
+  {
+   "id": "workflow",
+   "kind": "how",
+   "title": "The Terraform workflow",
+   "level": "beginner",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "A Terraform configuration declares **resources** (things to manage), **data sources** (read-only lookups), **variables** (inputs), **outputs** and **providers** (plugins that talk to an API). The core loop is four commands."
+    },
+    {
+     "t": "stepper",
+     "title": "init, plan, apply",
+     "diagram": {
+      "direction": "LR",
+      "nodes": [
+       {
+        "id": "cfg",
+        "label": "Config (.tf files)",
+        "detail": "Your desired state written in HCL.",
+        "group": "input"
+       },
+       {
+        "id": "init",
+        "label": "terraform init",
+        "detail": "Downloads providers and modules and configures the backend.",
+        "group": "cmd"
+       },
+       {
+        "id": "plan",
+        "label": "terraform plan",
+        "detail": "Compares config, state and real infrastructure and shows a diff. Never changes anything.",
+        "group": "cmd"
+       },
+       {
+        "id": "apply",
+        "label": "terraform apply",
+        "detail": "Executes the plan and updates the state file.",
+        "group": "cmd"
+       },
+       {
+        "id": "state",
+        "label": "State",
+        "detail": "JSON mapping of your resources to real object IDs.",
+        "group": "store"
+       }
+      ],
+      "edges": [
+       [
+        "cfg",
+        "init"
+       ],
+       [
+        "init",
+        "plan"
+       ],
+       [
+        "plan",
+        "apply"
+       ],
+       [
+        "apply",
+        "state"
+       ],
+       [
+        "state",
+        "plan",
+        "next run"
+       ]
+      ]
+     },
+     "steps": [
+      {
+       "title": "Write",
+       "text": "Describe the desired resources in .tf files.",
+       "highlight": [
+        "cfg"
+       ]
+      },
+      {
+       "title": "init",
+       "text": "Run once per working directory (and after changing providers or modules).",
+       "highlight": [
+        "init"
+       ]
+      },
+      {
+       "title": "plan",
+       "text": "Review the diff. The repo suggests `terraform plan -out=tfplan` so apply runs exactly what you reviewed.",
+       "highlight": [
+        "plan"
+       ]
+      },
+      {
+       "title": "apply",
+       "text": "`terraform apply tfplan` makes the changes and records them in state.",
+       "highlight": [
+        "apply",
+        "state"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "code",
+     "lang": "hcl",
+     "code": "terraform {\n  required_version = \">= 1.7\"\n  required_providers {\n    aws = {\n      source  = \"hashicorp/aws\"\n      version = \"~> 5.0\"\n    }\n  }\n}\n\nprovider \"aws\" {\n  region = var.region\n}\n\nvariable \"region\" {\n  type    = string\n  default = \"us-east-1\"\n}\n\nvariable \"bucket_name\" {\n  type = string\n}\n\nresource \"aws_s3_bucket\" \"app\" {\n  bucket = var.bucket_name\n}\n\nresource \"aws_s3_bucket_versioning\" \"app\" {\n  bucket = aws_s3_bucket.app.id\n  versioning_configuration {\n    status = \"Enabled\"\n  }\n}\n\noutput \"bucket_arn\" {\n  value = aws_s3_bucket.app.arn\n}",
+     "caption": "A first configuration in the style of getting-started.md (provider pinned with ~> 5.0)"
+    },
+    {
+     "t": "code",
+     "lang": "bash",
+     "code": "terraform init\nterraform fmt -recursive\nterraform validate\nterraform plan -out=tfplan\nterraform apply tfplan",
+     "caption": "Core commands from the repo's workflow section"
+    },
+    {
+     "t": "reveal",
+     "prompt": "`terraform plan` prints '1 to add'. Has anything been created yet?",
+     "hint": "What does plan promise not to do?",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "No. `plan` only previews changes and never modifies infrastructure (repo). Resources are created by `apply`."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "python-model",
+   "kind": "example",
+   "title": "Mental model: desired state vs actual state",
+   "level": "intermediate",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Terraform's plan is a diff between what you declared and what exists. This tiny simulation (not Terraform code) shows the idea and why a declarative tool is **idempotent**: applying twice changes nothing the second time."
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "def plan(desired, actual):\n    to_add = sorted(set(desired) - set(actual))\n    to_destroy = sorted(set(actual) - set(desired))\n    to_change = sorted(k for k in set(desired) & set(actual) if desired[k] != actual[k])\n    return to_add, to_change, to_destroy\n\ndef apply(desired, actual):\n    actual.clear()\n    actual.update(desired)\n\ndesired = {'bucket': {'versioning': True}, 'queue': {}}\nactual = {'bucket': {'versioning': False}, 'old': {}}\n\nprint(plan(desired, actual))   # (['queue'], ['bucket'], ['old'])\napply(desired, actual)\nprint(plan(desired, actual))   # ([], [], []) -> second run is a no-op",
+     "caption": "Declarative reconciliation in 15 lines"
+    },
+    {
+     "t": "reveal",
+     "prompt": "What would happen if you deleted the state file but left the cloud resources alone?",
+     "hint": "What does state map?",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "Terraform would think nothing exists and try to create everything again (or fail on name collisions). State maps configuration to real object IDs. Recover with `terraform import` or a remote backend with versioning."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "state",
+   "kind": "concepts",
+   "title": "State, backends and workspaces",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "State is a JSON file mapping configuration to real objects. **Never edit it by hand**; use `terraform state` and `terraform import`. Local state has no locking, so shared environments need a **remote backend**: S3 (with DynamoDB for locking in the repo's example), GCS, Azure Blob or HCP Terraform. **Workspaces** isolate state inside one configuration, but the repo recommends separate state files for production isolation because workspaces share the same configuration and credentials."
+    },
+    {
+     "t": "code",
+     "lang": "hcl",
+     "code": "terraform {\n  backend \"s3\" {\n    bucket         = \"my-app-tf-state\"\n    key            = \"production/terraform.tfstate\"\n    region         = \"us-east-1\"\n    encrypt        = true\n    dynamodb_table = \"terraform-state-lock\"\n  }\n}",
+     "caption": "S3 backend with DynamoDB locking, from state.md",
+     "file": "Cloud-Learnings/11-terraform-opentofu/state.md"
+    },
+    {
+     "t": "compare",
+     "title": "Handy state commands",
+     "columns": [
+      "state list / show",
+      "state mv",
+      "state rm",
+      "import"
+     ],
+     "rows": [
+      {
+       "label": "What it does",
+       "cells": [
+        "Lists or inspects tracked resources",
+        "Renames or moves an address in state",
+        "Stops managing a resource without destroying it",
+        "Brings an existing real resource under management"
+       ]
+      },
+      {
+       "label": "When",
+       "cells": [
+        "Inspect",
+        "Refactor, move into a module",
+        "Hand a resource to another tool",
+        "Adopt hand-made infrastructure"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "callout",
+     "tone": "warn",
+     "title": "Secrets live in state",
+     "text": "State can contain sensitive values in plain text. Encrypt the backend, restrict access, and keep state out of Git. (OpenTofu adds native state encryption from 1.7, per the repo's OpenTofu note.)"
+    },
+    {
+     "t": "expand",
+     "title": "Backend locking changes over time (supplement)",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "The S3 backend's DynamoDB table is the mechanism shown in the repo. Newer Terraform and OpenTofu releases also document S3-native lock files; I have not verified which versions, so check current docs before copying the DynamoDB pattern into a new project."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "expressions",
+   "kind": "concepts",
+   "title": "Variables, outputs and expressions",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "**Variables** are inputs, **locals** are named computed values and **outputs** expose values. When the same variable is set several times, the highest source wins; per the repo: `-var` / `-var-file`, then `*.auto.tfvars`, then `terraform.tfvars`, then `TF_VAR_` environment variables, then the `default`. To create several similar resources use `count` or `for_each`."
+    },
+    {
+     "t": "compare",
+     "title": "count vs for_each",
+     "columns": [
+      "count",
+      "for_each"
+     ],
+     "rows": [
+      {
+       "label": "Input",
+       "cells": [
+        "A number",
+        "A map or a set of strings"
+       ]
+      },
+      {
+       "label": "Address",
+       "cells": [
+        "`resource.name[0]`",
+        "`resource.name[\"key\"]`"
+       ]
+      },
+      {
+       "label": "Removing a middle item",
+       "cells": [
+        "Later items shift index and may be recreated",
+        "Only that key is affected (stable addressing)"
+       ]
+      },
+      {
+       "label": "Best for",
+       "cells": [
+        "0 or 1 conditional resources",
+        "Collections of distinct things"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "code",
+     "lang": "hcl",
+     "code": "locals {\n  subnets = {\n    \"us-east-1a\" = \"10.0.0.0/24\"\n    \"us-east-1b\" = \"10.0.1.0/24\"\n    \"us-east-1c\" = \"10.0.2.0/24\"\n  }\n}\n\nresource \"aws_subnet\" \"private\" {\n  for_each          = local.subnets\n  vpc_id            = aws_vpc.main.id\n  cidr_block        = each.value\n  availability_zone = each.key\n  tags = {\n    Name = \"private-${each.key}\"\n  }\n}",
+     "caption": "for_each over a map, from expressions.md (assumes aws_vpc.main exists)",
+     "file": "Cloud-Learnings/11-terraform-opentofu/expressions.md"
+    },
+    {
+     "t": "reveal",
+     "prompt": "Why does `for_each = [\"a\", \"b\"]` fail, and what is the fix?",
+     "hint": "What types does for_each accept?",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "`for_each` accepts a map or a set of strings, not a list. Wrap the list: `for_each = toset([\"a\", \"b\"])`, as the repo does for `toset([\"80\", \"443\", \"8080\"])`."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "modules",
+   "kind": "concepts",
+   "title": "Modules, providers and testing",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "A **module** is a folder of `.tf` files with inputs (variables) and outputs, called from another configuration, so you write a VPC once and reuse it. **Providers** are version-pinned plugins; commit `.terraform.lock.hcl` so every machine uses the same provider versions and checksums. For testing the repo covers `terraform validate`, the native `terraform test` framework (`.tftest.hcl` files, v1.6+), mock providers (1.7+), Terratest, and static analysis with checkov, tfsec and tflint."
+    },
+    {
+     "t": "code",
+     "lang": "hcl",
+     "code": "module \"network\" {\n  source = \"./modules/vpc\"\n\n  cidr_block = \"10.0.0.0/16\"\n  azs        = [\"us-east-1a\", \"us-east-1b\"]\n}\n\noutput \"vpc_id\" {\n  value = module.network.vpc_id\n}",
+     "caption": "Calling a local module (illustrative; the module itself is in the repo's modules.md style)"
+    },
+    {
+     "t": "compare",
+     "title": "Terraform vs OpenTofu",
+     "columns": [
+      "Terraform",
+      "OpenTofu"
+     ],
+     "rows": [
+      {
+       "label": "License",
+       "cells": [
+        "BSL 1.1 since v1.6",
+        "MPL 2.0"
+       ]
+      },
+      {
+       "label": "CLI",
+       "cells": [
+        "terraform",
+        "tofu"
+       ]
+      },
+      {
+       "label": "State format",
+       "cells": [
+        "Same",
+        "Same"
+       ]
+      },
+      {
+       "label": "State encryption",
+       "cells": [
+        "No native feature (per repo matrix)",
+        "Native from 1.7"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "ansible",
+   "kind": "how",
+   "title": "Ansible: inventory, playbooks, idempotency",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Ansible runs from a **control node** and pushes work over SSH. The **inventory** lists hosts and groups. A **playbook** has **plays** that map groups to **tasks**; each task calls a **module** (`ansible.builtin.apt`, `template`, `service`). Modules are **idempotent**: they check current state and only change what is different, so re-runs report `ok` instead of `changed`. A **handler** runs once at the end of the play, only if notified by a changed task."
+    },
+    {
+     "t": "diagram",
+     "title": "How Ansible runs",
+     "direction": "LR",
+     "nodes": [
+      {
+       "id": "inv",
+       "label": "Inventory",
+       "detail": "Hosts and groups, with group_vars and host_vars.",
+       "group": "input"
+      },
+      {
+       "id": "pb",
+       "label": "Playbook",
+       "detail": "Plays that map groups to tasks and roles.",
+       "group": "input"
+      },
+      {
+       "id": "ctl",
+       "label": "Control node",
+       "detail": "Where ansible-playbook runs; connects over SSH.",
+       "group": "engine"
+      },
+      {
+       "id": "web",
+       "label": "webservers",
+       "detail": "Managed nodes; only Python is needed.",
+       "group": "target"
+      },
+      {
+       "id": "db",
+       "label": "databases",
+       "detail": "Managed nodes.",
+       "group": "target"
+      }
+     ],
+     "edges": [
+      [
+       "inv",
+       "ctl"
+      ],
+      [
+       "pb",
+       "ctl"
+      ],
+      [
+       "ctl",
+       "web",
+       "SSH"
+      ],
+      [
+       "ctl",
+       "db",
+       "SSH"
+      ]
+     ]
+    },
+    {
+     "t": "code",
+     "lang": "yaml",
+     "code": "# inventory/hosts.yml\nall:\n  vars:\n    ansible_user: ubuntu\n  children:\n    webservers:\n      hosts:\n        web1:\n          ansible_host: 10.0.1.10\n        web2:\n          ansible_host: 10.0.1.11\n      vars:\n        nginx_port: 80",
+     "caption": "A YAML inventory modelled on inventory.md"
+    },
+    {
+     "t": "code",
+     "lang": "yaml",
+     "code": "---\n- name: Configure web servers\n  hosts: webservers\n  become: true\n  tasks:\n    - name: Install nginx\n      ansible.builtin.apt:\n        name: nginx\n        state: present\n        update_cache: true\n\n    - name: Deploy nginx config\n      ansible.builtin.template:\n        src: nginx.conf.j2\n        dest: /etc/nginx/nginx.conf\n      notify: Reload nginx\n\n    - name: Ensure nginx is running\n      ansible.builtin.service:\n        name: nginx\n        state: started\n        enabled: true\n\n  handlers:\n    - name: Reload nginx\n      ansible.builtin.service:\n        name: nginx\n        state: reloaded",
+     "caption": "A small playbook in the style of playbooks.md; handler runs once, only if the template changed"
+    },
+    {
+     "t": "reveal",
+     "prompt": "Why prefer `ansible.builtin.apt` with `state: present` over `ansible.builtin.shell: apt-get install -y nginx`?",
+     "hint": "What does shell report on each run?",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "The `apt` module checks whether nginx is installed and reports `changed` only when it installs. `shell` always runs and reports `changed`, so the playbook is not idempotent and handlers fire needlessly. Use `changed_when` if you must use shell."
+      }
+     ]
+    },
+    {
+     "t": "callout",
+     "tone": "tip",
+     "title": "Check mode",
+     "text": "`ansible-playbook site.yml --check --diff` previews changes without applying them; it is the closest analogue to `terraform plan` (supplement; behaviour depends on the modules used)."
+    }
+   ]
+  },
+  {
+   "id": "roles-vault",
+   "kind": "concepts",
+   "title": "Roles, variables and Vault",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "A **role** bundles `tasks/`, `handlers/`, `templates/`, `files/`, `defaults/`, `vars/` and `meta/` into a reusable unit. Variables come from many places; **extra vars (`-e`) have the highest precedence** and role defaults the lowest. **Ansible Vault** encrypts secrets at rest. The repo's pattern is to keep `vault_`-prefixed variables in an encrypted file and reference them from plain variable files."
+    },
+    {
+     "t": "code",
+     "lang": "yaml",
+     "code": "# group_vars/production/vars.yml  (plain text, committed)\ndb_password: \"{{ vault_db_password }}\"\n\n# group_vars/production/vault.yml  (encrypt with: ansible-vault encrypt ...)\n# vault_db_password: <set this value after encrypting; never commit it in plain text>",
+     "caption": "The vault indirection pattern from vault.md (no real secret shown)"
+    },
+    {
+     "t": "code",
+     "lang": "bash",
+     "code": "ansible-vault create group_vars/production/vault.yml\nansible-vault view group_vars/production/vault.yml\nansible-playbook site.yml --ask-vault-pass",
+     "caption": "Vault commands from vault.md",
+     "file": "Cloud-Learnings/12-ansible/vault.md"
+    },
+    {
+     "t": "callout",
+     "tone": "warn",
+     "title": "Protect the vault password",
+     "text": "The vault password is the real secret. In CI, store it as a CI secret and delete any password file afterwards, as the repo's CI example does."
+    }
+   ]
+  },
+  {
+   "id": "mistakes",
+   "kind": "mistakes",
+   "title": "Common mistakes",
+   "level": "intermediate",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "The common traps are hand-editing state, using local state in a team, `count` for collections, non-idempotent shell tasks, and committing plain secrets. The interactive list explains each."
+    }
+   ]
+  },
+  {
+   "id": "best",
+   "kind": "best-practices",
+   "title": "Best practices",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "- Remote, encrypted, locked state; separate state per environment.\n- Pin provider versions and commit `.terraform.lock.hcl`.\n- Always review `plan` output; apply a saved plan in CI.\n- Use `for_each` for collections and modules for repeated patterns.\n- Run `terraform fmt`, `validate` and a scanner such as checkov in CI.\n- In Ansible prefer modules over `shell`, keep tasks idempotent, tag plays, and lint.\n- Never commit unencrypted secrets; use Vault or a secrets manager."
+    }
+   ]
+  },
+  {
+   "id": "advanced",
+   "kind": "advanced",
+   "title": "Going deeper",
+   "level": "advanced",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "expand",
+     "title": "Provider aliases for multi-region",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "Declare several `provider \"aws\"` blocks with an `alias` and select one in a resource with `provider = aws.other`. The repo's providers note shows multi-region and multi-account patterns."
+      }
+     ]
+    },
+    {
+     "t": "expand",
+     "title": "Preconditions and postconditions",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "Expressions in the repo can assert assumptions about data sources or results so a plan fails early with a clear message instead of creating a broken resource."
+      }
+     ]
+    },
+    {
+     "t": "expand",
+     "title": "Migrating Terraform to OpenTofu",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "Per the repo, OpenTofu is a drop-in replacement for Terraform up to 1.5 and uses the same state format. Migrate by installing `tofu`, running `tofu init`, then `tofu plan` and confirming it shows no changes. See `opentofu.md` for details and compatibility notes."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "related",
+   "kind": "related",
+   "title": "Related topics",
+   "level": "beginner",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "*AWS Core Services* shows the resources you will provision. *CI/CD and GitOps* runs `plan` and `apply` from pipelines, and *Cloud Security* covers secrets and least privilege."
+    }
+   ]
+  }
+ ],
+ "mistakes": [
+  {
+   "id": "m1",
+   "title": "Editing state by hand",
+   "wrong": "Fix a mismatch by editing terraform.tfstate.",
+   "why": "A mistake can orphan or duplicate real resources.",
+   "fix": "Use terraform state mv / rm and terraform import."
+  },
+  {
+   "id": "m2",
+   "title": "Local state in a team",
+   "wrong": "Everyone keeps terraform.tfstate on their laptop.",
+   "why": "No locking and no shared truth; concurrent applies corrupt state.",
+   "fix": "Use a remote backend with locking."
+  },
+  {
+   "id": "m3",
+   "title": "count for named collections",
+   "wrong": "Use count with a list of subnets.",
+   "why": "Removing an item in the middle shifts indexes and recreates resources.",
+   "fix": "Use for_each with a map or set."
+  },
+  {
+   "id": "m4",
+   "title": "shell tasks everywhere",
+   "wrong": "Use ansible.builtin.shell for installs.",
+   "why": "It is not idempotent and always reports changed.",
+   "fix": "Use the dedicated module, or add changed_when/creates."
+  },
+  {
+   "id": "m5",
+   "title": "Plain-text secrets",
+   "wrong": "Commit the DB password in group_vars.",
+   "why": "Git history keeps it forever.",
+   "fix": "Encrypt with ansible-vault or fetch from a secrets manager."
+  }
+ ],
+ "quiz": [
+  {
+   "id": "q1",
+   "type": "tf",
+   "kind": "concept",
+   "difficulty": 1,
+   "prompt": "`terraform plan` creates the resources it shows.",
+   "answer": false,
+   "explain": "Plan only previews changes. `apply` makes them.",
+   "hint": "Does preview modify anything?"
+  },
+  {
+   "id": "q2",
+   "type": "mcq",
+   "kind": "concept",
+   "difficulty": 1,
+   "prompt": "Which tool is best suited to provisioning a VPC and database, and which to configuring the OS on a server?",
+   "options": [
+    "Ansible for both",
+    "Terraform for provisioning, Ansible for configuration",
+    "Terraform for both",
+    "Ansible for provisioning, Terraform for configuration"
+   ],
+   "answer": 1,
+   "explain": "The repo's guidance: provision with Terraform, configure with Ansible.",
+   "wrong": {
+    "0": "Ansible can call cloud APIs but is mainly configuration management.",
+    "2": "Terraform manages infrastructure, not in-OS configuration.",
+    "3": "That reverses the roles."
+   },
+   "hint": "State file or SSH tasks?"
+  },
+  {
+   "id": "q3",
+   "type": "mcq",
+   "kind": "concept",
+   "difficulty": 1,
+   "prompt": "Why use a remote backend with locking?",
+   "options": [
+    "Prevent concurrent applies from corrupting shared state",
+    "Make plans run faster",
+    "Remove the need for providers",
+    "Hide resources from the cloud console"
+   ],
+   "answer": 0,
+   "explain": "Locking blocks two applies at once, and remote state gives the team one source of truth.",
+   "wrong": {
+    "1": "Speed is not the purpose.",
+    "2": "Providers are still required.",
+    "3": "Backends do not affect console visibility."
+   },
+   "hint": "What goes wrong with two simultaneous applies?"
+  },
+  {
+   "id": "q4",
+   "type": "mcq",
+   "kind": "code",
+   "difficulty": 2,
+   "prompt": "After removing \"b\" from the set and applying, what is planned?",
+   "code": {
+    "lang": "hcl",
+    "code": "resource \"aws_s3_bucket\" \"x\" {\n  for_each = toset([\"a\", \"b\", \"c\"])\n  bucket   = \"demo-${each.key}\"\n}"
+   },
+   "options": [
+    "aws_s3_bucket.x[0] and [1]",
+    "Everything is recreated",
+    "Only aws_s3_bucket.x[\"b\"] is destroyed",
+    "aws_s3_bucket.x[\"a\"] is destroyed"
+   ],
+   "answer": 2,
+   "explain": "With for_each each instance is keyed by name, so removing b only affects b.",
+   "wrong": {
+    "0": "That is count-style addressing.",
+    "1": "Keys are stable, so nothing else changes.",
+    "3": "a is still in the set."
+   },
+   "hint": "Look at the addresses."
+  },
+  {
+   "id": "q5",
+   "type": "multi",
+   "kind": "concept",
+   "difficulty": 2,
+   "prompt": "Which statements about Ansible are true?",
+   "options": [
+    "It is agentless and connects over SSH",
+    "Modules should be idempotent",
+    "It requires a state file",
+    "Handlers run at the end of a play when notified"
+   ],
+   "answer": [
+    0,
+    1,
+    3
+   ],
+   "explain": "Ansible pushes tasks over SSH; modules check state; handlers run once if notified.",
+   "wrong": {
+    "2": "Ansible is stateless; there is no state file."
+   },
+   "hint": "Recall the core concept table."
+  },
+  {
+   "id": "q6",
+   "type": "mcq",
+   "kind": "debug",
+   "difficulty": 2,
+   "prompt": "This configuration errors on plan. What is the fix?",
+   "code": {
+    "lang": "hcl",
+    "code": "resource \"aws_s3_bucket\" \"x\" {\n  for_each = [\"a\", \"b\"]\n  bucket   = \"demo-${each.key}\"\n}"
+   },
+   "options": [
+    "Use count instead of for_each",
+    "Remove the bucket argument",
+    "Add a provider alias",
+    "Wrap the list with toset(...)"
+   ],
+   "answer": 3,
+   "explain": "for_each requires a map or a set of strings, not a list.",
+   "wrong": {
+    "0": "count would work but is the less stable choice and does not address the type error.",
+    "1": "The argument is required.",
+    "2": "Aliases are unrelated."
+   },
+   "hint": "What types does for_each accept?"
+  },
+  {
+   "id": "q7",
+   "type": "mcq",
+   "kind": "scenario",
+   "difficulty": 2,
+   "prompt": "A bucket was created by hand in the console and you want Terraform to manage it without recreating it. What do you do?",
+   "options": [
+    "terraform destroy then apply",
+    "Write the resource block and run terraform import",
+    "Edit terraform.tfstate manually",
+    "terraform refresh"
+   ],
+   "answer": 1,
+   "explain": "Import maps an existing real object to a resource address in state.",
+   "wrong": {
+    "0": "Destroying would delete data.",
+    "2": "Hand-editing state is discouraged by the notes.",
+    "3": "Refresh updates attributes of tracked resources; it does not adopt new ones."
+   },
+   "hint": "Which command adopts an existing resource?"
+  },
+  {
+   "id": "q8",
+   "type": "short",
+   "kind": "concept",
+   "difficulty": 2,
+   "prompt": "What Ansible keyword on a task triggers a handler? (one word)",
+   "accept": [
+    "notify"
+   ],
+   "modelAnswer": "notify",
+   "explain": "A changed task with `notify: <handler name>` queues the handler to run once at the end of the play.",
+   "hint": "The task 'tells' the handler."
+  },
+  {
+   "id": "q9",
+   "type": "tf",
+   "kind": "concept",
+   "difficulty": 3,
+   "prompt": "The repo recommends committing .terraform.lock.hcl to Git.",
+   "answer": true,
+   "explain": "It records exact provider versions and checksums for reproducible builds.",
+   "hint": "Reproducibility is the goal."
+  },
+  {
+   "id": "q10",
+   "type": "mcq",
+   "kind": "scenario",
+   "difficulty": 3,
+   "prompt": "Which variable source wins when the same Terraform variable is set in terraform.tfvars, TF_VAR_x and -var on the CLI?",
+   "options": [
+    "-var on the CLI",
+    "terraform.tfvars",
+    "TF_VAR_x",
+    "The default in the variable block"
+   ],
+   "answer": 0,
+   "explain": "The repo's precedence list puts -var / -var-file highest.",
+   "wrong": {
+    "1": "terraform.tfvars is lower than CLI flags and auto.tfvars.",
+    "2": "Environment variables rank below tfvars files.",
+    "3": "Defaults are the lowest priority."
+   },
+   "hint": "Which is the most explicit source?"
+  },
+  {
+   "id": "q11",
+   "type": "mcq",
+   "kind": "debug",
+   "difficulty": 3,
+   "prompt": "A playbook always shows 'changed' for the task below, and the nginx reload handler fires every run. What is the best fix?",
+   "code": {
+    "lang": "yaml",
+    "code": "- name: Install nginx\n  ansible.builtin.shell: apt-get install -y nginx\n  notify: Reload nginx"
+   },
+   "options": [
+    "Add ignore_errors: true",
+    "Run the playbook less often",
+    "Use ansible.builtin.apt with state: present",
+    "Add become: false"
+   ],
+   "answer": 2,
+   "explain": "The apt module is idempotent and reports changed only when it installs something.",
+   "wrong": {
+    "0": "That hides failures but does not fix idempotency.",
+    "1": "This avoids the symptom, not the cause.",
+    "3": "Privilege escalation is unrelated."
+   },
+   "hint": "Which module knows the current package state?"
+  }
+ ],
+ "exercises": [
+  {
+   "id": "e1",
+   "title": "Trace init, plan, apply",
+   "difficulty": 1,
+   "kind": "concept",
+   "objective": "Explain what each command does.",
+   "concepts": [
+    "workflow"
+   ],
+   "statement": "Write one sentence for each of: `terraform init`, `terraform plan -out=tfplan`, `terraform apply tfplan`. State which one changes real infrastructure.",
+   "hints": [
+    "Which one only downloads plugins?",
+    "Which one can write a plan file?"
+   ],
+   "expected": "init prepares, plan previews, apply changes.",
+   "checklist": [
+    "I explained all three",
+    "I named apply as the one that changes infrastructure"
+   ],
+   "solution": [
+    {
+     "t": "md",
+     "text": "- `init`: downloads providers/modules and configures the backend.\n- `plan -out=tfplan`: computes and saves the diff without changing anything.\n- `apply tfplan`: executes exactly that saved plan and updates state (this is the one that changes infrastructure)."
+    }
+   ],
+   "explanation": "Saving the plan guarantees apply runs what was reviewed."
+  },
+  {
+   "id": "e2",
+   "title": "Convert count to for_each",
+   "difficulty": 2,
+   "kind": "code",
+   "objective": "Refactor for stable addresses.",
+   "concepts": [
+    "count",
+    "for_each",
+    "toset"
+   ],
+   "statement": "Rewrite so each bucket is keyed by its name instead of an index.",
+   "starter": {
+    "lang": "hcl",
+    "code": "resource \"aws_s3_bucket\" \"this\" {\n  count  = length(var.names)\n  bucket = \"acme-${var.names[count.index]}\"\n}"
+   },
+   "hints": [
+    "Convert the list into a set.",
+    "Use each.key."
+   ],
+   "expected": "A for_each resource using toset(var.names).",
+   "checklist": [
+    "I used toset",
+    "Names are keys, not indexes"
+   ],
+   "solution": [
+    {
+     "t": "code",
+     "lang": "hcl",
+     "code": "variable \"names\" {\n  type    = list(string)\n  default = [\"logs\", \"assets\", \"backups\"]\n}\n\nresource \"aws_s3_bucket\" \"this\" {\n  for_each = toset(var.names)\n  bucket   = \"acme-${each.key}\"\n}"
+    }
+   ],
+   "explanation": "toset removes order and duplicates; each key becomes the instance address.",
+   "extra": "What happens to existing state when you switch from count to for_each, and how would `terraform state mv` help?"
+  },
+  {
+   "id": "e3",
+   "title": "Debug a non-idempotent playbook",
+   "difficulty": 2,
+   "kind": "debug",
+   "objective": "Fix an Ansible task so reruns report no change.",
+   "concepts": [
+    "idempotency",
+    "modules"
+   ],
+   "statement": "The task below runs `useradd deploy` and fails on the second run. Rewrite it idempotently.",
+   "starter": {
+    "lang": "yaml",
+    "code": "- name: Create user\n  ansible.builtin.shell: useradd deploy"
+   },
+   "hints": [
+    "There is a module for users.",
+    "state: present"
+   ],
+   "expected": "The user module with state: present.",
+   "checklist": [
+    "Used ansible.builtin.user",
+    "Second run reports ok"
+   ],
+   "solution": [
+    {
+     "t": "code",
+     "lang": "yaml",
+     "code": "- name: Ensure deploy user exists\n  ansible.builtin.user:\n    name: deploy\n    shell: /bin/bash\n    state: present"
+    }
+   ],
+   "explanation": "Modules compare current and desired state.",
+   "extra": "How could `creates:` on the command module make a shell task safe to rerun?"
+  },
+  {
+   "id": "e4",
+   "title": "Design environments and secrets",
+   "difficulty": 3,
+   "kind": "design",
+   "objective": "Plan state and secret handling for three environments.",
+   "concepts": [
+    "backends",
+    "workspaces",
+    "vault"
+   ],
+   "statement": "You manage dev, staging and production for one app with Terraform and Ansible. Propose how to separate state, where credentials live, and how database passwords reach servers.",
+   "hints": [
+    "Recall the repo's warning about workspaces.",
+    "Where should the vault password live?"
+   ],
+   "expected": "Separate remote state per environment, scoped credentials, vault or a secrets manager for passwords.",
+   "checklist": [
+    "Separate state per env",
+    "No plain secrets in Git",
+    "Locking enabled",
+    "Ansible reads vault vars"
+   ],
+   "solution": [
+    {
+     "t": "md",
+     "text": "- **State:** one remote backend key per environment (for example `dev/`, `staging/`, `production/`), versioned, encrypted and locked. The repo prefers separate state over workspaces for production isolation.\n- **Credentials:** a separate cloud role per environment; no keys in Git.\n- **Passwords:** Terraform creates the database; Ansible reads `vault_` variables from an encrypted `group_vars/<env>/vault.yml`, and CI injects the vault password from a CI secret.\n- **Review:** plan output posted to the PR; apply only from the main branch."
+    }
+   ],
+   "explanation": "This combines state.md, vault.md and the repo's CI example."
+  }
+ ],
+ "interview": [
+  {
+   "id": "i1",
+   "level": 1,
+   "type": "conceptual",
+   "question": "What is Terraform state and why is remote state important?",
+   "hint": "Mapping and teamwork.",
+   "answer": "State maps configuration to real resources and records metadata. Local state is not shared and has no locking, so teams use remote backends (S3 with locking, GCS, Azure Blob, HCP Terraform) with encryption and versioning.",
+   "keyPoints": [
+    "Maps config to real IDs",
+    "Local has no locking",
+    "Remote enables sharing and locking",
+    "Contains sensitive data"
+   ],
+   "commonWrong": [
+    {
+     "answer": "State is just a cache you can delete",
+     "why": "Deleting it makes Terraform forget what it manages."
+    }
+   ],
+   "followups": [
+    {
+     "q": "How do you adopt an existing resource?",
+     "a": "Write the block and run terraform import."
+    }
+   ]
+  },
+  {
+   "id": "i2",
+   "level": 1,
+   "type": "conceptual",
+   "question": "What does idempotent mean in Ansible?",
+   "hint": "Run it twice.",
+   "answer": "Running a task repeatedly yields the same end state; modules only change what differs, reporting ok instead of changed.",
+   "keyPoints": [
+    "Same result each run",
+    "Module checks state",
+    "Avoid raw shell"
+   ],
+   "commonWrong": [
+    {
+     "answer": "It means the playbook never fails",
+     "why": "It means repeat runs are safe, not that errors never happen."
+    }
+   ],
+   "followups": [
+    {
+     "q": "How do you make a shell task idempotent?",
+     "a": "Use creates/removes or changed_when, or switch to a module."
+    }
+   ]
+  },
+  {
+   "id": "i3",
+   "level": 2,
+   "type": "conceptual",
+   "question": "count vs for_each?",
+   "hint": "Addressing.",
+   "answer": "count uses numeric indexes, so deleting a middle item shifts addresses; for_each keys by map key or set value, giving stable addresses. Use count for 0/1 toggles, for_each for collections.",
+   "keyPoints": [
+    "Index vs key",
+    "Stability",
+    "Conditional creation"
+   ],
+   "commonWrong": [
+    {
+     "answer": "count is deprecated",
+     "why": "It is fine for conditional resources."
+    }
+   ],
+   "followups": [
+    {
+     "q": "Can for_each take a list?",
+     "a": "Not directly; use toset or a map."
+    }
+   ]
+  },
+  {
+   "id": "i4",
+   "level": 3,
+   "type": "scenario",
+   "question": "Terraform and Ansible are both in your pipeline. How do they hand off?",
+   "hint": "Outputs to inventory.",
+   "answer": "Terraform provisions infrastructure and exposes outputs (IPs or tags); a dynamic or generated inventory feeds Ansible, which configures the hosts. Separate state per environment, plan on pull requests, apply on merge.",
+   "keyPoints": [
+    "Provision then configure",
+    "Outputs feed inventory",
+    "Separate state per env",
+    "Pipeline gates"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Use Terraform provisioners for everything",
+     "why": "They are discouraged; use Ansible or images for configuration."
+    }
+   ],
+   "followups": [
+    {
+     "q": "How do secrets get to hosts?",
+     "a": "Vault variables or a secrets manager, injected at run time."
+    }
+   ]
+  },
+  {
+   "id": "i5",
+   "level": 3,
+   "type": "debugging",
+   "question": "`terraform plan` wants to destroy and recreate resources after you refactored a module. Why and how do you fix it?",
+   "hint": "Addresses moved.",
+   "answer": "Resource addresses changed, so Terraform sees old ones as removed and new ones as added. Use `terraform state mv` (or a moved block in newer versions) so the existing object maps to the new address, then re-plan.",
+   "keyPoints": [
+    "Address change causes replace",
+    "state mv maps old to new",
+    "Re-plan to confirm no changes"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Apply anyway and restore from backup",
+     "why": "It may delete data."
+    }
+   ],
+   "followups": [
+    {
+     "q": "How do you verify the fix?",
+     "a": "A subsequent plan shows no changes."
+    }
+   ]
+  }
+ ],
+ "flashcards": [
+  {
+   "id": "f1",
+   "kind": "concept",
+   "front": "terraform plan vs apply",
+   "back": "Plan previews the diff and changes nothing; apply executes changes and updates state."
+  },
+  {
+   "id": "f2",
+   "kind": "definition",
+   "front": "Terraform state",
+   "back": "JSON mapping of configuration to real resources; keep it remote, locked, encrypted."
+  },
+  {
+   "id": "f3",
+   "kind": "concept",
+   "front": "count vs for_each",
+   "back": "count: numeric index; for_each: stable keys from map or set."
+  },
+  {
+   "id": "f4",
+   "kind": "definition",
+   "front": "Provider",
+   "back": "A plugin that lets Terraform manage a given API (AWS, Azure, Kubernetes ...)."
+  },
+  {
+   "id": "f5",
+   "kind": "concept",
+   "front": "Why commit .terraform.lock.hcl?",
+   "back": "Pins exact provider versions and checksums for reproducibility."
+  },
+  {
+   "id": "f6",
+   "kind": "concept",
+   "front": "OpenTofu vs Terraform",
+   "back": "OpenTofu is the MPL-licensed fork with the tofu CLI and the same state format."
+  },
+  {
+   "id": "f7",
+   "kind": "definition",
+   "front": "Idempotent",
+   "back": "Applying again does not change anything further."
+  },
+  {
+   "id": "f8",
+   "kind": "concept",
+   "front": "Ansible handler",
+   "back": "A task triggered by notify that runs once at the end of the play."
+  },
+  {
+   "id": "f9",
+   "kind": "concept",
+   "front": "Ansible highest precedence variable",
+   "back": "Extra vars passed with -e."
+  },
+  {
+   "id": "f10",
+   "kind": "concept",
+   "front": "Vault pattern",
+   "back": "Keep vault_-prefixed vars encrypted and reference them from plain variable files."
+  },
+  {
+   "id": "f11",
+   "kind": "concept",
+   "front": "Terraform vs Ansible",
+   "back": "Terraform provisions with state; Ansible configures statelessly over SSH."
+  }
+ ]
+}

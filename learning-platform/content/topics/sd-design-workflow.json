@@ -1,0 +1,1242 @@
+{
+  "id": "sd-design-workflow",
+  "summary": "A repeatable way to start any system design: clarify scope, write measurable requirements, estimate with exact arithmetic, choose components and state the trade-offs.",
+  "minutes": 35,
+  "tags": [
+    "system design",
+    "requirements",
+    "estimation",
+    "trade-offs",
+    "interview"
+  ],
+  "sources": [
+    {
+      "path": "SYSTEM_DESIGN/README.md",
+      "note": "Start here, learning path, repeatable design workflow, requirements and architecture sections"
+    },
+    {
+      "path": "SYSTEM_DESIGN/topics.md",
+      "note": "14-lecture course outline"
+    },
+    {
+      "path": "SYSTEM_DESIGN/docs/system-design-interview-template.md",
+      "note": "Worksheet: NFR table, estimation formulas, failure walk-through"
+    }
+  ],
+  "recap": {
+    "summary": "A good design follows a workflow: clarify scope, make non-functional requirements measurable, estimate peak load and storage, define APIs and data, then sketch, stress-test and justify the design. Numbers choose the components.",
+    "keyPoints": [
+      "Functional requirements say what; non-functional say how well, and must be measurable.",
+      "Average rps = requests per day / 86,400; size for peak = average x peak factor.",
+      "Storage = writes/s x bytes x retention x replicas.",
+      "Concurrency = requests/s x latency in seconds.",
+      "Bandwidth in bits: multiply bytes per second by 8.",
+      "Choose components from requirements and name what each costs.",
+      "Test the design against retries, timeouts, failures, hot keys and stale caches."
+    ],
+    "definitions": [
+      {
+        "term": "Functional requirement",
+        "meaning": "A behaviour the system must provide."
+      },
+      {
+        "term": "Non-functional requirement",
+        "meaning": "A quality target such as latency, availability, durability or security."
+      },
+      {
+        "term": "Peak factor",
+        "meaning": "The ratio of peak load to average load, an assumption you state and check."
+      },
+      {
+        "term": "Little's law",
+        "meaning": "Requests in flight equal arrival rate times average time in system."
+      }
+    ]
+  },
+  "sections": [
+    {
+      "id": "intro",
+      "kind": "intro",
+      "title": "What is a system design workflow?",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "**System design** is defining a system's architecture, components, interfaces, data and operational behaviour so that it meets explicit requirements. The repo puts it well: good design is not a list of technologies, it is a set of **justified trade-offs under known constraints**.\n\nBecause open-ended problems are easy to get lost in, `SYSTEM_DESIGN/README.md` gives a **repeatable workflow**, and `docs/system-design-interview-template.md` turns it into a worksheet. This lesson teaches the first half of that workflow: requirements, estimation, component choice and trade-offs."
+        },
+        {
+          "t": "diagram",
+          "title": "The seven-step workflow",
+          "direction": "LR",
+          "nodes": [
+            {
+              "id": "s1",
+              "label": "1 Clarify scope",
+              "detail": "Users, core use cases and explicit exclusions.",
+              "group": "frame"
+            },
+            {
+              "id": "s2",
+              "label": "2 Measurable NFRs",
+              "detail": "Traffic, latency, availability, consistency, durability, retention, privacy, cost.",
+              "group": "frame"
+            },
+            {
+              "id": "s3",
+              "label": "3 Estimate",
+              "detail": "Peak requests, storage growth, bandwidth and concurrency.",
+              "group": "frame"
+            },
+            {
+              "id": "s4",
+              "label": "4 APIs and data",
+              "detail": "Define APIs, events and the data model before drawing infrastructure.",
+              "group": "design"
+            },
+            {
+              "id": "s5",
+              "label": "5 Sketch flows",
+              "detail": "Request and data flows, including trust boundaries.",
+              "group": "design"
+            },
+            {
+              "id": "s6",
+              "label": "6 Bottlenecks",
+              "detail": "Find failure modes, then add scaling and resilience mechanisms.",
+              "group": "design"
+            },
+            {
+              "id": "s7",
+              "label": "7 Trade-offs",
+              "detail": "Close with trade-offs, observability, rollout and evolution.",
+              "group": "review"
+            }
+          ],
+          "edges": [
+            [
+              "s1",
+              "s2"
+            ],
+            [
+              "s2",
+              "s3"
+            ],
+            [
+              "s3",
+              "s4"
+            ],
+            [
+              "s4",
+              "s5"
+            ],
+            [
+              "s5",
+              "s6"
+            ],
+            [
+              "s6",
+              "s7"
+            ]
+          ],
+          "caption": "From the repo's 'A repeatable design workflow'."
+        }
+      ]
+    },
+    {
+      "id": "why",
+      "kind": "why",
+      "title": "Why it matters",
+      "level": "beginner",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "- **Most design failures are requirement failures.** Teams build a fast, scalable system for the wrong problem, or discover late that nobody agreed what 'fast' meant.\n- **Numbers prevent both over- and under-engineering.** If peak load is 1,700 requests per second, one well-sized service and a database may be enough; if it is 1,700,000, you need partitioning. Estimation tells you which world you are in.\n- **Interviews reward structure.** Interviewers watch how you clarify, quantify and justify, not whether you name the fashionable database."
+        }
+      ]
+    },
+    {
+      "id": "requirements",
+      "kind": "concepts",
+      "title": "Functional and non-functional requirements",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "A **functional requirement (FR)** says what the system should *do*. A **non-functional requirement (NFR)** says how well it must do it: performance, security, availability, usability. The repo's examples: 'users should be able to add products to their cart' is functional; 'respond within 2 seconds' and 'data is encrypted in transit' are non-functional."
+        },
+        {
+          "t": "compare",
+          "title": "Functional vs non-functional",
+          "columns": [
+            "Functional",
+            "Non-functional"
+          ],
+          "rows": [
+            {
+              "label": "Question it answers",
+              "cells": [
+                "What does the system do?",
+                "How well, how fast, how safely?"
+              ]
+            },
+            {
+              "label": "Example",
+              "cells": [
+                "A user can add a product to the cart",
+                "Cart reads have p99 latency under 300 ms at peak"
+              ]
+            },
+            {
+              "label": "How it is tested",
+              "cells": [
+                "Feature and acceptance tests",
+                "Load tests, failure drills, security reviews, SLOs"
+              ]
+            },
+            {
+              "label": "If it is vague",
+              "cells": [
+                "Scope creep",
+                "Nobody can tell whether the design succeeded"
+              ]
+            },
+            {
+              "label": "Drives",
+              "cells": [
+                "APIs and data model",
+                "Architecture: caching, replication, partitioning, queues"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "md",
+          "text": "The repo's workflow insists NFRs must be **measurable**. The interview template gives the table to fill in: availability, latency (p50/p95/p99), consistency, durability, recovery time and recovery point, data retention, and privacy and compliance, each with a target and a reason it matters."
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "text": "The repo's worked solution to the online-banking exercise lists NFRs such as 'User-friendly UI' and 'Fast and Efficient System' (README.md, Requirement Elicitation). These cannot be tested, which contradicts the repo's own advice to make non-functional requirements measurable. Exercise 3 asks you to rewrite them.",
+          "title": "Verify the notes: vague NFRs"
+        },
+        {
+          "t": "reveal",
+          "prompt": "Classify and sharpen: 'The checkout must be reliable.' Is it functional or non-functional, and how would you make it measurable?",
+          "hint": "Reliable means what, in numbers?",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "It is **non-functional**. A measurable version: 'Checkout availability is 99.95% over 30 days, a confirmed payment is never lost (durability), and an order submitted twice with the same idempotency key is charged once.' Each clause can now be tested or monitored."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "workflow",
+      "kind": "how",
+      "title": "Walking the workflow",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Follow the steps in order. The key discipline from the repo: **define APIs, events and data before drawing infrastructure**, then test the sketch against failure."
+        },
+        {
+          "t": "stepper",
+          "title": "Designing a feed service",
+          "diagram": {
+            "direction": "LR",
+            "nodes": [
+              {
+                "id": "client",
+                "label": "Client",
+                "detail": "Mobile or web app.",
+                "group": "edge"
+              },
+              {
+                "id": "lb",
+                "label": "Load balancer",
+                "detail": "Spreads traffic and removes unhealthy servers.",
+                "group": "edge"
+              },
+              {
+                "id": "svc",
+                "label": "Stateless service",
+                "detail": "Business logic; any instance can serve any request.",
+                "group": "core"
+              },
+              {
+                "id": "cache",
+                "label": "Cache",
+                "detail": "Serves hot reads without touching the database.",
+                "group": "core"
+              },
+              {
+                "id": "db",
+                "label": "Database",
+                "detail": "Source of truth.",
+                "group": "data"
+              },
+              {
+                "id": "q",
+                "label": "Queue",
+                "detail": "Buffers slow or optional work such as notifications.",
+                "group": "async"
+              },
+              {
+                "id": "worker",
+                "label": "Worker",
+                "detail": "Consumes queue messages asynchronously.",
+                "group": "async"
+              }
+            ],
+            "edges": [
+              [
+                "client",
+                "lb"
+              ],
+              [
+                "lb",
+                "svc"
+              ],
+              [
+                "svc",
+                "cache"
+              ],
+              [
+                "svc",
+                "db"
+              ],
+              [
+                "svc",
+                "q"
+              ],
+              [
+                "q",
+                "worker"
+              ]
+            ]
+          },
+          "steps": [
+            {
+              "title": "Clarify",
+              "text": "Users read a feed and post items. Out of scope for now: search and media transcoding.",
+              "highlight": [
+                "client"
+              ]
+            },
+            {
+              "title": "Measurable NFRs",
+              "text": "Feed read p99 under 300 ms, 99.9% availability, posts durable once acknowledged, eventual consistency of the feed is acceptable within seconds.",
+              "highlight": [
+                "svc"
+              ]
+            },
+            {
+              "title": "Estimate",
+              "text": "10M daily users give about 1,736 requests/second at peak (worked in the next section).",
+              "highlight": [
+                "lb",
+                "svc"
+              ]
+            },
+            {
+              "title": "APIs and data",
+              "text": "GET /feed, POST /posts with an idempotency key; entities user, post, follow. The source of truth is the database.",
+              "highlight": [
+                "svc",
+                "db"
+              ]
+            },
+            {
+              "title": "Sketch the flow",
+              "text": "Reads: client, load balancer, service, cache, database on a miss. Writes also publish an event for notifications.",
+              "highlight": [
+                "client",
+                "lb",
+                "svc",
+                "cache",
+                "db"
+              ]
+            },
+            {
+              "title": "Bottlenecks",
+              "text": "Reads dominate, so add the cache; notifications are slow, so move them behind a queue.",
+              "highlight": [
+                "cache",
+                "q",
+                "worker"
+              ]
+            },
+            {
+              "title": "Trade-offs",
+              "text": "Cache gives speed but stale reads; queue gives resilience but delay. State both and how you would monitor them.",
+              "highlight": [
+                "cache",
+                "q"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "estimation",
+      "kind": "concepts",
+      "title": "Back-of-the-envelope estimation",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Estimation answers 'roughly how big is this?' using round numbers and written assumptions. The repo lists the five formulas to use:\n\n- average requests/second = requests per day / 86,400\n- peak requests/second = average x peak factor\n- storage = writes/second x bytes per write x retention seconds x replicas\n- bandwidth = requests/second x average payload bytes\n- concurrency = requests/second x average request duration (seconds)\n\nThe last one is **Little's law**: the number of requests in flight equals arrival rate times time in the system."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "dau = 10_000_000            # daily active users (assumption)\nactions_per_user = 5         # per day (assumption)\nread_share = 0.9             # 90% reads, 10% writes (assumption)\npeak_factor = 3              # peak is 3x average (assumption)\npayload_bytes = 50_000       # 50 KB average response (assumption)\nrecord_bytes = 1_000         # 1 KB per stored record (assumption)\nreplicas = 3\nlatency_s = 0.2\n\nper_day = dau * actions_per_user\navg_rps = per_day / 86_400\npeak_rps = avg_rps * peak_factor\nwrites_per_day = per_day * (1 - read_share)\n\npeak_read_rps = peak_rps * read_share\nbandwidth_mbps = peak_read_rps * payload_bytes * 8 / 1_000_000\nstorage_tb_year = writes_per_day * 365 * record_bytes * replicas / 1e12\nconcurrent = peak_rps * latency_s\n\nprint(round(avg_rps, 1))          # 578.7\nprint(round(peak_rps, 1))         # 1736.1\nprint(round(bandwidth_mbps))      # 625\nprint(round(storage_tb_year, 3))  # 5.475\nprint(round(concurrent))          # 347",
+          "caption": "The repo's formulas applied to a 10M-user feed"
+        },
+        {
+          "t": "callout",
+          "tone": "tip",
+          "text": "Round aggressively (86,400 is about 100,000) and keep units explicit. The most common slips are bytes versus bits (multiply by 8 for network bandwidth) and using average instead of peak.",
+          "title": "Estimation hygiene"
+        },
+        {
+          "t": "reveal",
+          "prompt": "Why size for peak requests per second instead of the average?",
+          "hint": "When do users actually arrive?",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "Capacity must cover the busiest moment, not the day's mean. Sizing for the average of 579 req/s when peak is 1,736 req/s leaves you at one-third of the needed capacity during the busiest hours. The peak factor (3x here) is an assumption: state it and check it against real traffic if you have it."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "components",
+      "kind": "concepts",
+      "title": "Choosing components and stating trade-offs",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Choose a component because a requirement or a number demands it, then say what it costs. The repo's e-commerce solution picks microservices, load balancing, caching and a message queue; the interview template says to **compare at least two options** and say why the chosen one fits."
+        },
+        {
+          "t": "compare",
+          "title": "Requirement to component",
+          "columns": [
+            "Need",
+            "Candidate",
+            "Trade-off you must state"
+          ],
+          "rows": [
+            {
+              "label": "Many concurrent users",
+              "cells": [
+                "Load balancer + stateless services",
+                "Horizontal scale",
+                "Needs externalised session state; adds a hop"
+              ]
+            },
+            {
+              "label": "Read-heavy, hot data",
+              "cells": [
+                "Cache",
+                "Fast reads, less DB load",
+                "Stale data and an invalidation problem"
+              ]
+            },
+            {
+              "label": "Slow or optional work",
+              "cells": [
+                "Message queue + workers",
+                "Responsiveness, retries, isolation",
+                "Eventual completion; duplicate handling needed"
+              ]
+            },
+            {
+              "label": "Independent team deploys",
+              "cells": [
+                "Microservices",
+                "Independent scaling and deploys, fault isolation",
+                "Network calls, distributed data consistency, more operations"
+              ]
+            },
+            {
+              "label": "Small team, early product",
+              "cells": [
+                "Monolith",
+                "Simple to build, test and deploy",
+                "Scaling and release coupling later"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "tabs",
+          "tabs": [
+            {
+              "label": "Monolith",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "The repo describes a monolith as all components in one codebase deployed as one unit: **simple, easier to develop and test**. It is often the right start. The cost shows up when parts need to scale or release independently."
+                }
+              ]
+            },
+            {
+              "label": "Microservices",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "The repo lists scalability, independent deployment, technology diversity and fault isolation. Its worked answer claims an issue in one service will not affect the others. That holds only if calls between services have timeouts, retries and fallbacks; otherwise a slow dependency can drag its callers down."
+                }
+              ]
+            },
+            {
+              "label": "Event-driven",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "Components communicate through events for loose coupling and asynchronous work (repo). The costs are eventual consistency, ordering and duplicate delivery. These are covered in *Microservices, Event-Driven Architecture and Kafka*."
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "example",
+      "kind": "example",
+      "title": "Worked example: URL shortener numbers",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "A shortener must create short links and redirect them. Assumptions: **100 million new links per month**, **100 reads per write**, 500 bytes per record, 5 years of retention, 3 replicas, peak 3x average."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "new_per_month = 100_000_000\nread_write_ratio = 100\nrecord_bytes = 500\nyears = 5\nreplicas = 3\npeak_factor = 3\n\nwrites_per_s = new_per_month / (30 * 86_400)\nreads_per_s = writes_per_s * read_write_ratio\nrecords = new_per_month * 12 * years\nstorage_tb = records * record_bytes / 1e12\nstorage_tb_replicated = storage_tb * replicas\n\nprint(round(writes_per_s, 1))              # 38.6\nprint(round(reads_per_s))                  # 3858\nprint(round(reads_per_s * peak_factor))    # 11574\nprint(records)                             # 6000000000\nprint(storage_tb, storage_tb_replicated)   # 3.0 9.0",
+          "caption": "Estimate, then let the numbers pick the design"
+        },
+        {
+          "t": "md",
+          "text": "Reading the numbers: about 39 writes/s is trivial for one database; about 11,600 peak redirects/s is read-heavy and highly cacheable; 3 TB of raw data fits a modest sharded or large single store. So: a cache in front of the database for redirects, replicas for durability, and no need for exotic infrastructure at launch. This example is supplementary: it is not in the repo notes."
+        },
+        {
+          "t": "reveal",
+          "prompt": "The ratio is 100 reads per write. Which single component gives the biggest win, and what new problem does it create?",
+          "hint": "Think about which operation is repeated most often on the same keys.",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "A **cache** in front of the key-value lookup: popular links are served from memory and the database sees only misses. The new problem is **staleness and invalidation**: if a link is edited or deleted, cached copies must expire or be purged, which is why you state a TTL and what behaviour is acceptable."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mistakes",
+      "kind": "mistakes",
+      "title": "Common mistakes",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Typical slips: designing before requirements, vague NFRs, arithmetic with the wrong units, and naming technology instead of explaining trade-offs. The interactive list below covers each."
+        }
+      ]
+    },
+    {
+      "id": "best",
+      "kind": "best-practices",
+      "title": "Best practices",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Taken from the interview template's final review:\n\n- Make requirements measurable and write assumptions down.\n- Check that capacity estimates are **dimensionally correct** (units on every line).\n- Make APIs and data ownership clear before infrastructure.\n- Leave no unexplained component on the critical path.\n- Address consistency, failure, security and operations.\n- State the major trade-offs and the alternatives you rejected.\n- Walk the design through one normal request, one retry or duplicate, one dependency timeout and one failure."
+        }
+      ]
+    },
+    {
+      "id": "advanced",
+      "kind": "advanced",
+      "title": "Going deeper",
+      "level": "advanced",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "expand",
+          "title": "Top-down vs bottom-up",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "The repo contrasts two approaches. **Top-down** starts with the whole system and decomposes it (clear and structured, but dependent on an accurate initial view). **Bottom-up** builds basic components first and integrates them (early prototypes and flexibility, but integration complexity and possible inconsistencies). In interviews you normally go top-down, then deep-dive bottom-up on the riskiest piece."
+            }
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "Spend the deep dive on the riskiest requirement",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "The template's advice: use remaining time on the riskiest requirement rather than naming more technologies. Typical deep dives are partitioning, consistency, ranking, search, media delivery, stream processing, multi-region writes and cost. For each critical failure, state the **detection signal, user-visible behaviour, recovery mechanism and acceptable data loss**."
+            }
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "Where to practise",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "`SYSTEM_DESIGN/system-design-examples/README.md` catalogues 60 worked examples (I counted 60 directories). Copy the template, write requirements and estimates first, and only then open a SOLUTION.md."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "related",
+      "kind": "related",
+      "title": "Related topics",
+      "level": "beginner",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Next: *Scalability, Load Balancing and Caching* and *Microservices, Event-Driven Architecture and Kafka* take the components chosen here in depth. *Database Design* covers the data model step."
+        }
+      ]
+    }
+  ],
+  "mistakes": [
+    {
+      "id": "m1",
+      "title": "Starting with technology",
+      "wrong": "Open with 'I will use Kafka and Cassandra'.",
+      "why": "Without requirements and numbers there is no reason to prefer any component.",
+      "fix": "Clarify scope, set measurable NFRs and estimate first; justify each component by a number or requirement."
+    },
+    {
+      "id": "m2",
+      "title": "Vague non-functional requirements",
+      "wrong": "The system should be fast and reliable.",
+      "why": "Nobody can test or monitor 'fast'; designers cannot choose between options.",
+      "fix": "State targets: p99 under 300 ms, 99.9% availability, RPO of 0 for payments."
+    },
+    {
+      "id": "m3",
+      "title": "Sizing for average load",
+      "wrong": "579 average req/s is the capacity we need.",
+      "why": "Capacity must cover peak, which here is 3x average.",
+      "fix": "Apply a stated peak factor and check it against real traffic when available."
+    },
+    {
+      "id": "m4",
+      "title": "Unit errors in bandwidth",
+      "wrong": "2,000 req/s x 50 KB = 100 so we need 100 Mbps.",
+      "why": "That is 100 MB/s. Network links are quoted in bits: multiply by 8 for 800 Mbps.",
+      "fix": "Write units on every line and convert bytes to bits explicitly."
+    },
+    {
+      "id": "m5",
+      "title": "Microservices by default",
+      "wrong": "Microservices are always the better architecture.",
+      "why": "They add network calls, distributed data consistency and operations cost; a small team may be better served by a monolith.",
+      "fix": "Pick by team size, scaling needs and release independence, and state the cost."
+    }
+  ],
+  "quiz": [
+    {
+      "id": "q1",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "'The system should allow users to add products to their cart' is a functional requirement.",
+      "answer": true,
+      "explain": "It describes a behaviour the system provides, which is what functional requirements capture.",
+      "hint": "Does it say what the system does, or how well?"
+    },
+    {
+      "id": "q2",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "Which of these is a measurable non-functional requirement?",
+      "options": [
+        "Users can create an account",
+        "An admin can manage user accounts",
+        "Checkout p99 latency is under 500 ms at peak load",
+        "The interface should be intuitive"
+      ],
+      "answer": 2,
+      "explain": "It names a quality, a metric (p99), a threshold and a condition, so it can be load-tested and monitored.",
+      "wrong": {
+        "0": "That is a functional requirement.",
+        "1": "Also functional: a capability, not a quality.",
+        "3": "A quality, but not measurable as written."
+      },
+      "hint": "Look for a number and a condition."
+    },
+    {
+      "id": "q3",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 1,
+      "prompt": "What is the average requests per second for 50,000,000 requests per day, to the nearest whole number?",
+      "options": [
+        "58",
+        "579",
+        "5,787",
+        "50,000"
+      ],
+      "answer": 1,
+      "explain": "50,000,000 / 86,400 = 578.7, so about 579.",
+      "wrong": {
+        "0": "That is off by a factor of 10 (it would be 5 million per day).",
+        "2": "That is off by a factor of 10 the other way.",
+        "3": "That divides by 1,000 instead of 86,400."
+      },
+      "hint": "There are 86,400 seconds in a day."
+    },
+    {
+      "id": "q4",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 2,
+      "prompt": "Average traffic is 578.7 req/s and you assume a 3x peak factor. A read-only endpoint takes 0.2 seconds per request on average. About how many requests are in flight at peak?",
+      "options": [
+        "116",
+        "579",
+        "1,736",
+        "347"
+      ],
+      "answer": 3,
+      "explain": "Peak is 578.7 x 3 = 1,736 req/s. Concurrency = 1,736 x 0.2 = about 347.",
+      "wrong": {
+        "0": "That uses the average rate (578.7 x 0.2), not peak.",
+        "1": "That is the average rate, not concurrency.",
+        "2": "That is peak req/s, missing the multiplication by latency."
+      },
+      "hint": "Concurrency = rate x duration, at peak."
+    },
+    {
+      "id": "q5",
+      "type": "short",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "In the repo's formula, concurrency equals requests per second multiplied by what quantity?",
+      "accept": [
+        "duration",
+        "latency",
+        "response time",
+        "time in system"
+      ],
+      "modelAnswer": "The average request duration (latency) in seconds. This is Little's law.",
+      "explain": "Requests in flight = arrival rate x time each request spends in the system.",
+      "hint": "How long does each request stay in the system?"
+    },
+    {
+      "id": "q6",
+      "type": "multi",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "According to the repo's workflow, which of these happen before you draw infrastructure? Select all that apply.",
+      "options": [
+        "Clarify users, scope and exclusions",
+        "Make non-functional requirements measurable",
+        "Choose a specific database vendor",
+        "Estimate peak requests, storage and bandwidth"
+      ],
+      "answer": [
+        0,
+        1,
+        3
+      ],
+      "explain": "Steps 1 to 3 are scope, measurable NFRs and estimation; step 4 defines APIs and data, and only then infrastructure is sketched.",
+      "wrong": {
+        "2": "Vendor choice is a late detail that depends on the data model, access patterns and numbers."
+      },
+      "hint": "Which steps produce the numbers you need to choose components?"
+    },
+    {
+      "id": "q7",
+      "type": "mcq",
+      "kind": "code",
+      "difficulty": 2,
+      "prompt": "What does this print, in terabytes (1 TB = 10^12 bytes)?",
+      "code": {
+        "lang": "python",
+        "code": "writes_per_s = 100\nrecord_bytes = 1000\nretention_s = 365 * 86_400\nreplicas = 3\nprint(writes_per_s * record_bytes * retention_s * replicas / 1e12)"
+      },
+      "options": [
+        "9.4608",
+        "3.1536",
+        "94.608",
+        "0.94608"
+      ],
+      "answer": 0,
+      "explain": "100 x 1000 x 31,536,000 x 3 = 9,460,800,000,000 bytes = 9.4608 TB.",
+      "wrong": {
+        "1": "That omits the replication factor of 3.",
+        "2": "That is a factor of 10 too large.",
+        "3": "That is a factor of 10 too small."
+      },
+      "hint": "365 x 86,400 = 31,536,000 seconds."
+    },
+    {
+      "id": "q8",
+      "type": "mcq",
+      "kind": "debug",
+      "difficulty": 2,
+      "prompt": "This script claims the link needs 100 Mbps. What is wrong?",
+      "code": {
+        "lang": "python",
+        "code": "rps = 2000\npayload_kb = 50\nmbps = rps * payload_kb / 1000\nprint(mbps, 'Mbps')   # prints 100.0"
+      },
+      "options": [
+        "It should divide by 1,000,000",
+        "It should add the replication factor",
+        "It computed megabytes per second; multiply by 8 for megabits, giving 800 Mbps",
+        "payload_kb should be 500"
+      ],
+      "answer": 2,
+      "explain": "2,000 x 50 KB = 100,000 KB/s = 100 MB/s. Bandwidth is quoted in bits, so 100 x 8 = 800 Mbps.",
+      "wrong": {
+        "0": "Dividing by a million would make the value tiny and still ignore bits.",
+        "1": "Replication affects storage, not response bandwidth.",
+        "3": "The assumption of 50 KB is given; the bug is the unit conversion."
+      },
+      "hint": "Look at the units: bytes or bits?"
+    },
+    {
+      "id": "q9",
+      "type": "tf",
+      "kind": "scenario",
+      "difficulty": 2,
+      "prompt": "Sizing a service for the average requests per second is safe as long as the daily total is correct.",
+      "answer": false,
+      "explain": "Load is bursty. Capacity must handle the peak, which is average x peak factor.",
+      "hint": "What happens in the busiest hour?"
+    },
+    {
+      "id": "q10",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 3,
+      "prompt": "A stakeholder says 'search must be fast'. What is the best next step?",
+      "options": [
+        "Add a cache in front of search",
+        "Choose Elasticsearch",
+        "Turn it into a measurable target, such as p95 under 200 ms at 500 searches/second, and note why it matters",
+        "Mark it as out of scope"
+      ],
+      "answer": 2,
+      "explain": "Requirements must be measurable before components are chosen. The target then lets you judge options and test the result.",
+      "wrong": {
+        "0": "Adding a cache before knowing the target or load is premature.",
+        "1": "Picking a product before requirements reverses the workflow.",
+        "3": "Dropping a stated need without discussion fails the stakeholder."
+      },
+      "hint": "Which workflow step is being skipped?"
+    },
+    {
+      "id": "q11",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 3,
+      "prompt": "In the repo's description, the top-down approach starts from the whole system and decomposes it, and its main challenge is dependence on the accuracy of the initial high-level understanding.",
+      "answer": true,
+      "explain": "That matches the repo's Top-Down Approach section; the bottom-up approach instead risks integration complexity.",
+      "hint": "Think about where each approach begins."
+    }
+  ],
+  "exercises": [
+    {
+      "id": "e1",
+      "title": "Sort and sharpen requirements",
+      "difficulty": 1,
+      "kind": "concept",
+      "objective": "Separate functional from non-functional requirements and make the latter measurable.",
+      "concepts": [
+        "functional",
+        "non-functional",
+        "measurable targets"
+      ],
+      "statement": "Classify each as functional (F) or non-functional (N), and rewrite every N as a measurable target:\n\n1. Users can reset their password by email.\n2. The site must load quickly.\n3. Orders must never be lost once confirmed.\n4. An admin can refund an order.\n5. The service must be available.",
+      "hints": [
+        "Ask: does it describe a behaviour, or a quality of a behaviour?",
+        "A measurable target has a metric, a number and a condition or window.",
+        "'Never lost' is durability: think about recovery point."
+      ],
+      "expected": "F: 1 and 4. N: 2, 3 and 5, each rewritten with numbers.",
+      "checklist": [
+        "I classified all five",
+        "Each N has a metric and a number",
+        "I stated a time window or load condition where relevant"
+      ],
+      "solution": [
+        {
+          "t": "md",
+          "text": "- 1 **F**, 4 **F**.\n- 2 **N** -> 'p95 page load under 2 s on a 4G connection at 1,000 concurrent users.'\n- 3 **N** (durability) -> 'A confirmed order survives the loss of one node or zone: recovery point 0, replicated to 3 nodes before acknowledgement.'\n- 5 **N** (availability) -> '99.9% of requests succeed over a rolling 30 days (43.2 minutes of allowed downtime).'"
+        }
+      ],
+      "explanation": "Functional items name an action; non-functional ones describe quality. Measurable wording lets you design, test and monitor.",
+      "extra": "For item 3, what trade-off does acknowledging only after three writes introduce for latency?"
+    },
+    {
+      "id": "e2",
+      "title": "Estimate a photo upload service",
+      "difficulty": 2,
+      "kind": "code",
+      "objective": "Apply the repo's formulas with explicit assumptions and units.",
+      "concepts": [
+        "estimation",
+        "peak factor",
+        "bandwidth",
+        "storage"
+      ],
+      "statement": "5 million daily users each upload **1 photo per day** (average 2 MB). Assume a peak factor of 5, 365 days of retention and 3 replicas. Compute: (a) average and peak uploads per second, (b) peak ingest bandwidth in Mbps, (c) storage added per day in TB, (d) raw and replicated storage after one year in PB.",
+      "starter": {
+        "lang": "python",
+        "code": "users = 5_000_000\nuploads_per_user = 1\nphoto_mb = 2\npeak_factor = 5\nreplicas = 3\n# compute avg_ups, peak_ups, peak_mbps, tb_per_day, pb_year_raw, pb_year_replicated\n"
+      },
+      "hints": [
+        "Uploads per second = uploads per day / 86,400.",
+        "Mbps = MB/s x 8.",
+        "1 PB = 1,000 TB = 10^15 bytes."
+      ],
+      "expected": "57.9 and 289.4 uploads/s; about 4,630 Mbps; 10 TB/day; 3.65 PB raw; 10.95 PB replicated.",
+      "checklist": [
+        "Peak, not average, drives bandwidth",
+        "I converted MB to megabits",
+        "I applied replication to storage only"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "users = 5_000_000\nuploads_per_user = 1\nphoto_mb = 2\npeak_factor = 5\nreplicas = 3\n\nper_day = users * uploads_per_user\navg_ups = per_day / 86_400\npeak_ups = avg_ups * peak_factor\npeak_mbps = peak_ups * photo_mb * 8\ntb_per_day = per_day * photo_mb / 1_000_000          # MB -> TB\npb_year_raw = tb_per_day * 365 / 1000\npb_year_replicated = pb_year_raw * replicas\n\nprint(round(avg_ups, 1), round(peak_ups, 1))   # 57.9 289.4\nprint(round(peak_mbps))                        # 4630\nprint(tb_per_day)                              # 10.0\nprint(round(pb_year_raw, 2), round(pb_year_replicated, 2))  # 3.65 10.95"
+        }
+      ],
+      "explanation": "Average load tells you nothing about the ingest link; peak does. Replication multiplies stored bytes but not ingress from clients.",
+      "extra": "If photos are served back 20 times each, what is the peak egress bandwidth, and what component would you add?"
+    },
+    {
+      "id": "e3",
+      "title": "Rewrite the banking requirements",
+      "difficulty": 2,
+      "kind": "scenario",
+      "objective": "Critique a published solution and make its NFRs testable.",
+      "concepts": [
+        "requirements",
+        "NFRs",
+        "critique"
+      ],
+      "statement": "The repo's solution to the online-banking elicitation exercise lists these non-functional requirements: 'Security of Data and Users', 'User-friendly UI', 'Fast and Efficient System'. Rewrite them as measurable requirements (at least four) with a target and a reason each matters, using the NFR table from the interview template (availability, latency, consistency, durability, RTO/RPO, retention, privacy).",
+      "hints": [
+        "Money movement needs strong consistency: which operations must be atomic?",
+        "Pick a latency percentile and a load level.",
+        "Durability for ledger writes is about recovery point."
+      ],
+      "expected": "A table of at least four measurable NFRs with targets and reasons.",
+      "checklist": [
+        "Each row has a number or a precise rule",
+        "At least one row covers consistency or durability",
+        "At least one row covers security or privacy"
+      ],
+      "solution": [
+        {
+          "t": "md",
+          "text": "| Quality | Target | Why it matters |\n| --- | --- | --- |\n| Availability | 99.95% of requests succeed over 30 days | Customers need access to balances and transfers |\n| Latency | Balance read p99 under 300 ms; transfer p99 under 1 s at 500 req/s | Slow banking feels broken and causes retries |\n| Consistency | A transfer debits and credits atomically; balance reads after a confirmed transfer show it | Money must not be created or lost |\n| Durability | Recovery point 0 for ledger writes; recovery time under 15 min | Lost transactions are unacceptable |\n| Security / privacy | TLS 1.2 or higher in transit, encryption at rest, access logged and auditable | Regulation and trust |"
+        }
+      ],
+      "explanation": "A requirement is useful when it can fail a test. Note this solution is mine, not from the repo; the numbers are illustrative assumptions you would negotiate with stakeholders.",
+      "extra": "Which of these rows conflicts most with low latency, and what would you trade?"
+    },
+    {
+      "id": "e4",
+      "title": "Design a URL shortener end to end",
+      "difficulty": 3,
+      "kind": "design",
+      "objective": "Run the whole workflow on a new problem and state trade-offs.",
+      "concepts": [
+        "workflow",
+        "estimation",
+        "components",
+        "trade-offs"
+      ],
+      "statement": "Using the interview template, design a URL shortener for 100 million new links/month, 100 reads per write, 5 years of retention. Produce: core use cases, measurable NFRs, estimates (writes/s, peak reads/s, storage with 3 replicas), the API, the high-level components and two trade-offs you would call out (with a rejected alternative for each).",
+      "hints": [
+        "Reads dominate by 100x, so what protects the database?",
+        "Short code generation: counter, hash or random? Each has a collision or coordination cost.",
+        "State the consistency you accept for a newly created link."
+      ],
+      "expected": "Numbers close to 38.6 writes/s, 11,574 peak reads/s, 6 billion records, 9 TB replicated; a cache-fronted key-value design with justified trade-offs.",
+      "checklist": [
+        "NFRs are measurable",
+        "Estimates show units and assumptions",
+        "Each component is justified by a number or requirement",
+        "I named two trade-offs with an alternative rejected"
+      ],
+      "solution": [
+        {
+          "t": "md",
+          "text": "**Use cases:** create short link, redirect, (optionally) expire or delete. **NFRs:** redirect p99 under 100 ms, 99.95% availability, no two links share a code, created links durable.\n\n**Estimates:** 38.6 writes/s; 3,858 average and about 11,574 peak reads/s; 6 billion records x 500 B = 3 TB, 9 TB with 3 replicas.\n\n**API:** `POST /links {url} -> {code}`; `GET /{code} -> 301/302 redirect`.\n\n**Components:** load balancer, stateless redirect service, cache (hot codes), key-value or relational store keyed by code, a code generator.\n\n**Trade-offs:** (1) *Cache vs always-fresh reads*: accept brief staleness on delete with a TTL; rejected: no cache, which would put about 11,600 reads/s on the database. (2) *Code generation*: random 7-character base62 with a uniqueness check on insert, versus a global counter; the counter is predictable and needs coordination at scale."
+        }
+      ],
+      "explanation": "The numbers show a read-heavy, small-data system; the design follows from that rather than from technology preference. This reference design is supplementary and one valid answer among several.",
+      "extra": "How does the design change if links must be editable and the edit must be visible everywhere within a second?"
+    }
+  ],
+  "interview": [
+    {
+      "id": "i1",
+      "level": 1,
+      "type": "conceptual",
+      "question": "What is the difference between functional and non-functional requirements? Give examples.",
+      "hint": "What versus how well.",
+      "answer": "**Functional** requirements describe what the system does (a user can add an item to a cart). **Non-functional** requirements describe qualities: performance, availability, security, durability, consistency (checkout p99 under 500 ms; payments are never lost). NFRs drive architecture, so make them measurable.",
+      "keyPoints": [
+        "Functional = behaviour",
+        "Non-functional = quality attributes",
+        "NFRs should be measurable",
+        "NFRs shape component choice"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Non-functional requirements are optional extras.",
+          "why": "They often decide whether the system is usable; an unavailable or slow system fails regardless of features."
+        }
+      ],
+      "followups": [
+        {
+          "q": "Give a measurable availability requirement.",
+          "a": "99.9% of requests succeed over 30 days, which allows 43.2 minutes of downtime."
+        },
+        {
+          "q": "Which NFR most often conflicts with low latency?",
+          "a": "Strong consistency or durability across regions: waiting for more replicas to acknowledge adds latency."
+        }
+      ]
+    },
+    {
+      "id": "i2",
+      "level": 1,
+      "type": "scenario",
+      "question": "You are given 'design a chat app' in 45 minutes. How do you start?",
+      "hint": "Do not draw boxes yet.",
+      "answer": "Clarify scope (1:1 or groups, media, delivery receipts, history), state out-of-scope items, then set NFRs (latency, availability, ordering, retention). Estimate users, messages per second, storage and connections. Define APIs and the data model, sketch the critical path, then test it against failures and deep-dive the riskiest part, ending with trade-offs.",
+      "keyPoints": [
+        "Clarify scope and exclusions",
+        "Measurable NFRs",
+        "Estimate scale",
+        "APIs and data before infrastructure",
+        "Deep dive and trade-offs"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Immediately draw load balancer, services and a database.",
+          "why": "Without requirements and numbers you cannot justify any component, and may solve the wrong problem."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How do you use the clock?",
+          "a": "Roughly: a few minutes on requirements and estimates, the high-level design next, and most of the remainder on the riskiest deep dive, leaving time for trade-offs."
+        }
+      ]
+    },
+    {
+      "id": "i3",
+      "level": 2,
+      "type": "coding",
+      "question": "10 million daily active users, 5 actions each per day, 90% reads. Estimate average and peak requests per second and one year of storage for 1 KB writes with 3 replicas.",
+      "hint": "86,400 seconds per day; state your peak factor.",
+      "answer": "Per day: 50M requests. Average: 50,000,000 / 86,400 = about 579 req/s. With a peak factor of 3, about 1,736 req/s. Writes: 10% of 50M = 5M/day. Storage: 5M x 365 x 1 KB x 3 = 5.475 TB per year. I would state that the peak factor and read share are assumptions.",
+      "keyPoints": [
+        "Divide daily by 86,400",
+        "Apply a stated peak factor",
+        "Storage = writes x size x retention x replicas",
+        "Write units and assumptions"
+      ],
+      "commonWrong": [
+        {
+          "answer": "About 50 requests per second.",
+          "why": "That divides by 1,000,000 instead of 86,400, understating load by an order of magnitude."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What if 80% of users are active in the same two hours?",
+          "a": "The peak factor becomes much larger than 3 (about 10x if 80% of traffic lands in 2 of 24 hours), so recompute: 579 x 9.6 = about 5,556 req/s."
+        }
+      ]
+    },
+    {
+      "id": "i4",
+      "level": 2,
+      "type": "conceptual",
+      "question": "Monolith or microservices for a new product with a team of six? Justify.",
+      "hint": "Team size, scale needs, independence.",
+      "answer": "Start with a well-structured monolith: simpler to build, test and deploy, and no distributed data problems. Move to microservices when parts need independent scaling, release cadence or fault isolation, and the team can run the extra operational load (network failures, tracing, data consistency across services). I would keep clean module boundaries now so extraction is possible later.",
+      "keyPoints": [
+        "Monolith is simple and fast to start",
+        "Microservices add network and consistency costs",
+        "Decide by team, scale and release independence",
+        "Preserve module boundaries"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Microservices, because they scale better.",
+          "why": "They scale parts independently, but add complexity; scaling needs must justify the cost."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What signals tell you it is time to split?",
+          "a": "Teams blocking each other's deploys, one component needing very different scaling, or a failure in one area repeatedly taking down others."
+        }
+      ]
+    },
+    {
+      "id": "i5",
+      "level": 3,
+      "type": "scenario",
+      "question": "Product wants strongly consistent reads everywhere, p99 under 50 ms and multi-region active-active writes. How do you respond?",
+      "hint": "These pull in different directions.",
+      "answer": "Surface the conflict with numbers. Strong consistency across regions requires cross-region coordination whose round trips are tens to hundreds of milliseconds, which collides with a 50 ms p99. Ask which data truly needs strong consistency (money, inventory) and which tolerates eventual consistency (feeds, counters). Propose per-data-class choices: strong consistency within a region for critical data with one write region, and replicated eventual reads elsewhere, and state the cost of each.",
+      "keyPoints": [
+        "Identify conflicting NFRs",
+        "Quantify with latency numbers",
+        "Split data by consistency need",
+        "Present options and costs, then let stakeholders choose"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Pick a distributed database that claims to support all three.",
+          "why": "Physics and the consistency-latency trade-off remain; product marketing does not remove them."
+        }
+      ],
+      "followups": [
+        {
+          "q": "Which data would you keep strongly consistent?",
+          "a": "Balances, inventory counts and uniqueness constraints; things where a stale or conflicting read causes real loss."
+        },
+        {
+          "q": "How would you validate the p99 target?",
+          "a": "Load test with realistic traffic and track p99 as an SLO with a burn-rate alert."
+        }
+      ]
+    },
+    {
+      "id": "i6",
+      "level": 3,
+      "type": "debugging",
+      "question": "A teammate's design review says 'we need a 100 Mbps link' for 2,000 req/s of 50 KB responses. Spot the problem and fix it.",
+      "hint": "Units and peak.",
+      "answer": "2,000 x 50 KB = 100,000 KB/s = 100 MB/s, which is 800 Mbps, not 100. The figure is megabytes per second; network links are rated in bits. Also check whether 2,000 req/s is the peak or the average: size for peak, and leave headroom (for example 30 to 40%), so the real requirement is higher than 800 Mbps.",
+      "keyPoints": [
+        "Convert bytes to bits (x8)",
+        "Use peak not average",
+        "Add headroom",
+        "Write units on every line"
+      ],
+      "commonWrong": [
+        {
+          "answer": "It is fine; 100 is the answer.",
+          "why": "It mixes megabytes and megabits and understates the link by 8x."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How would a CDN change this?",
+          "a": "A CDN serves cacheable responses from the edge, cutting origin egress; you would estimate the cache hit ratio and size origin bandwidth for the misses."
+        }
+      ]
+    }
+  ],
+  "flashcards": [
+    {
+      "id": "f1",
+      "kind": "definition",
+      "front": "Functional requirement",
+      "back": "What the system should do, such as 'a user can add a product to the cart'."
+    },
+    {
+      "id": "f2",
+      "kind": "definition",
+      "front": "Non-functional requirement",
+      "back": "A quality the system must have: performance, availability, security, durability, consistency. It should be measurable."
+    },
+    {
+      "id": "f3",
+      "kind": "concept",
+      "front": "Average requests per second",
+      "back": "Requests per day / 86,400. Example: 50,000,000 / 86,400 = about 579."
+    },
+    {
+      "id": "f4",
+      "kind": "concept",
+      "front": "Peak requests per second",
+      "back": "Average x peak factor (an explicit assumption, such as 3)."
+    },
+    {
+      "id": "f5",
+      "kind": "concept",
+      "front": "Storage formula",
+      "back": "Writes/s x bytes per write x retention seconds x replicas."
+    },
+    {
+      "id": "f6",
+      "kind": "concept",
+      "front": "Concurrency (Little's law)",
+      "back": "Requests/s x average request duration in seconds."
+    },
+    {
+      "id": "f7",
+      "kind": "concept",
+      "front": "Bandwidth units trap",
+      "back": "Requests/s x bytes gives bytes per second. Multiply by 8 for bits per second (Mbps)."
+    },
+    {
+      "id": "f8",
+      "kind": "concept",
+      "front": "The repo's seven design steps",
+      "back": "Clarify scope; measurable NFRs; estimate; APIs/events/data; sketch flows; bottlenecks and failures; trade-offs, observability, evolution."
+    },
+    {
+      "id": "f9",
+      "kind": "concept",
+      "front": "How to judge a design on failure",
+      "back": "For each critical failure state the detection signal, user-visible behaviour, recovery mechanism and acceptable data loss."
+    },
+    {
+      "id": "f10",
+      "kind": "concept",
+      "front": "Top-down vs bottom-up",
+      "back": "Top-down decomposes from the whole system; bottom-up builds components then integrates. Top-down relies on a correct initial view; bottom-up risks integration problems."
+    }
+  ]
+}

@@ -1,0 +1,1536 @@
+{
+ "id": "cloud-security",
+ "summary": "How to secure cloud systems: least-privilege IAM, threat modeling, secrets and encryption, network and application security, supply chain, incident response and compliance.",
+ "minutes": 50,
+ "tags": [
+  "security",
+  "iam",
+  "secrets",
+  "encryption",
+  "stride",
+  "incident response",
+  "devsecops"
+ ],
+ "sources": [
+  {
+   "path": "Cloud-Learnings/14-security/README.md",
+   "note": "Security domains and shared responsibility"
+  },
+  {
+   "path": "Cloud-Learnings/14-security/iam-least-privilege.md",
+   "note": "Least privilege, boundaries, SCPs"
+  },
+  {
+   "path": "Cloud-Learnings/14-security/secrets-management.md",
+   "note": "Secrets manager, CI scanning, anti-patterns"
+  },
+  {
+   "path": "Cloud-Learnings/14-security/encryption.md",
+   "note": "Envelope encryption and KMS"
+  },
+  {
+   "path": "Cloud-Learnings/14-security/network-security.md",
+   "note": "VPC tiers and security groups"
+  },
+  {
+   "path": "Cloud-Learnings/14-security/application-security.md",
+   "note": "SAST, DAST, dependency audit"
+  },
+  {
+   "path": "Cloud-Learnings/14-security/supply-chain-security.md",
+   "note": "SLSA, cosign, SBOM"
+  },
+  {
+   "path": "Cloud-Learnings/14-security/threat-modeling.md",
+   "note": "STRIDE and process"
+  },
+  {
+   "path": "Cloud-Learnings/14-security/vulnerability-management.md",
+   "note": "CVE prioritisation"
+  },
+  {
+   "path": "Cloud-Learnings/14-security/incident-response.md",
+   "note": "IR lifecycle and severity"
+  },
+  {
+   "path": "Cloud-Learnings/14-security/compliance.md",
+   "note": "Frameworks overview"
+  },
+  {
+   "path": "Cloud-Learnings/14-security/security-checklist.md",
+   "note": "Pre-launch checklist"
+  },
+  {
+   "path": "SYSTEM_DESIGN/README.md",
+   "note": "DevSecOps in System Design section"
+  }
+ ],
+ "recap": {
+  "summary": "Cloud security layers least privilege, secrets management, encryption, network segmentation, application and supply chain checks, and a practiced incident response plan. Threat model early and automate what you can.",
+  "keyPoints": [
+   "Provider secures the cloud; you secure what you put in it.",
+   "Least privilege: roles, scoped policies, boundaries and SCPs as ceilings.",
+   "STRIDE gives six threat categories to apply at trust boundaries.",
+   "Secrets belong in a manager with rotation and short-lived caches.",
+   "Envelope encryption keeps the master key in KMS.",
+   "Chain security groups; keep apps and databases private.",
+   "Sign artifacts, keep an SBOM, scan and prioritise CVEs with CVSS plus EPSS.",
+   "Incident response: contain first, preserve evidence, review afterwards."
+  ],
+  "definitions": [
+   {
+    "term": "Trust boundary",
+    "meaning": "A line where data crosses between different privilege or trust levels."
+   },
+   {
+    "term": "Envelope encryption",
+    "meaning": "Encrypting data with a data key that is itself encrypted by a master key."
+   },
+   {
+    "term": "SBOM",
+    "meaning": "A software bill of materials listing the components in an artifact."
+   },
+   {
+    "term": "STRIDE",
+    "meaning": "A threat classification: Spoofing, Tampering, Repudiation, Information disclosure, DoS, Elevation of privilege."
+   }
+  ]
+ },
+ "sections": [
+  {
+   "id": "intro",
+   "kind": "intro",
+   "title": "What cloud security covers",
+   "level": "beginner",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Security is a baseline, not a feature. The repo's security notes split it into ten domains: identity and access, network, secrets, encryption, vulnerability management, application security, threat modeling, compliance, incident response and supply chain. A useful first idea is the **shared responsibility model**: the provider secures the cloud itself; you secure what you put in it."
+    },
+    {
+     "t": "compare",
+     "title": "Who is responsible?",
+     "columns": [
+      "Provider",
+      "You"
+     ],
+     "rows": [
+      {
+       "label": "Physical hardware, hypervisor",
+       "cells": [
+        "Yes",
+        "No"
+       ]
+      },
+      {
+       "label": "Managed service (for example RDS)",
+       "cells": [
+        "The service",
+        "Configuration, data and access"
+       ]
+      },
+      {
+       "label": "VM operating system (EC2)",
+       "cells": [
+        "No",
+        "Patching and hardening"
+       ]
+      },
+      {
+       "label": "Application code",
+       "cells": [
+        "No",
+        "Yes"
+       ]
+      },
+      {
+       "label": "IAM / access policies",
+       "cells": [
+        "No",
+        "Yes"
+       ]
+      },
+      {
+       "label": "Network configuration",
+       "cells": [
+        "Shared",
+        "Shared"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "callout",
+     "tone": "note",
+     "title": "How to read this lesson",
+     "text": "Sections marked *repo* follow `Cloud-Learnings/14-security` and the DevSecOps section of `SYSTEM_DESIGN/README.md`. Sections marked *supplement* add background. All secrets in examples are placeholders; never paste real credentials into code, chats or notes."
+    }
+   ]
+  },
+  {
+   "id": "why",
+   "kind": "why",
+   "title": "Why it matters",
+   "level": "beginner",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Most cloud breaches come from ordinary mistakes: an over-permissioned role, a leaked key in Git, a public bucket, an unpatched dependency. These are cheap to prevent early and expensive to fix after an incident.\n\n- **Interviews:** least privilege, STRIDE, secret rotation, envelope encryption and incident response steps are standard questions.\n- **Compliance:** customers and regulators ask for evidence of these controls.\n- **Blast radius:** layered controls mean one mistake is not a full compromise."
+    }
+   ]
+  },
+  {
+   "id": "iam",
+   "kind": "concepts",
+   "title": "Identity and least privilege",
+   "level": "beginner",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "**Least privilege** means granting only the permissions needed for a task. The repo's principles: start with zero access, prefer roles over users, no shared credentials, use temporary credentials, and audit continuously. Controls stack: an identity policy grants, a **permission boundary** caps a role, and an **SCP** caps a whole account. All must allow the action."
+    },
+    {
+     "t": "code",
+     "lang": "json",
+     "code": "{\n  \"Version\": \"2012-10-17\",\n  \"Statement\": [\n    {\n      \"Sid\": \"ReadOneSecret\",\n      \"Effect\": \"Allow\",\n      \"Action\": [\n        \"secretsmanager:GetSecretValue\"\n      ],\n      \"Resource\": \"arn:aws:secretsmanager:us-east-1:123456789012:secret:prod/my-app/db-credentials-*\"\n    }\n  ]\n}",
+     "caption": "A scoped policy: one action on one secret (the trailing -* matches the random suffix Secrets Manager adds to the ARN)"
+    },
+    {
+     "t": "compare",
+     "title": "Layers of permission control",
+     "columns": [
+      "Identity policy",
+      "Permission boundary",
+      "SCP"
+     ],
+     "rows": [
+      {
+       "label": "Scope",
+       "cells": [
+        "One user or role",
+        "One user or role",
+        "Account or OU"
+       ]
+      },
+      {
+       "label": "Grants permissions?",
+       "cells": [
+        "Yes",
+        "No: only a ceiling",
+        "No: only a ceiling"
+       ]
+      },
+      {
+       "label": "Typical use",
+       "cells": [
+        "Give an app what it needs",
+        "Let developers create roles safely",
+        "Block regions, leaving the org, disabling CloudTrail"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "reveal",
+     "prompt": "A role has an identity policy allowing `s3:*`, but an SCP denies `s3:DeleteBucket`. Can the role delete a bucket?",
+     "hint": "Which wins, allow or explicit deny?",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "No. An explicit deny in an SCP overrides allows, and SCPs are ANDed with identity policies. This is why SCPs are used for organisation-wide guardrails."
+      }
+     ]
+    },
+    {
+     "t": "callout",
+     "tone": "warn",
+     "title": "Check the repo note: Access Analyzer type",
+     "text": "The IAM note creates an analyzer with `--type ACCOUNT` and comments that it 'finds unused permissions'. As I understand AWS's documentation, an `ACCOUNT` analyzer reports external access, and unused-access analyzers are a separate analyzer type. I could not run AWS commands here, so verify this in the current IAM Access Analyzer docs before relying on the comment."
+    }
+   ]
+  },
+  {
+   "id": "threat",
+   "kind": "how",
+   "title": "Threat modeling with STRIDE",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Threat modeling finds problems **during design**, when fixes are cheap. Draw the components and data flows, mark **trust boundaries** (where data crosses privilege levels), and ask STRIDE questions at each crossing."
+    },
+    {
+     "t": "compare",
+     "title": "STRIDE",
+     "columns": [
+      "Violates",
+      "Example (repo)"
+     ],
+     "rows": [
+      {
+       "label": "Spoofing",
+       "cells": [
+        "Authentication",
+        "Stolen JWT used to call the API as admin"
+       ]
+      },
+      {
+       "label": "Tampering",
+       "cells": [
+        "Integrity",
+        "Order total altered in transit"
+       ]
+      },
+      {
+       "label": "Repudiation",
+       "cells": [
+        "Non-repudiation",
+        "User denies placing an order"
+       ]
+      },
+      {
+       "label": "Information disclosure",
+       "cells": [
+        "Confidentiality",
+        "Leaked S3 bucket with PII"
+       ]
+      },
+      {
+       "label": "Denial of service",
+       "cells": [
+        "Availability",
+        "Request flood exhausts connections"
+       ]
+      },
+      {
+       "label": "Elevation of privilege",
+       "cells": [
+        "Authorization",
+        "SSRF reads EC2 metadata and gets IAM credentials"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "stepper",
+     "title": "Threat modeling process",
+     "diagram": {
+      "direction": "LR",
+      "nodes": [
+       {
+        "id": "dec",
+        "label": "Decompose",
+        "detail": "List components and draw a data flow diagram with trust boundaries.",
+        "group": "design"
+       },
+       {
+        "id": "id",
+        "label": "Identify",
+        "detail": "Apply STRIDE to each component and boundary crossing.",
+        "group": "design"
+       },
+       {
+        "id": "rate",
+        "label": "Rate",
+        "detail": "Likelihood times impact (DREAD or CVSS).",
+        "group": "risk"
+       },
+       {
+        "id": "mit",
+        "label": "Mitigate",
+        "detail": "Authentication, encryption, validation, monitoring.",
+        "group": "control"
+       },
+       {
+        "id": "val",
+        "label": "Validate",
+        "detail": "Review and track in an issue tracker.",
+        "group": "control"
+       }
+      ],
+      "edges": [
+       [
+        "dec",
+        "id"
+       ],
+       [
+        "id",
+        "rate"
+       ],
+       [
+        "rate",
+        "mit"
+       ],
+       [
+        "mit",
+        "val"
+       ]
+      ]
+     },
+     "steps": [
+      {
+       "title": "Decompose",
+       "text": "Identify components, data stores, external entities and trust boundaries.",
+       "highlight": [
+        "dec"
+       ]
+      },
+      {
+       "title": "Identify",
+       "text": "For each boundary crossing ask what could go wrong using STRIDE.",
+       "highlight": [
+        "id"
+       ]
+      },
+      {
+       "title": "Rate",
+       "text": "Prioritise by risk so you fix the worst first.",
+       "highlight": [
+        "rate"
+       ]
+      },
+      {
+       "title": "Mitigate and validate",
+       "text": "Add controls, then review with security and track to closure.",
+       "highlight": [
+        "mit",
+        "val"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "reveal",
+     "prompt": "Which STRIDE category fits 'a user disputes an order and there is no audit trail', and what is the mitigation?",
+     "hint": "The user denies doing something.",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "**Repudiation.** Keep an immutable, append-only audit log with user ID, timestamp, action and source IP."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "secrets-enc",
+   "kind": "concepts",
+   "title": "Secrets and encryption",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Secrets (API keys, DB passwords, tokens) must never live in code, `.env` files committed to Git, or container images. Keep them in a secrets manager (AWS Secrets Manager, Vault, GCP Secret Manager), fetch at runtime, rotate automatically, and scan CI for leaks (gitleaks, detect-secrets, TruffleHog).\n\nFor **encryption**, use symmetric keys (AES-256) for bulk data and **envelope encryption** so the master key never leaves KMS."
+    },
+    {
+     "t": "diagram",
+     "title": "Envelope encryption",
+     "direction": "LR",
+     "nodes": [
+      {
+       "id": "data",
+       "label": "Plaintext data",
+       "detail": "What you want to protect.",
+       "group": "data"
+      },
+      {
+       "id": "dek",
+       "label": "Data key (DEK)",
+       "detail": "A fresh AES-256 key generated per object or batch.",
+       "group": "key"
+      },
+      {
+       "id": "ct",
+       "label": "Ciphertext",
+       "detail": "Data encrypted with the DEK (AES-GCM).",
+       "group": "data"
+      },
+      {
+       "id": "kms",
+       "label": "KMS master key (CMK)",
+       "detail": "Never leaves KMS; encrypts and decrypts DEKs.",
+       "group": "key"
+      },
+      {
+       "id": "edek",
+       "label": "Encrypted DEK",
+       "detail": "Stored next to the ciphertext. The plaintext DEK is discarded.",
+       "group": "key"
+      }
+     ],
+     "edges": [
+      [
+       "data",
+       "ct",
+       "encrypt with"
+      ],
+      [
+       "dek",
+       "ct"
+      ],
+      [
+       "kms",
+       "edek",
+       "wraps"
+      ],
+      [
+       "dek",
+       "edek"
+      ]
+     ],
+     "caption": "Store ciphertext plus the encrypted DEK; to decrypt, ask KMS to unwrap the DEK."
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "import time\n\nclass TTLSecretCache:\n    \"\"\"Cache secrets for a short time so rotation is picked up without a restart.\"\"\"\n    def __init__(self, fetch, ttl_seconds=300, clock=time.monotonic):\n        self._fetch, self._ttl, self._clock = fetch, ttl_seconds, clock\n        self._store = {}\n\n    def get(self, name):\n        now = self._clock()\n        hit = self._store.get(name)\n        if hit and now - hit[1] < self._ttl:\n            return hit[0]\n        value = self._fetch(name)\n        self._store[name] = (value, now)\n        return value\n\ncurrent = {'v': 'password-v1'}\nfake_now = [0.0]\ncache = TTLSecretCache(lambda name: current['v'], ttl_seconds=300, clock=lambda: fake_now[0])\nprint(cache.get('prod/db'))   # password-v1\ncurrent['v'] = 'password-v2'  # secret rotated\nprint(cache.get('prod/db'))   # password-v1 (still cached)\nfake_now[0] = 301\nprint(cache.get('prod/db'))   # password-v2 (cache expired)",
+     "caption": "A cache that respects rotation (the fetch function would call Secrets Manager; here it is a stub)"
+    },
+    {
+     "t": "callout",
+     "tone": "warn",
+     "title": "Checked: two problems in the repo's Python examples",
+     "text": "(1) The Python example in secrets-management.md wraps `get_secret` in `@lru_cache(maxsize=None)`. I ran the pattern with a stub: after the secret changed, the second call still returned the old value, so a rotated secret is never re-read until the process restarts. Use a TTL cache like the one above. (2) In encryption.md the `finally:` blocks do `plaintext_dek = b\"\\x00\" * len(plaintext_dek)`. I verified in Python that this only rebinds the name; another reference to the original bytes object still holds the key, because `bytes` is immutable. It does not zero memory. Keep DEKs short-lived instead, or use a mutable `bytearray` where a library allows it."
+    },
+    {
+     "t": "callout",
+     "tone": "tip",
+     "title": "Direct KMS encrypt is for small data",
+     "text": "The repo notes `aws kms encrypt` accepts up to 4 KB directly. For larger data generate a data key and use envelope encryption."
+    }
+   ]
+  },
+  {
+   "id": "network-app",
+   "kind": "concepts",
+   "title": "Network and application security",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "**Network:** put load balancers in public subnets, app servers in private subnets and databases in data subnets with no internet route. Reference security groups instead of CIDRs between tiers, use VPC endpoints so AWS API traffic stays private, put a WAF in front of public load balancers, and turn on flow logs. Enforce TLS 1.2+ (1.3 preferred).\n\n**Application:** run SAST on code, DAST against a running app, and dependency audits (SCA) in CI; validate input; set security headers. The repo's OWASP Top 10 quick reference is the starting checklist."
+    },
+    {
+     "t": "diagram",
+     "title": "Security group chaining",
+     "direction": "LR",
+     "nodes": [
+      {
+       "id": "net",
+       "label": "Internet",
+       "detail": "Untrusted clients.",
+       "group": "edge"
+      },
+      {
+       "id": "alb",
+       "label": "ALB (sg-alb)",
+       "detail": "Allows 443 from the internet.",
+       "group": "public"
+      },
+      {
+       "id": "app",
+       "label": "App (sg-app)",
+       "detail": "Allows 8080 only from sg-alb, not from a CIDR.",
+       "group": "private"
+      },
+      {
+       "id": "db",
+       "label": "Database (sg-db)",
+       "detail": "Allows 5432 only from sg-app.",
+       "group": "data"
+      }
+     ],
+     "edges": [
+      [
+       "net",
+       "alb",
+       "443"
+      ],
+      [
+       "alb",
+       "app",
+       "8080"
+      ],
+      [
+       "app",
+       "db",
+       "5432"
+      ]
+     ]
+    },
+    {
+     "t": "compare",
+     "title": "SAST vs DAST vs SCA",
+     "columns": [
+      "SAST",
+      "DAST",
+      "SCA / dependency audit"
+     ],
+     "rows": [
+      {
+       "label": "Looks at",
+       "cells": [
+        "Source code",
+        "A running application",
+        "Third-party libraries"
+       ]
+      },
+      {
+       "label": "Finds",
+       "cells": [
+        "Injection patterns, unsafe code",
+        "Runtime misconfigurations, exposed endpoints",
+        "Known CVEs in dependencies"
+       ]
+      },
+      {
+       "label": "Runs",
+       "cells": [
+        "Early, on every commit",
+        "Against staging",
+        "On every build"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "reveal",
+     "prompt": "Why prefer `--source-group sg-app` over `--cidr 10.0.10.0/24` for a database rule?",
+     "hint": "What happens when the app scales or moves?",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "A group reference follows the instances that belong to the group, however many exist and whatever IPs they get. A CIDR may allow unrelated hosts in that range and must be edited as subnets change."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "supply-chain",
+   "kind": "how",
+   "title": "Supply chain and vulnerability management",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Attackers target what you depend on: malicious or typosquatted packages, a compromised CI system, or a tampered image. Defences are layered: pin dependencies, generate an **SBOM** (software bill of materials), sign images with **cosign**, verify signatures at deploy time, and scan images and dependencies for CVEs."
+    },
+    {
+     "t": "stepper",
+     "title": "Securing an artifact",
+     "diagram": {
+      "direction": "LR",
+      "nodes": [
+       {
+        "id": "src",
+        "label": "Source and deps",
+        "detail": "Pin versions, audit dependencies.",
+        "group": "build"
+       },
+       {
+        "id": "bld",
+        "label": "Build",
+        "detail": "Hosted, isolated build; OIDC instead of stored keys.",
+        "group": "build"
+       },
+       {
+        "id": "sbom",
+        "label": "SBOM and scan",
+        "detail": "Generate an SBOM and scan for CVEs.",
+        "group": "verify"
+       },
+       {
+        "id": "sign",
+        "label": "Sign",
+        "detail": "Sign the image digest with cosign.",
+        "group": "verify"
+       },
+       {
+        "id": "adm",
+        "label": "Admission check",
+        "detail": "The cluster verifies the signature before running.",
+        "group": "run"
+       }
+      ],
+      "edges": [
+       [
+        "src",
+        "bld"
+       ],
+       [
+        "bld",
+        "sbom"
+       ],
+       [
+        "sbom",
+        "sign"
+       ],
+       [
+        "sign",
+        "adm"
+       ]
+      ]
+     },
+     "steps": [
+      {
+       "title": "Pin",
+       "text": "Lock dependency versions and check integrity.",
+       "highlight": [
+        "src"
+       ]
+      },
+      {
+       "title": "Build safely",
+       "text": "Use a hosted, isolated build with short-lived credentials.",
+       "highlight": [
+        "bld"
+       ]
+      },
+      {
+       "title": "Know and scan",
+       "text": "Record what is inside and fail on critical findings.",
+       "highlight": [
+        "sbom"
+       ]
+      },
+      {
+       "title": "Sign and verify",
+       "text": "Sign the digest, verify before running.",
+       "highlight": [
+        "sign",
+        "adm"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "code",
+     "lang": "bash",
+     "code": "cosign sign --yes ghcr.io/my-org/my-app@sha256:<digest>\ncosign verify \\\n  --certificate-identity=https://github.com/my-org/my-app/.github/workflows/release.yml@refs/heads/main \\\n  --certificate-oidc-issuer=https://token.actions.githubusercontent.com \\\n  ghcr.io/my-org/my-app@sha256:<digest>",
+     "caption": "Keyless signing and verification (pattern from supply-chain-security.md; replace the placeholders)"
+    },
+    {
+     "t": "compare",
+     "title": "Prioritising CVEs",
+     "columns": [
+      "High EPSS",
+      "Low EPSS"
+     ],
+     "rows": [
+      {
+       "label": "CVSS 9-10",
+       "cells": [
+        "Fix now (within 24 hours, per the repo matrix)",
+        "Fix this sprint"
+       ]
+      },
+      {
+       "label": "CVSS 7-8",
+       "cells": [
+        "Fix this week",
+        "Next sprint"
+       ]
+      },
+      {
+       "label": "CVSS 4-6",
+       "cells": [
+        "Plan a fix",
+        "Backlog"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "callout",
+     "tone": "note",
+     "title": "SLSA levels may have changed",
+     "text": "The repo describes four SLSA levels. As I understand it, the current SLSA v1.0 build track defines levels 1 to 3, with the four-level scheme coming from earlier drafts. Verify against the current specification before quoting level numbers in an interview."
+    }
+   ]
+  },
+  {
+   "id": "ir",
+   "kind": "how",
+   "title": "Incident response",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "An untested plan is not a plan. The repo's lifecycle has five phases: **preparation** (runbooks, team, drills), **detection and analysis** (alerts, triage, severity), **containment** (isolate, block, revoke credentials), **eradication** (remove the cause, patch) and **recovery and lessons** (restore, post-mortem, improve controls)."
+    },
+    {
+     "t": "timeline",
+     "items": [
+      {
+       "label": "Preparation",
+       "text": "Runbooks, on-call, tools, drills."
+      },
+      {
+       "label": "Detection and analysis",
+       "text": "GuardDuty and CloudTrail alerts; triage and assign severity."
+      },
+      {
+       "label": "Containment",
+       "text": "Isolate the instance, block IPs, revoke or deactivate compromised credentials."
+      },
+      {
+       "label": "Eradication",
+       "text": "Remove malware or persistence, patch the root cause."
+      },
+      {
+       "label": "Recovery and lessons",
+       "text": "Restore service, write a blameless post-incident review, fix controls."
+      }
+     ]
+    },
+    {
+     "t": "compare",
+     "title": "Severity levels (repo)",
+     "columns": [
+      "P0",
+      "P1",
+      "P2",
+      "P3"
+     ],
+     "rows": [
+      {
+       "label": "Meaning",
+       "cells": [
+        "Active breach or exfiltration",
+        "Confirmed unauthorised access or outage",
+        "Suspicious activity",
+        "Misconfiguration or policy violation"
+       ]
+      },
+      {
+       "label": "Response time",
+       "cells": [
+        "15 min",
+        "1 hour",
+        "4 hours",
+        "24 hours"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "reveal",
+     "prompt": "You find a leaked access key in a public repository. First three actions?",
+     "hint": "Stop the bleeding before cleaning up.",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "1. **Contain:** deactivate the key and attach a deny or revoke sessions.\n2. **Investigate:** query CloudTrail for what the key did.\n3. **Eradicate and recover:** rotate affected secrets, remove the key from history, switch to roles, and write the post-incident review."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "devsecops",
+   "kind": "concepts",
+   "title": "DevSecOps, compliance and checklists",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "The system design notes describe **DevSecOps**: build security into every phase instead of bolting it on. Their principles include threat modeling in design, secure coding, IaC security, automated testing (SAST, DAST, SCA) in CI/CD, container security, continuous monitoring, least-privilege access, incident response planning and **compliance as code**. Compliance frameworks name the controls auditors expect."
+    },
+    {
+     "t": "compare",
+     "title": "Common frameworks (repo)",
+     "columns": [
+      "SOC 2",
+      "PCI-DSS",
+      "HIPAA",
+      "GDPR"
+     ],
+     "rows": [
+      {
+       "label": "Applies to",
+       "cells": [
+        "SaaS and cloud providers",
+        "Payment card data processors",
+        "US health data (PHI)",
+        "Personal data of people in the EU"
+       ]
+      },
+      {
+       "label": "Focus",
+       "cells": [
+        "Security, availability, integrity, confidentiality, privacy",
+        "Cardholder data protection",
+        "Protected health information",
+        "Privacy and individual rights"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "import re\n\nPATTERN = re.compile(r\"\"\"(?i)(password|secret|token|api[_-]?key)\\s*=\\s*[\"'][^\"']+[\"']\"\"\")\n\nsample = [\n    'db_password = \"example-not-a-real-secret\"',\n    'timeout = 30',\n    'password = os.environ[\"DB_PASSWORD\"]',\n]\nfor line in sample:\n    print(bool(PATTERN.search(line)), line)\n# True for the hard-coded value, False for the other two",
+     "caption": "A toy detector showing why scanners like gitleaks flag hard-coded assignments; real tools use many more rules"
+    },
+    {
+     "t": "callout",
+     "tone": "tip",
+     "title": "Pre-launch checklist highlights",
+     "text": "From security-checklist.md: root MFA on and root keys deleted; no 0.0.0.0/0 to ports 22 or 3389; databases in isolated subnets; data encrypted at rest; TLS 1.2+; no plaintext secrets; images scanned, non-root and pinned to digest."
+    }
+   ]
+  },
+  {
+   "id": "mistakes",
+   "kind": "mistakes",
+   "title": "Common mistakes",
+   "level": "intermediate",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Common security mistakes are convenience shortcuts: wildcard permissions, committed secrets, SSH open to the world, treating encoding as encryption, and never testing the incident plan. See the interactive list."
+    }
+   ]
+  },
+  {
+   "id": "best",
+   "kind": "best-practices",
+   "title": "Best practices",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "- Least privilege everywhere; roles and temporary credentials; MFA for humans.\n- Secrets in a manager with rotation; scanners in pre-commit and CI.\n- Encrypt at rest and in transit; use KMS and envelope encryption.\n- Threat-model new designs and significant changes.\n- Private subnets for apps and data; WAF on public endpoints; flow logs on.\n- Scan code, dependencies and images; sign what you ship.\n- Rehearse incident response and write blameless reviews.\n- Automate compliance checks as code."
+    }
+   ]
+  },
+  {
+   "id": "advanced",
+   "kind": "advanced",
+   "title": "Going deeper",
+   "level": "advanced",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "expand",
+     "title": "Why CVSS alone misleads",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "CVSS rates severity, not likelihood. The repo pairs it with EPSS, the estimated probability a CVE is exploited soon, so a high-severity but unlikely CVE does not outrank an actively exploited medium one."
+      }
+     ]
+    },
+    {
+     "t": "expand",
+     "title": "SSRF and cloud metadata",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "Server-side request forgery lets an attacker make your server call internal URLs such as the instance metadata endpoint, turning an application bug into stolen IAM credentials (the repo's elevation-of-privilege example). Mitigations: validate outbound URLs, require IMDSv2 on EC2 where available, and keep role permissions small."
+      }
+     ]
+    },
+    {
+     "t": "expand",
+     "title": "Zero trust connection",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "Zero trust applies least privilege to the network: verify identity on every request and segment aggressively, rather than trusting anything inside a perimeter. See the networking lesson for mTLS and identity-aware access."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "related",
+   "kind": "related",
+   "title": "Related topics",
+   "level": "beginner",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "*AWS Core Services* shows IAM, KMS and Secrets Manager in context; *CI/CD and GitOps* shows OIDC and signing in pipelines; *Flask Authentication* covers application-level authn and authz."
+    }
+   ]
+  }
+ ],
+ "mistakes": [
+  {
+   "id": "m1",
+   "title": "Wildcard permissions",
+   "wrong": "Give the role `*:*` until it works.",
+   "why": "Over-permissioned identities are a leading cause of cloud incidents.",
+   "fix": "Start from zero and add exact actions and resources."
+  },
+  {
+   "id": "m2",
+   "title": "Secrets in Git or env files",
+   "wrong": "Commit .env or pass secrets with docker run -e.",
+   "why": "Git history is permanent and environment values leak widely.",
+   "fix": "Use a secrets manager; scan with gitleaks or detect-secrets."
+  },
+  {
+   "id": "m3",
+   "title": "SSH open to the world",
+   "wrong": "Allow 0.0.0.0/0 on port 22 for convenience.",
+   "why": "It invites scanning and brute force.",
+   "fix": "Use SSM Session Manager or a VPN and restrict sources."
+  },
+  {
+   "id": "m4",
+   "title": "Encoding is not encryption",
+   "wrong": "Base64 the secret and call it protected.",
+   "why": "Base64 is reversible by anyone without a key.",
+   "fix": "Use real encryption with managed keys."
+  },
+  {
+   "id": "m5",
+   "title": "Untested incident plan",
+   "wrong": "We have a runbook, so we are ready.",
+   "why": "Untested plans fail under pressure.",
+   "fix": "Run drills and update runbooks after each exercise."
+  }
+ ],
+ "quiz": [
+  {
+   "id": "q1",
+   "type": "mcq",
+   "kind": "concept",
+   "difficulty": 1,
+   "prompt": "Under the shared responsibility model, who patches the operating system of an EC2 instance?",
+   "options": [
+    "The cloud provider",
+    "AWS Support on request",
+    "You, the customer",
+    "Nobody; it is automatic"
+   ],
+   "answer": 2,
+   "explain": "For VMs the customer owns OS patching and hardening.",
+   "wrong": {
+    "0": "The provider secures the hypervisor and hardware, not your guest OS.",
+    "1": "Support can advise but does not patch your instances.",
+    "3": "EC2 does not patch guest operating systems automatically by default."
+   },
+   "hint": "Which layer is yours?"
+  },
+  {
+   "id": "q2",
+   "type": "tf",
+   "kind": "concept",
+   "difficulty": 1,
+   "prompt": "Base64 encoding a secret protects it from being read by an attacker who finds it.",
+   "answer": false,
+   "explain": "Base64 is an encoding that anyone can reverse. It is not encryption.",
+   "hint": "Is a key needed to reverse it?"
+  },
+  {
+   "id": "q3",
+   "type": "mcq",
+   "kind": "concept",
+   "difficulty": 1,
+   "prompt": "What does least privilege mean?",
+   "options": [
+    "Grant only the permissions required for the task",
+    "Grant admin first and restrict later",
+    "Share one credential across a team",
+    "Use long-lived access keys"
+   ],
+   "answer": 0,
+   "explain": "Least privilege starts from zero access and adds only what is needed.",
+   "wrong": {
+    "1": "That is the opposite of least privilege.",
+    "2": "The repo says no shared credentials.",
+    "3": "Prefer temporary credentials."
+   },
+   "hint": "Start from nothing."
+  },
+  {
+   "id": "q4",
+   "type": "mcq",
+   "kind": "scenario",
+   "difficulty": 2,
+   "prompt": "An attacker uses SSRF to read the EC2 metadata endpoint and obtains IAM credentials. Which STRIDE category is that in the repo's table?",
+   "options": [
+    "Spoofing",
+    "Repudiation",
+    "Denial of service",
+    "Elevation of privilege"
+   ],
+   "answer": 3,
+   "explain": "The repo's example for Elevation of privilege is SSRF to read EC2 metadata and get IAM credentials.",
+   "wrong": {
+    "0": "Spoofing is impersonating an identity (for example a stolen token).",
+    "1": "Repudiation is denying an action.",
+    "2": "DoS targets availability."
+   },
+   "hint": "Which category gains higher permissions?"
+  },
+  {
+   "id": "q5",
+   "type": "multi",
+   "kind": "concept",
+   "difficulty": 2,
+   "prompt": "Which statements about envelope encryption are correct?",
+   "options": [
+    "Data is encrypted with a data key, and the data key is encrypted by a master key",
+    "The master key is stored next to the ciphertext",
+    "You store the ciphertext together with the encrypted data key",
+    "It is only for data smaller than 4 KB"
+   ],
+   "answer": [
+    0,
+    2
+   ],
+   "explain": "Envelope encryption wraps a per-object data key with a master key in KMS and stores the encrypted data key beside the ciphertext.",
+   "wrong": {
+    "1": "The master key stays in KMS.",
+    "3": "Envelope encryption is how you handle data larger than the direct 4 KB limit."
+   },
+   "hint": "Which key encrypts which?"
+  },
+  {
+   "id": "q6",
+   "type": "mcq",
+   "kind": "debug",
+   "difficulty": 2,
+   "prompt": "A team rotates a database password in Secrets Manager but the app keeps using the old one until restarted. What is the bug?",
+   "code": {
+    "lang": "python",
+    "code": "from functools import lru_cache\n\n@lru_cache(maxsize=None)\ndef get_secret(name):\n    return fetch_from_secrets_manager(name)"
+   },
+   "options": [
+    "Secrets Manager does not support rotation",
+    "The fetch function is wrapped in lru_cache with no expiry",
+    "The password is too long",
+    "KMS is disabled"
+   ],
+   "answer": 1,
+   "explain": "An unbounded cache never re-fetches, so rotated values are not picked up. Use a TTL.",
+   "wrong": {
+    "0": "It does support rotation.",
+    "2": "Length is irrelevant.",
+    "3": "KMS state does not explain stale cached values."
+   },
+   "hint": "How long does the cache keep an entry?"
+  },
+  {
+   "id": "q7",
+   "type": "mcq",
+   "kind": "concept",
+   "difficulty": 2,
+   "prompt": "According to the repo's prioritisation matrix, how should a CVE with CVSS 9-10 and high EPSS be treated?",
+   "options": [
+    "Fix now, within 24 hours",
+    "Add to the backlog",
+    "Accept the risk",
+    "Wait for the next quarterly patch"
+   ],
+   "answer": 0,
+   "explain": "High severity and high likelihood of exploitation is the top-priority cell.",
+   "wrong": {
+    "1": "Backlog is for low severity and low EPSS.",
+    "2": "Acceptance is for low CVSS.",
+    "3": "A quarterly cadence is far too slow."
+   },
+   "hint": "Both axes are high."
+  },
+  {
+   "id": "q8",
+   "type": "short",
+   "kind": "concept",
+   "difficulty": 2,
+   "prompt": "Name the document that lists the components and dependencies inside a software artifact (three letters).",
+   "accept": [
+    "sbom"
+   ],
+   "modelAnswer": "SBOM (software bill of materials).",
+   "explain": "An SBOM records what is inside an artifact so you can find affected components when a CVE appears.",
+   "hint": "Think bill of materials."
+  },
+  {
+   "id": "q9",
+   "type": "tf",
+   "kind": "concept",
+   "difficulty": 3,
+   "prompt": "Explicit denies in an SCP override allows in identity policies.",
+   "answer": true,
+   "explain": "Explicit deny always wins in IAM policy evaluation, and SCPs set the maximum permissions.",
+   "hint": "Recall evaluation order."
+  },
+  {
+   "id": "q10",
+   "type": "mcq",
+   "kind": "scenario",
+   "difficulty": 3,
+   "prompt": "You discover an active compromise: an access key from a leaked repo is making calls. What should you do first?",
+   "options": [
+    "Delete the CloudTrail logs to reduce noise",
+    "Open a ticket and wait for the next sprint",
+    "Contain it: deactivate the key and investigate with CloudTrail",
+    "Reboot every instance"
+   ],
+   "answer": 2,
+   "explain": "Containment stops further damage; logs are needed for investigation.",
+   "wrong": {
+    "0": "Deleting logs destroys evidence.",
+    "1": "An active breach is P0 and needs immediate response.",
+    "3": "Rebooting does not address a stolen key."
+   },
+   "hint": "Stop it first, then investigate."
+  },
+  {
+   "id": "q11",
+   "type": "mcq",
+   "kind": "concept",
+   "difficulty": 3,
+   "prompt": "Why prefer referencing a source security group over a CIDR for a database rule?",
+   "options": [
+    "CIDRs are not supported in security groups",
+    "It reduces the NAT bill",
+    "It lets the database accept traffic from the internet",
+    "It follows the app instances as they scale and move"
+   ],
+   "answer": 3,
+   "explain": "A group reference tracks membership instead of fixed IP ranges.",
+   "wrong": {
+    "0": "CIDRs are supported.",
+    "1": "It does not affect NAT costs.",
+    "2": "It narrows access, not widens it."
+   },
+   "hint": "What changes when instances scale?"
+  }
+ ],
+ "exercises": [
+  {
+   "id": "e1",
+   "title": "Classify threats with STRIDE",
+   "difficulty": 1,
+   "kind": "concept",
+   "objective": "Map threats to STRIDE categories.",
+   "concepts": [
+    "STRIDE"
+   ],
+   "statement": "Classify: (a) an attacker replays a stolen session cookie, (b) a bucket with customer data is public, (c) a flood of requests exhausts the database pool.",
+   "hints": [
+    "Think what each violates: authentication, confidentiality, availability.",
+    "Match each to a STRIDE letter."
+   ],
+   "expected": "(a) Spoofing, (b) Information disclosure, (c) Denial of service.",
+   "checklist": [
+    "Three correct categories",
+    "I named a mitigation for each"
+   ],
+   "solution": [
+    {
+     "t": "md",
+     "text": "- (a) **Spoofing**: short token lifetimes, rotation.\n- (b) **Information disclosure**: block public access, encrypt, least privilege.\n- (c) **Denial of service**: rate limiting, connection pool limits, circuit breakers."
+    }
+   ],
+   "explanation": "STRIDE gives each threat a category so you pick matching controls."
+  },
+  {
+   "id": "e2",
+   "title": "Fix the stale secret",
+   "difficulty": 2,
+   "kind": "debug",
+   "objective": "Replace an unbounded cache.",
+   "concepts": [
+    "secrets rotation",
+    "caching"
+   ],
+   "statement": "The `get_secret` function is cached forever. Write a version with a 5 minute TTL (use an injectable clock so you can test).",
+   "starter": {
+    "lang": "python",
+    "code": "def get_secret(name):\n    # cached forever\n    ...\n"
+   },
+   "hints": [
+    "Store the fetch time with the value.",
+    "Compare now with the stored time."
+   ],
+   "expected": "Rotated secrets are picked up after the TTL.",
+   "checklist": [
+    "TTL implemented",
+    "Testable clock"
+   ],
+   "solution": [
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "import time\n\nclass TTLSecretCache:\n    def __init__(self, fetch, ttl_seconds=300, clock=time.monotonic):\n        self._fetch, self._ttl, self._clock = fetch, ttl_seconds, clock\n        self._store = {}\n\n    def get(self, name):\n        now = self._clock()\n        hit = self._store.get(name)\n        if hit and now - hit[1] < self._ttl:\n            return hit[0]\n        value = self._fetch(name)\n        self._store[name] = (value, now)\n        return value\n\nt = [0.0]\nstate = {'v': 'a'}\nc = TTLSecretCache(lambda n: state['v'], 300, lambda: t[0])\nassert c.get('x') == 'a'\nstate['v'] = 'b'\nassert c.get('x') == 'a'\nt[0] = 300\nassert c.get('x') == 'b'\nprint('ok')"
+    }
+   ],
+   "explanation": "monotonic time avoids problems if the wall clock changes; cache entries expire independently of rotation timing.",
+   "extra": "Add jitter to the TTL so many instances do not refresh at the same moment."
+  },
+  {
+   "id": "e3",
+   "title": "Threat model a REST endpoint",
+   "difficulty": 3,
+   "kind": "design",
+   "objective": "Apply STRIDE and propose mitigations.",
+   "concepts": [
+    "threat modeling",
+    "trust boundaries"
+   ],
+   "statement": "Threat-model `POST /api/v1/orders` behind a WAF with a database. List the trust boundaries and one threat plus mitigation per STRIDE category.",
+   "hints": [
+    "Boundaries: user to WAF, WAF to API, API to database.",
+    "Use the repo's STRIDE table for ideas."
+   ],
+   "expected": "Two or three boundaries and six threat-mitigation pairs.",
+   "checklist": [
+    "Trust boundaries identified",
+    "All six categories",
+    "Mitigations are specific"
+   ],
+   "solution": [
+    {
+     "t": "md",
+     "text": "- **Boundaries:** internet to WAF; WAF to API; API to database.\n- **S:** stolen JWT; short TTL and rotation.\n- **T:** payload altered; TLS 1.3 and signed bodies for payment flows.\n- **R:** disputed order; append-only audit log.\n- **I:** stack traces in errors; generic client errors, details in internal logs.\n- **D:** flooding; rate limits, circuit breakers, pool limits.\n- **E:** SSRF to metadata; validate URLs, minimal role, IMDSv2."
+    }
+   ],
+   "explanation": "Mitigations come from threat-modeling.md and the supplement notes."
+  },
+  {
+   "id": "e4",
+   "title": "Respond to a leaked key",
+   "difficulty": 2,
+   "kind": "scenario",
+   "objective": "Order incident response steps.",
+   "concepts": [
+    "incident response"
+   ],
+   "statement": "A CI log shows an AWS access key. Write the first five steps in order, naming the lifecycle phase for each.",
+   "hints": [
+    "Contain before you clean up.",
+    "Where is the evidence?"
+   ],
+   "expected": "Containment first, then investigation, eradication, recovery and review.",
+   "checklist": [
+    "Phases named",
+    "Key deactivated early",
+    "CloudTrail used"
+   ],
+   "solution": [
+    {
+     "t": "md",
+     "text": "1. **Contain:** deactivate the key; revoke active sessions.\n2. **Analyse:** CloudTrail lookup of the key's activity.\n3. **Eradicate:** remove resources the attacker created; rotate other exposed secrets; purge the key from logs/history.\n4. **Recover:** restore normal service; move the workload to a role.\n5. **Lessons:** blameless review; add secret scanning to CI."
+    }
+   ],
+   "explanation": "This follows the lifecycle and the compromised-credential playbook in incident-response.md."
+  }
+ ],
+ "interview": [
+  {
+   "id": "i1",
+   "level": 1,
+   "type": "conceptual",
+   "question": "What is the principle of least privilege and how do you apply it in AWS?",
+   "hint": "Roles, scoped actions, review.",
+   "answer": "Grant only what a task needs. Use roles with scoped actions and resource ARNs, add permission boundaries and SCPs as ceilings, use temporary credentials, and review unused access regularly.",
+   "keyPoints": [
+    "Start from zero",
+    "Scoped actions and resources",
+    "Boundaries and SCPs",
+    "Audit unused access"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Give the app admin to avoid failures",
+     "why": "That removes the safety net."
+    }
+   ],
+   "followups": [
+    {
+     "q": "How do you find over-broad roles?",
+     "a": "Review attached policies, last-accessed data and access analysis tools."
+    }
+   ]
+  },
+  {
+   "id": "i2",
+   "level": 2,
+   "type": "conceptual",
+   "question": "Explain envelope encryption and why it is used.",
+   "hint": "Data key and master key.",
+   "answer": "Generate a data key, encrypt the data locally with it, encrypt the data key with a master key in KMS, store both. The master key never leaves KMS and large data is not sent to KMS.",
+   "keyPoints": [
+    "DEK encrypts data",
+    "CMK wraps DEK",
+    "Store ciphertext plus encrypted DEK",
+    "Master key stays in KMS"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Encrypt everything directly in KMS",
+     "why": "Direct KMS calls are limited in size."
+    }
+   ],
+   "followups": [
+    {
+     "q": "How do you rotate keys?",
+     "a": "Enable CMK rotation and re-wrap or re-encrypt data keys as policy requires."
+    }
+   ]
+  },
+  {
+   "id": "i3",
+   "level": 2,
+   "type": "scenario",
+   "question": "How would you stop secrets being committed to Git?",
+   "hint": "Prevent, detect, respond.",
+   "answer": "Prevent with pre-commit hooks (gitleaks, detect-secrets) and a secrets manager; detect with CI scanning of history; respond by rotating any exposed secret immediately, since removing it from history is not enough.",
+   "keyPoints": [
+    "Pre-commit and CI scanning",
+    "Secrets manager",
+    "Rotate on exposure"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Delete the commit and move on",
+     "why": "The secret may already be copied; rotate it."
+    }
+   ],
+   "followups": [
+    {
+     "q": "What about secrets in env vars?",
+     "a": "Prefer runtime fetch; env values can leak via inspection and logs."
+    }
+   ]
+  },
+  {
+   "id": "i4",
+   "level": 3,
+   "type": "debugging",
+   "question": "After a rotation, some instances fail to authenticate to the database. Why?",
+   "hint": "Caches.",
+   "answer": "Instances cached the old secret (for example with an unbounded cache), or the rotation did not update both sides. Use TTL caches, handle auth failures by re-fetching once, and use rotation strategies that keep both versions valid briefly.",
+   "keyPoints": [
+    "Stale cache",
+    "Re-fetch on failure",
+    "Overlap period"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Restart everything after every rotation",
+     "why": "Fragile and causes downtime."
+    }
+   ],
+   "followups": [
+    {
+     "q": "How do you test rotation?",
+     "a": "Rotate in staging under load and assert zero auth errors."
+    }
+   ]
+  },
+  {
+   "id": "i5",
+   "level": 3,
+   "type": "scenario",
+   "question": "Walk through your response to a suspected compromised EC2 instance.",
+   "hint": "Isolate, preserve, investigate.",
+   "answer": "Contain by isolating the instance with a restrictive security group, snapshot disks for evidence, review CloudTrail and flow logs, rotate credentials the instance role could reach, rebuild from a clean image, then post-incident review.",
+   "keyPoints": [
+    "Isolate not terminate",
+    "Preserve evidence",
+    "Rotate credentials",
+    "Rebuild"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Terminate immediately",
+     "why": "You lose forensic evidence."
+    }
+   ],
+   "followups": [
+    {
+     "q": "How would you detect it?",
+     "a": "GuardDuty findings, anomalous CloudTrail activity, VPC flow logs."
+    }
+   ]
+  }
+ ],
+ "flashcards": [
+  {
+   "id": "f1",
+   "kind": "definition",
+   "front": "Least privilege",
+   "back": "Grant only the permissions needed for a task, starting from zero access."
+  },
+  {
+   "id": "f2",
+   "kind": "concept",
+   "front": "Permission boundary vs SCP",
+   "back": "Both are ceilings: a boundary caps a user or role; an SCP caps an account or OU. Neither grants permissions."
+  },
+  {
+   "id": "f3",
+   "kind": "concept",
+   "front": "STRIDE",
+   "back": "Spoofing, Tampering, Repudiation, Information disclosure, Denial of service, Elevation of privilege."
+  },
+  {
+   "id": "f4",
+   "kind": "concept",
+   "front": "Envelope encryption",
+   "back": "Encrypt data with a data key; wrap the data key with a KMS master key; store both."
+  },
+  {
+   "id": "f5",
+   "kind": "concept",
+   "front": "Why not lru_cache a secret?",
+   "back": "It never expires, so a rotated secret is not re-read until restart."
+  },
+  {
+   "id": "f6",
+   "kind": "definition",
+   "front": "SBOM",
+   "back": "Software bill of materials: a list of the components inside an artifact."
+  },
+  {
+   "id": "f7",
+   "kind": "concept",
+   "front": "CVSS vs EPSS",
+   "back": "CVSS rates severity; EPSS estimates the probability of exploitation. Use both to prioritise."
+  },
+  {
+   "id": "f8",
+   "kind": "concept",
+   "front": "IR lifecycle",
+   "back": "Preparation, detection and analysis, containment, eradication, recovery and lessons."
+  },
+  {
+   "id": "f9",
+   "kind": "concept",
+   "front": "Why chain security groups",
+   "back": "Referencing a source SG tracks scaling instances instead of fixed IP ranges."
+  },
+  {
+   "id": "f10",
+   "kind": "concept",
+   "front": "Shared responsibility for EC2",
+   "back": "Provider: hardware and hypervisor. You: guest OS patching, apps, IAM and data."
+  },
+  {
+   "id": "f11",
+   "kind": "concept",
+   "front": "Which framework for card data?",
+   "back": "PCI-DSS (cardholder data protection)."
+  }
+ ]
+}

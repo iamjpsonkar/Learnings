@@ -1,0 +1,324 @@
+{
+  "id": "docker-fundamentals",
+  "summary": "What Docker and containers are, how Linux namespaces, cgroups and layered filesystems make them work, how the Docker components fit together, and how containers differ from VMs.",
+  "minutes": 35,
+  "tags": ["docker", "containers", "namespaces", "cgroups", "images", "virtual machines"],
+  "sources": [
+    { "path": "DOCKER/README.md", "note": "Sections 1-6 (what is Docker, history, how it works, namespaces/cgroups/layers/copy-on-write, architecture, containers vs VMs) and section 8 essential commands" },
+    { "path": "DockerLearn/README.md", "note": "Containers vs VMs, architecture, core concepts, quick start, storage and command reference" },
+    { "path": "DockerLearn/Images/DockerArchitecture.jpeg", "note": "Client, daemon and registry diagram used by the notes" },
+    { "path": "DockerLearn/Images/VMs_vs_Containers.jpeg", "note": "VM versus container comparison diagram used by the notes" },
+    { "path": "DockerLearn/Images/DockeronLinux.jpeg", "note": "Docker on Linux and non-Linux hosts diagram used by the notes" }
+  ],
+  "recap": {
+    "summary": "Docker packages an application and its dependencies into an image and runs it as a container: an isolated group of processes that shares the host Linux kernel. Namespaces isolate what a process can see, cgroups limit what it can use, and layered copy-on-write filesystems make images small and reusable.",
+    "keyPoints": [
+      "An image is a read-only layered template; a container is a running (or stopped) instance with its own writable layer.",
+      "A Linux container is a set of isolated processes sharing the host kernel, not a mini virtual machine.",
+      "Namespaces give a container its own view of processes, network, mounts, hostname, IPC and users.",
+      "cgroups account for and limit resources such as CPU and memory; namespaces do not limit resources.",
+      "Data in the writable layer disappears with the container; use volumes or bind mounts to persist data.",
+      "The CLI talks to dockerd through the Engine API; dockerd uses containerd, which uses runc to create containers.",
+      "On macOS and Windows, Docker Desktop runs Linux containers inside a lightweight Linux VM.",
+      "Tags move; pin by digest for exact reproducibility."
+    ],
+    "definitions": [
+      { "term": "Image", "meaning": "A read-only, layered template containing application files, dependencies and default configuration." },
+      { "term": "Container", "meaning": "A runnable instance of an image with its own writable layer, process tree, network and configuration." },
+      { "term": "Namespace", "meaning": "A Linux kernel feature that gives processes their own view of a resource such as PIDs, network or mounts." },
+      { "term": "cgroup", "meaning": "A Linux kernel feature that organizes processes so their resource use can be measured and limited." },
+      { "term": "Registry", "meaning": "A service that stores and distributes images, for example Docker Hub." },
+      { "term": "Copy-on-write", "meaning": "A lower-layer file is copied into the writable layer only when it is modified, leaving the image untouched." }
+    ]
+  },
+  "sections": [
+    {
+      "id": "intro", "kind": "intro", "title": "What is Docker?", "level": "beginner", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "Docker is a platform and toolset for building, packaging, distributing and running applications in **containers**. The repo's central idea: *build an image once, then run that image consistently in compatible environments*.\n\nA container bundles an application with the files, libraries, runtime and configuration it needs. A Linux container runs as an isolated group of processes while sharing the host's Linux kernel." },
+        { "t": "callout", "tone": "note", "title": "How to read this lesson", "text": "Sections marked *repo* follow `DOCKER/README.md` and `DockerLearn/README.md`. Sections marked *supplement* add background the notes do not cover. Where I ran a command myself (Docker Engine 28.4.0 on macOS with Docker Desktop), I say so. The next topic, *Dockerfiles, Volumes, Networks and Compose*, covers building images in depth." }
+      ]
+    },
+    {
+      "id": "why", "kind": "why", "title": "Why containers?", "level": "beginner", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "Without a reproducible runtime an application may work on one machine and fail on another because of differences in:\n\n- language or runtime versions,\n- system libraries and dependencies,\n- operating-system packages,\n- environment variables and configuration,\n- filesystem layout and startup commands.\n\nDocker makes those requirements explicit and makes it easier to start, stop, replace, distribute and scale application instances. The same image can run on a laptop, in CI or on a server, as long as the target supports the image's operating system and CPU architecture." },
+        { "t": "image", "src": "DockerLearn/Images/VMs_vs_Containers.jpeg", "alt": "Diagram comparing virtual machines, each with a guest OS on a hypervisor, to containers sharing one host kernel", "caption": "Virtual machines versus containers, from the repo's DockerLearn notes." }
+      ]
+    },
+    {
+      "id": "history", "kind": "concepts", "title": "A short history", "level": "beginner", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "Docker did not invent containers, namespaces or cgroups. Its major contribution was making container workflows approachable: package an app into an image, share it, run it predictably." },
+        { "t": "timeline", "items": [
+          { "label": "1979", "text": "Unix chroot changes a process's apparent root directory: an early form of filesystem isolation." },
+          { "label": "2000", "text": "FreeBSD Jails extend isolation to processes, filesystems, users and networking." },
+          { "label": "2006-2008", "text": "Process containers, later cgroups, allow accounting for and limiting groups of processes." },
+          { "label": "2008", "text": "Linux Containers (LXC) combine kernel features into system containers." },
+          { "label": "2013", "text": "Docker is publicly introduced." },
+          { "label": "2015", "text": "The Open Container Initiative (OCI) starts standardizing image formats and runtime behaviour." },
+          { "label": "2016 onward", "text": "Orchestration, including Kubernetes, becomes widely adopted." }
+        ] }
+      ]
+    },
+    {
+      "id": "pipeline", "kind": "how", "title": "How Docker works: the pipeline", "level": "beginner", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "Think of Docker as a pipeline from description to running process. An **image** is the packaged template; a **container** is a runnable instance created from it. One image can create many containers." },
+        { "t": "stepper", "title": "From Dockerfile to running container", "diagram": {
+          "direction": "LR",
+          "nodes": [
+            { "id": "df", "label": "Dockerfile", "detail": "Text recipe describing the environment and startup command.", "group": "build" },
+            { "id": "img", "label": "Image", "detail": "Read-only layered template produced by docker build.", "group": "build" },
+            { "id": "reg", "label": "Registry", "detail": "Stores and distributes images, for example Docker Hub.", "group": "share" },
+            { "id": "ctr", "label": "Container", "detail": "A running instance of the image with a writable layer on top.", "group": "run" }
+          ],
+          "edges": [["df", "img", "docker build"], ["img", "reg", "docker push"], ["reg", "img", "docker pull"], ["img", "ctr", "docker run"]]
+        }, "steps": [
+          { "title": "Describe", "text": "Write a Dockerfile describing the environment and startup instructions.", "highlight": ["df"] },
+          { "title": "Build", "text": "`docker build` turns the Dockerfile into an image.", "highlight": ["df", "img"] },
+          { "title": "Store or share", "text": "Keep the image locally or `docker push` it to a registry; others can `docker pull` it.", "highlight": ["img", "reg"] },
+          { "title": "Create and start", "text": "`docker run` creates a container from the image and starts it. Connect networks and storage as needed.", "highlight": ["img", "ctr"] }
+        ] },
+        { "t": "code", "lang": "bash", "caption": "The basic life of a container (DOCKER/README.md section 8.3)", "file": "DOCKER/README.md", "code": "# Run in the background, name it, publish host port 8080 to container port 80\ndocker run -d --name web -p 8080:80 nginx\n\ndocker ps                 # running containers\ndocker logs web           # output\ndocker exec -it web sh    # shell inside (container must be running)\ndocker stop web\ndocker rm web             # a stopped container still exists until removed" },
+        { "t": "reveal", "prompt": "You ran `docker stop web`, then `docker ps`, and web is gone from the list. Is the container deleted?", "hint": "Check what `docker ps` shows by default and what `-a` adds.", "blocks": [
+          { "t": "md", "text": "No. `docker ps` lists only running containers. A stopped container still exists, with its writable layer, until you `docker rm` it; `docker ps -a` shows it. This is also why an image and a container are different things." }
+        ] }
+      ]
+    },
+    {
+      "id": "internals", "kind": "concepts", "title": "How containers work inside Linux", "level": "intermediate", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "Containers are made from Linux kernel features. Docker provides the workflow and coordinates the pieces. Two features matter most: **namespaces** (what a process can *see*) and **cgroups** (what a process can *use*)." },
+        { "t": "tabs", "tabs": [
+          { "label": "Namespaces", "blocks": [
+            { "t": "compare", "title": "Namespaces from the repo notes", "columns": ["Namespace", "Isolates"], "rows": [
+              { "label": "PID", "cells": ["PID", "Process ID view and process tree"] },
+              { "label": "Network", "cells": ["Network", "Devices, routes, IP addresses, ports"] },
+              { "label": "Mount", "cells": ["Mount", "Filesystem mount points and layout"] },
+              { "label": "UTS", "cells": ["UTS", "Hostname and domain name"] },
+              { "label": "IPC", "cells": ["IPC", "Inter-process communication resources"] },
+              { "label": "User", "cells": ["User", "User and group ID mappings; root inside need not be root on the host"] }
+            ] },
+            { "t": "md", "text": "Namespaces separate **views**. By themselves they do not impose CPU or memory limits." }
+          ] },
+          { "label": "cgroups", "blocks": [
+            { "t": "md", "text": "Control groups let the kernel organize processes and account for or limit resources: CPU time and weights, memory, process counts, and block I/O. A container can be given a memory limit so it cannot use unlimited host memory. The exact behaviour when a limit is hit depends on the resource and kernel configuration." },
+            { "t": "code", "lang": "bash", "caption": "I ran this on Docker Desktop (Docker Engine 28.4.0): the 64m limit appears as bytes in the container's cgroup", "code": "docker run --rm -m 64m alpine cat /sys/fs/cgroup/memory.max\n# 67108864   (64 x 1024 x 1024)" }
+          ] },
+          { "label": "Layers", "blocks": [
+            { "t": "md", "text": "Images are built from **read-only layers**. When a container is created, the runtime adds a **writable layer** on top. Identical layers can be shared across images, which saves storage and transfer time. Data written only to the writable layer is removed with the container." },
+            { "t": "diagram", "title": "Container filesystem view", "direction": "TB", "nodes": [
+              { "id": "w", "label": "Writable container layer", "detail": "Runtime changes land here. Removing the container normally removes it.", "group": "rw" },
+              { "id": "l3", "label": "Image layer 3", "detail": "Read-only layer.", "group": "ro" },
+              { "id": "l2", "label": "Image layer 2", "detail": "Read-only layer.", "group": "ro" },
+              { "id": "l1", "label": "Image layer 1", "detail": "Read-only layer.", "group": "ro" },
+              { "id": "base", "label": "Base image layer", "detail": "Read-only starting layer, for example a minimal Linux userland.", "group": "ro" }
+            ], "edges": [["w", "l3"], ["l3", "l2"], ["l2", "l1"], ["l1", "base"]] }
+          ] }
+        ] },
+        { "t": "expand", "title": "Copy-on-write", "blocks": [
+          { "t": "md", "text": "Layers are presented as one filesystem view. When a file from a lower read-only layer is modified, it is **copied up** into the writable layer; the container sees the new version while the image stays unchanged. The implementation depends on the storage driver, so do not assume every Docker environment uses the same filesystem driver." }
+        ] }
+      ]
+    },
+    {
+      "id": "try", "kind": "example", "title": "See isolation for yourself", "level": "intermediate", "origin": "supplement",
+      "blocks": [
+        { "t": "md", "text": "I ran these commands on a Mac with Docker Desktop (Docker Engine 28.4.0). Your output will differ in ids and versions, but the behaviour is the point." },
+        { "t": "code", "lang": "bash", "code": "# 1. A PID namespace: the command you run is process 1\ndocker run --rm alpine ps\n#   PID   USER     TIME  COMMAND\n#     1 root      0:00 ps\n\n# 2. The writable layer: changes are visible with docker diff, and vanish with the container\ndocker run --name cow alpine sh -c 'echo hi > /newfile'\ndocker diff cow            # A /newfile\ndocker rm cow\ndocker run --rm alpine ls /newfile   # ls: /newfile: No such file or directory\n\n# 3. The kernel is shared (and on a Mac it is a Linux VM's kernel)\nuname -r                         # the host's kernel, for example a Darwin version on macOS\ndocker run --rm alpine uname -r  # a Linux kernel version" },
+        { "t": "reveal", "prompt": "Why does `uname -r` inside the container print a Linux version when you run Docker on a Mac?", "hint": "Containers share a kernel, but macOS is not Linux.", "blocks": [
+          { "t": "md", "text": "Linux containers need a Linux kernel. On macOS and Windows, Docker Desktop runs a lightweight Linux virtual machine, and the containers share *that* VM's kernel. This is the repo's note in section 6.2, and it is why containers are not a way to run a different host OS's kernel natively." }
+        ] }
+      ]
+    },
+    {
+      "id": "architecture", "kind": "concepts", "title": "Docker architecture and components", "level": "intermediate", "origin": "repo",
+      "blocks": [
+        { "t": "image", "src": "DockerLearn/Images/DockerArchitecture.jpeg", "alt": "Docker client, daemon and registry architecture diagram", "caption": "Client, daemon and registry, from the repo's DockerLearn notes." },
+        { "t": "diagram", "title": "From docker run to the kernel", "direction": "TB", "nodes": [
+          { "id": "cli", "label": "Docker CLI", "detail": "Accepts commands such as docker build and docker run and sends requests to the Engine API.", "group": "client" },
+          { "id": "api", "label": "Engine API", "detail": "The interface through which the CLI and other tools request Docker operations.", "group": "client" },
+          { "id": "dockerd", "label": "dockerd", "detail": "The daemon: manages images, containers, networks, volumes and registry communication.", "group": "engine" },
+          { "id": "containerd", "label": "containerd", "detail": "Manages container lifecycle tasks, image transfer and storage, and supervises running containers.", "group": "engine" },
+          { "id": "runc", "label": "runc", "detail": "A low-level OCI runtime that creates and runs the container using namespaces and cgroups.", "group": "engine" },
+          { "id": "kernel", "label": "Linux kernel", "detail": "Provides namespaces, cgroups and the other isolation features.", "group": "kernel" },
+          { "id": "registry", "label": "Registry", "detail": "Stores images; the daemon pushes to and pulls from it.", "group": "remote" }
+        ], "edges": [["cli", "api"], ["api", "dockerd"], ["dockerd", "containerd"], ["containerd", "runc"], ["runc", "kernel"], ["dockerd", "registry", "push / pull"]], "caption": "The notes stress this is a high-level view; the arrangement varies by Docker version, operating system and installation." },
+        { "t": "callout", "tone": "warn", "title": "The daemon is highly privileged", "text": "Per the repo notes, on many Linux systems membership in the `docker` group effectively grants root-level capabilities. Protect the daemon socket and any remote API." },
+        { "t": "reveal", "prompt": "Which single component of the chain actually uses namespaces and cgroups to create the container process?", "hint": "It is the lowest-level piece before the kernel.", "blocks": [
+          { "t": "md", "text": "**runc**, the OCI runtime. The CLI accepts commands, `dockerd` manages Docker objects and API requests, `containerd` manages lifecycle tasks, and `runc` performs the low-level creation and execution." }
+        ] }
+      ]
+    },
+    {
+      "id": "vm", "kind": "concepts", "title": "Containers versus virtual machines", "level": "intermediate", "origin": "repo",
+      "blocks": [
+        { "t": "compare", "title": "Containers vs VMs", "columns": ["Containers", "Virtual machines"], "rows": [
+          { "label": "Isolation layer", "cells": ["Operating-system-level (process and kernel features)", "Hardware virtualization via a hypervisor"] },
+          { "label": "Kernel", "cells": ["Shares the host kernel (for Linux containers)", "Each VM has its own guest kernel"] },
+          { "label": "Startup", "cells": ["Usually fast", "Usually slower; a guest OS boots"] },
+          { "label": "Overhead and density", "cells": ["Generally lower overhead, often more workloads per host", "Generally higher overhead, often fewer workloads"] },
+          { "label": "Isolation strength", "cells": ["Process and kernel isolation; depends on configuration", "Separate guest kernel and virtual hardware boundary"] },
+          { "label": "Best for", "cells": ["Application packaging, CI jobs, services", "Different kernels, legacy OS needs, VM-level separation"] }
+        ] },
+        { "t": "md", "text": "They are not mutually exclusive: a common production setup runs containers **inside** VMs, combining VM-level infrastructure isolation with container-level packaging. Because the kernel is shared, containers should not automatically be treated as equal to a strongly isolated VM. Use least privilege, avoid unnecessary capabilities and keep hosts patched." }
+      ]
+    },
+    {
+      "id": "mistakes", "kind": "mistakes", "title": "Common mistakes", "level": "beginner", "origin": "supplement",
+      "blocks": [
+        { "t": "md", "text": "The big ones are thinking a container is a tiny VM, losing data by writing to the container filesystem, and mixing up images, containers and tags. The interactive list below covers each." }
+      ]
+    },
+    {
+      "id": "best-practices", "kind": "best-practices", "title": "Best practices", "level": "intermediate", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "From the repo notes:\n\n- Keep persistent data in volumes or bind mounts, not the writable layer.\n- Prefer `docker stop` (graceful) over `docker kill`.\n- Pin images by digest when exact reproducibility matters; tags can move.\n- Use `docker compose` (Compose V2) rather than the legacy `docker-compose` command when possible.\n- Bind to loopback (`-p 127.0.0.1:8080:80`) when only local access is needed.\n- Inspect before you prune; prune commands delete data.\n- Apply least privilege; containers share the host kernel." }
+      ]
+    },
+    {
+      "id": "advanced", "kind": "advanced", "title": "Going deeper", "level": "advanced", "origin": "supplement",
+      "blocks": [
+        { "t": "expand", "title": "Resource limits are not the same as isolation", "blocks": [
+          { "t": "md", "text": "A process in a PID namespace cannot see other containers' processes, but without a cgroup limit it can still use as much CPU and memory as the host allows. Production setups set both: isolation by default, plus explicit limits such as `-m` for memory." }
+        ] },
+        { "t": "expand", "title": "Why the OCI matters", "blocks": [
+          { "t": "md", "text": "The Open Container Initiative standardizes the image format and the runtime specification. That is why `runc` can run images regardless of which tool built them, and why other tools can replace parts of the Docker stack (for example Kubernetes talking to containerd). The repo mentions the OCI in its history and `runc` sections; the Kubernetes point is background I am adding." }
+        ] }
+      ]
+    },
+    {
+      "id": "related", "kind": "related", "title": "Related topics", "level": "beginner", "origin": "supplement",
+      "blocks": [
+        { "t": "md", "text": "*Linux for Cloud Engineers* explains processes, filesystems and permissions behind namespaces and cgroups. *Dockerfiles, Volumes, Networks and Compose* is next, and *Kubernetes Architecture* shows how containers are orchestrated across machines." }
+      ]
+    }
+  ],
+  "mistakes": [
+    { "id": "m1", "title": "Thinking a container is a small VM", "wrong": "Each container boots its own operating system and kernel.", "why": "A Linux container is an isolated group of processes sharing the host kernel; only a VM brings a guest kernel.", "fix": "Think 'isolated process with its own filesystem view', and remember the shared kernel is part of the security boundary." },
+    { "id": "m2", "title": "Storing important data in the container filesystem", "wrong": "Files written inside a container are safe because the container is restarted, not rebuilt.", "why": "The writable layer lives and dies with the container; removing it removes the data.", "fix": "Mount a named volume or bind mount for anything that must persist." },
+    { "id": "m3", "title": "Mixing up image and container", "wrong": "docker rm web deletes the nginx image, and a stopped container is gone.", "why": "An image is a template; a container is an instance. docker rm removes the container; a stopped container exists until removed.", "fix": "Use docker ps -a to see stopped containers, docker image ls for images, docker rm and docker image rm for each." },
+    { "id": "m4", "title": "Treating tags as immutable", "wrong": "nginx:1.27 always points to exactly the same bytes.", "why": "A tag is a movable name; the publisher can repoint it.", "fix": "Pin by digest (image@sha256:...) for exact reproducibility." },
+    { "id": "m5", "title": "Assuming namespaces limit resources", "wrong": "An isolated container cannot hog the host's memory.", "why": "Namespaces separate views; cgroups provide limits.", "fix": "Set explicit limits (for example -m 512m) for services that need them." }
+  ],
+  "quiz": [
+    { "id": "q1", "type": "tf", "kind": "concept", "difficulty": 1, "prompt": "Each Linux container runs its own separate kernel, like a virtual machine.", "answer": false, "explain": "Linux containers are isolated processes that share the host kernel. Only virtual machines run a guest kernel.", "hint": "What does the notes' architecture diagram put beneath the containers?" },
+    { "id": "q2", "type": "mcq", "kind": "concept", "difficulty": 1, "prompt": "Which Linux kernel feature lets you cap a container's memory use?", "options": ["PID namespaces", "UTS namespaces", "cgroups", "chroot"], "answer": 2, "explain": "Control groups account for and limit resources such as CPU and memory.", "wrong": { "0": "PID namespaces isolate the process ID view, not resource usage.", "1": "UTS namespaces isolate hostname and domain name.", "3": "chroot only changes the apparent root directory; it is an early isolation tool with no resource limits." }, "hint": "One feature isolates views, the other limits usage." },
+    { "id": "q3", "type": "mcq", "kind": "concept", "difficulty": 1, "prompt": "What do namespaces provide?", "options": ["Separate views of resources such as processes, network and mounts", "CPU and memory limits", "A separate guest operating system", "Encryption of the image layers"], "answer": 0, "explain": "Namespaces give a process its own view of selected system resources; they do not impose limits.", "wrong": { "1": "Limits come from cgroups.", "2": "A guest OS is a VM feature.", "3": "Layers are not encrypted by namespaces." }, "hint": "Think of isolation of what a process can see." },
+    { "id": "q4", "type": "mcq", "kind": "code", "difficulty": 2, "prompt": "What does this command print on the host?", "code": { "lang": "bash", "code": "docker run --rm alpine ps" }, "options": ["Every process running on the host", "Processes of all running containers", "Nothing; ps is not available in containers", "Only the container's own processes, with ps itself as PID 1"], "answer": 3, "explain": "A PID namespace gives the container its own process tree, and the command you run is the first process. I ran it and saw a single line: PID 1, ps.", "wrong": { "0": "The PID namespace hides host processes.", "1": "Each container has its own PID namespace.", "2": "Alpine ships a ps applet via BusyBox." }, "hint": "Which namespace controls the process list?" },
+    { "id": "q5", "type": "mcq", "kind": "debug", "difficulty": 2, "prompt": "A teammate saves uploads to /data inside a container. After `docker rm app` and `docker run` of a fresh container, the files are gone. What is the fix?", "code": { "lang": "bash", "code": "docker run -d --name app myimage\n# app writes files to /data\ndocker rm -f app\ndocker run -d --name app myimage   # /data is empty" }, "options": ["Use docker stop instead of docker rm -f", "Mount a named volume at /data so the data lives outside the container's writable layer", "Rebuild the image with a larger base layer", "Run with --rm so the container is cleaned automatically"], "answer": 1, "explain": "The writable layer is removed with the container. A volume is storage managed outside it and persists.", "wrong": { "0": "The container was removed either way; a stopped container is only kept until it is removed.", "2": "Layer size is irrelevant; image layers are read-only.", "3": "--rm deletes the container even faster and does not preserve data." }, "hint": "Where does data belong if it must outlive a container?" },
+    { "id": "q6", "type": "multi", "kind": "concept", "difficulty": 2, "prompt": "Which statements are true? Select all that apply.", "options": ["A container adds a writable layer on top of the image layers", "A stopped container still exists until it is removed", "docker rm web also deletes the nginx image", "A tag such as nginx:1.27 is guaranteed never to change"], "answer": [0, 1], "explain": "Containers have a writable layer and persist after stopping until removed. docker rm removes only the container, and tags can move.", "wrong": { "2": "Images are removed with docker image rm.", "3": "The notes say a tag is a movable name; pin a digest for repeatability." }, "hint": "Separate image facts from container facts." },
+    { "id": "q7", "type": "mcq", "kind": "scenario", "difficulty": 2, "prompt": "On a MacBook, `docker run --rm alpine uname -r` prints a Linux kernel version. Why?", "options": ["Docker translates macOS system calls into Linux ones for each container", "macOS contains a Linux kernel that containers use directly", "Docker Desktop runs Linux containers inside a lightweight Linux VM, which supplies the kernel", "alpine includes its own kernel image"], "answer": 2, "explain": "Linux containers need a Linux kernel; Docker Desktop provides one through a small VM, and the containers share it.", "wrong": { "0": "There is no per-container syscall translation layer described in the notes.", "1": "macOS is not Linux and has no Linux kernel.", "3": "Images contain userland files, not a running kernel; containers share the host's (here the VM's) kernel." }, "hint": "The notes mention what Docker Desktop does on macOS and Windows." },
+    { "id": "q8", "type": "short", "kind": "concept", "difficulty": 2, "prompt": "Name the low-level OCI runtime that creates and runs containers using namespaces and cgroups.", "accept": ["runc"], "modelAnswer": "runc", "explain": "runc performs the low-level container creation and execution; containerd manages lifecycle tasks above it.", "hint": "It is four letters and sits just above the kernel in the chain." },
+    { "id": "q9", "type": "tf", "kind": "concept", "difficulty": 2, "prompt": "On many Linux systems, membership in the docker group effectively grants root-level capabilities.", "answer": true, "explain": "Access to the Docker daemon is highly privileged, so protect the socket and any remote API.", "hint": "What can a user do if they can ask the daemon to start any container?" },
+    { "id": "q10", "type": "mcq", "kind": "scenario", "difficulty": 3, "prompt": "A security reviewer says 'containers are as isolated as VMs'. What is the strongest correction?", "options": ["Containers have no isolation at all", "Containers isolate hardware like a hypervisor does", "Containers are always more secure because they are smaller", "Linux containers share the host kernel, so the kernel is part of the shared security boundary; apply least privilege, patching and other controls"], "answer": 3, "explain": "The repo notes say containers should not automatically be treated as equivalent to strongly isolated VMs because the kernel is shared.", "wrong": { "0": "Namespaces and cgroups do provide real, process-level isolation.", "1": "Hardware virtualization is what hypervisors do, not containers.", "2": "Small size does not remove kernel sharing." }, "hint": "What is shared between all containers on a host?" }
+  ],
+  "exercises": [
+    {
+      "id": "e1", "title": "Run and inspect your first container", "difficulty": 1, "kind": "implementation",
+      "objective": "Use the core commands and tell image from container.",
+      "concepts": ["docker run", "docker ps", "image vs container"],
+      "statement": "Start nginx in the background named `web`, published on host port 8080. Show that it is running, read its logs, stop it, prove it still exists, then remove it. Which commands list images and which list containers?",
+      "hints": ["Use -d, --name and -p 8080:80.", "docker ps hides stopped containers.", "docker image ls lists images."],
+      "expected": "After stop, `docker ps -a` still lists web; after `docker rm web` it is gone, but `docker image ls` still shows nginx.",
+      "checklist": ["Port published as 8080:80", "I saw the stopped container with ps -a", "I removed the container but not the image"],
+      "solution": [
+        { "t": "code", "lang": "bash", "code": "docker run -d --name web -p 8080:80 nginx\ndocker ps\ndocker logs web\ndocker stop web\ndocker ps -a      # web is still listed as Exited\ndocker rm web\ndocker image ls   # nginx image remains" }
+      ],
+      "explanation": "The container is an instance with a writable layer; the image is the template. Stopping keeps the container, removing deletes the container only.",
+      "extra": "Add `-p 127.0.0.1:8080:80` and explain how that changes who can reach the port."
+    },
+    {
+      "id": "e2", "title": "Prove the writable layer is temporary", "difficulty": 2, "kind": "debug",
+      "objective": "Show data loss without a volume and fix it with a named volume.",
+      "concepts": ["writable layer", "volumes", "docker diff"],
+      "statement": "1) Write a file inside a container, show it with `docker diff`, remove the container and prove the file is gone. 2) Repeat using a named volume and prove the file survives into a second container.",
+      "hints": ["docker diff shows changes in the writable layer.", "Create a volume with docker volume create.", "Use --mount source=NAME,target=/data."],
+      "expected": "The first file disappears; the second is readable from a new container.",
+      "checklist": ["I used docker diff to see the change", "Without a volume the file vanished", "With a volume the second container read it"],
+      "solution": [
+        { "t": "code", "lang": "bash", "code": "# 1. no volume\ndocker run --name cow alpine sh -c 'echo hi > /newfile'\ndocker diff cow                      # A /newfile\ndocker rm cow\ndocker run --rm alpine ls /newfile   # No such file or directory\n\n# 2. with a named volume (pattern from DockerLearn/README.md)\ndocker volume create app-data\ndocker run --rm --mount source=app-data,target=/data alpine sh -c 'date > /data/created-at'\ndocker run --rm --mount source=app-data,target=/data alpine cat /data/created-at\ndocker volume rm app-data" }
+      ],
+      "explanation": "The first file lived only in the container's writable layer. The volume is storage managed by Docker outside any one container, so a new container can mount it.",
+      "extra": "Why is `docker volume rm` a destructive step, and what should you check first?"
+    },
+    {
+      "id": "e3", "title": "Explain and harden a docker run", "difficulty": 3, "kind": "scenario",
+      "objective": "Trace a command through the Docker components and name risks.",
+      "concepts": ["architecture", "cgroups", "security"],
+      "statement": "A teammate runs `docker run -d -p 8080:80 -m 256m nginx` on a shared Linux server and adds themselves to the `docker` group. Describe, in order, which components handle the request, which kernel features give isolation and the memory cap, and name two risks and how you would reduce them.",
+      "hints": ["CLI to API to dockerd to containerd to runc.", "Isolation versus limits: which feature is which?", "Think about group membership and the published port."],
+      "expected": "A component chain, namespaces for isolation, cgroups for -m, and mitigations for the docker group and port exposure.",
+      "checklist": ["Chain CLI, dockerd, containerd, runc", "Namespaces for isolation, cgroups for -m 256m", "Docker group risk named", "Port exposure risk named"],
+      "solution": [
+        { "t": "md", "text": "1. The CLI sends the request to the Engine API; `dockerd` pulls the image if needed and creates the container; `containerd` manages its lifecycle; `runc` creates the process using namespaces and cgroups.\n2. Namespaces (PID, network, mount, UTS, IPC...) isolate what the process sees; a cgroup memory limit enforces the 256 MB cap.\n3. Risk: `docker` group membership is effectively root on many Linux systems, so restrict it and protect the socket. Risk: `-p 8080:80` can expose the port beyond localhost, so bind with `-p 127.0.0.1:8080:80` if local access is enough. Also keep the host kernel patched, since containers share it." }
+      ],
+      "explanation": "This ties the architecture and kernel sections together and applies the repo's security notes.",
+      "extra": "How would the answer change if the same command ran on a developer's Mac with Docker Desktop?"
+    }
+  ],
+  "interview": [
+    {
+      "id": "i1", "level": 1, "type": "conceptual",
+      "question": "What is the difference between a container and a virtual machine?",
+      "hint": "Where is the kernel?",
+      "answer": "A VM virtualizes hardware and runs a full guest OS with its own kernel on a hypervisor. A Linux container is an isolated group of processes that shares the host kernel, with its own filesystem view, network and process tree. Containers start faster and use fewer resources; VMs give a stronger isolation boundary and can run a different kernel or OS. They are often combined: containers inside VMs.",
+      "keyPoints": ["Shared kernel vs guest kernel", "Containers are isolated processes", "Faster, lighter vs stronger boundary", "Often used together"],
+      "commonWrong": [ { "answer": "A container is a lightweight VM.", "why": "It is not virtualized hardware; it shares the host kernel." } ],
+      "followups": [ { "q": "Can a Linux container run natively on macOS?", "a": "Not directly; Docker Desktop runs a small Linux VM and containers share its kernel." } ]
+    },
+    {
+      "id": "i2", "level": 2, "type": "conceptual",
+      "question": "How does Docker isolate and limit containers on Linux?",
+      "hint": "Two kernel features and one filesystem idea.",
+      "answer": "**Namespaces** give each container its own view of PIDs, network, mounts, hostname, IPC and users. **cgroups** account for and limit CPU, memory, process counts and I/O. A **layered, copy-on-write filesystem** gives the container its own writable layer over shared read-only image layers. None of these create a new kernel, which is why the kernel remains a shared security boundary.",
+      "keyPoints": ["Namespaces isolate views", "cgroups limit resources", "Layered copy-on-write filesystem", "Shared kernel caveat"],
+      "commonWrong": [ { "answer": "Namespaces also limit CPU and memory.", "why": "Limits come from cgroups." } ],
+      "followups": [
+        { "q": "What is the user namespace for?", "a": "It maps user and group IDs so a process can be root inside the container without being root on the host." },
+        { "q": "How could you verify a memory limit?", "a": "Run with -m 64m and read /sys/fs/cgroup/memory.max inside the container; on cgroup v2 it shows 67108864." }
+      ]
+    },
+    {
+      "id": "i3", "level": 2, "type": "conceptual",
+      "question": "Explain images, layers and containers. What happens to data written in a container?",
+      "hint": "Read-only layers plus one writable layer.",
+      "answer": "An image is an immutable, layered, read-only template. Starting a container adds a writable layer on top and gives it runtime configuration, networking and a process tree. Modified lower-layer files are copied up (copy-on-write). The writable layer is deleted with the container, so persistent data belongs in volumes or bind mounts. Identical layers are shared between images.",
+      "keyPoints": ["Immutable layered image", "Writable layer per container", "Copy-on-write", "Use volumes for persistence"],
+      "commonWrong": [ { "answer": "Changes in a container update the image.", "why": "The image is unchanged; changes go to the container's writable layer." } ],
+      "followups": [ { "q": "Why are layers useful?", "a": "Shared layers save storage and transfer time, and unchanged layers can be reused in rebuilds." } ]
+    },
+    {
+      "id": "i4", "level": 3, "type": "scenario",
+      "question": "Walk me through what happens when you run `docker run -d -p 8080:80 nginx`.",
+      "hint": "Start at the CLI and end at the kernel.",
+      "answer": "The CLI sends a request to the Engine API. `dockerd` checks for the image locally and, if missing, pulls it from the registry (Docker Hub by default). It creates the container with a writable layer, network settings and the port mapping from host 8080 to container 80. `containerd` manages the lifecycle and `runc` creates the process using namespaces and cgroups. The container runs in the background (`-d`). The exact internals vary by version and platform.",
+      "keyPoints": ["CLI to API to dockerd", "Image pulled if absent", "containerd then runc", "Namespaces and cgroups", "Port publishing"],
+      "commonWrong": [ { "answer": "The CLI itself starts the container process.", "why": "The CLI is only a client; the daemon and runtime do the work." } ],
+      "followups": [ { "q": "Where does the image come from if not local?", "a": "A registry, Docker Hub by default for unqualified names." } ]
+    },
+    {
+      "id": "i5", "level": 3, "type": "debugging",
+      "question": "Users report lost data after redeploying a container, and the old container is no longer listed. How do you diagnose and prevent this?",
+      "hint": "Where was the data written?",
+      "answer": "Check where the application writes: if it is the container filesystem, the data was in the writable layer and was deleted with the container. `docker diff <container>` (while it exists) shows what lives there, and `docker inspect` shows mounts. Prevention: mount a named volume (or a bind mount for development) at the data path, back it up, and avoid pruning volumes carelessly. Also note `docker ps -a` shows stopped containers, so a stopped one may still hold recoverable data until removed.",
+      "keyPoints": ["Writable layer is per container", "docker diff and docker inspect", "Use volumes", "Back up and avoid careless pruning"],
+      "commonWrong": [ { "answer": "Restart the container to recover the data.", "why": "If the container was removed, its writable layer is gone." } ],
+      "followups": [ { "q": "Volume vs bind mount?", "a": "Volumes are managed by Docker and are usually best for application data; bind mounts map a host path and suit source code and config in development." } ]
+    }
+  ],
+  "flashcards": [
+    { "id": "f1", "kind": "definition", "front": "Docker image", "back": "A read-only, layered template used to create containers." },
+    { "id": "f2", "kind": "definition", "front": "Docker container", "back": "A runnable instance of an image with its own writable layer and runtime configuration." },
+    { "id": "f3", "kind": "concept", "front": "Namespaces vs cgroups", "back": "Namespaces isolate what a process sees; cgroups limit what it can use." },
+    { "id": "f4", "kind": "concept", "front": "Name the Linux namespaces in the notes", "back": "PID, network, mount, UTS, IPC, user, and cgroup." },
+    { "id": "f5", "kind": "concept", "front": "What happens to data in the writable layer on docker rm?", "back": "It is deleted with the container. Use volumes or bind mounts to persist data." },
+    { "id": "f6", "kind": "concept", "front": "Chain from docker CLI to kernel", "back": "CLI, Engine API, dockerd, containerd, runc, Linux kernel." },
+    { "id": "f7", "kind": "concept", "front": "Why do containers on macOS show a Linux kernel?", "back": "Docker Desktop runs a lightweight Linux VM; containers share that VM's kernel." },
+    { "id": "f8", "kind": "definition", "front": "Copy-on-write", "back": "A lower read-only layer's file is copied to the writable layer when modified; the image stays unchanged." },
+    { "id": "f9", "kind": "concept", "front": "Containers vs VMs: kernel", "back": "Linux containers share the host kernel; each VM has its own guest kernel." },
+    { "id": "f10", "kind": "concept", "front": "Why pin images by digest?", "back": "Tags are movable names; a digest identifies exact content." },
+    { "id": "f11", "kind": "concept", "front": "Why is docker group membership sensitive?", "back": "The daemon is highly privileged; on many Linux systems group members effectively have root-level capability." }
+  ]
+}

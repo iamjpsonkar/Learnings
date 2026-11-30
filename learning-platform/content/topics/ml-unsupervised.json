@@ -1,0 +1,1217 @@
+{
+ "id": "ml-unsupervised",
+ "summary": "Finding structure without labels: k-means and hierarchical clustering, Apriori and Eclat association rules (support, confidence, lift), and PCA, LDA and Kernel PCA for dimensionality reduction.",
+ "minutes": 40,
+ "tags": [
+  "clustering",
+  "k-means",
+  "association rules",
+  "PCA",
+  "dimensionality reduction"
+ ],
+ "sources": [
+  {
+   "path": "ML_Learnings/README.md",
+   "note": "Clustering (2359-2648), Association Rule Learning (2649-2846) and Dimensionality Reduction (3723-4120) sections"
+  },
+  {
+   "path": "ML_Learnings/Clustering/K_Mean_Clustering/Datasets/k_means_clustering.py",
+   "note": "K-means on Mall_Customers"
+  },
+  {
+   "path": "ML_Learnings/Clustering/Hierarchical_Clustering/Datasets/hierarchical_clustering.py",
+   "note": "Agglomerative clustering with ward linkage"
+  },
+  {
+   "path": "ML_Learnings/Association_Rule_Learning/Apriori_Algorithm/Datasets/apriori.py",
+   "note": "Apriori with apyori"
+  },
+  {
+   "path": "ML_Learnings/Association_Rule_Learning/Eclat/Datasets/eclat.py",
+   "note": "Eclat script (uses apyori's apriori)"
+  },
+  {
+   "path": "ML_Learnings/Dimensionality_Reduction/Principal_Component_Analysis/Datasets/principal_component_analysis.py",
+   "note": "PCA on Wine.csv"
+  },
+  {
+   "path": "ML_Learnings/Clustering/K_Mean_Clustering/K_Mean_Steps.png",
+   "note": "K-means step list"
+  },
+  {
+   "path": "ML_Learnings/Dimensionality_Reduction/PCA_vs_LDA.png",
+   "note": "PCA versus LDA diagram"
+  }
+ ],
+ "recap": {
+  "summary": "Unsupervised learning works on data without a target column. Clustering groups similar rows (k-means picks K centroids; hierarchical builds a dendrogram), association rules find items that occur together (support, confidence, lift), and dimensionality reduction (PCA, LDA, Kernel PCA) compresses many features into a few.",
+  "keyPoints": [
+   "K-means: choose K, place centroids, assign points to the nearest centroid, recompute centroids, repeat until no reassignment.",
+   "WCSS always falls as K grows (it is 0 when K equals the number of points), so look for the elbow, not the minimum.",
+   "Hierarchical clustering merges the closest clusters bottom-up; cut the dendrogram at the tallest vertical gap to choose the cluster count.",
+   "support(A) = count(A)/N; confidence(A to B) = count(A and B)/count(A); lift = confidence / support(B).",
+   "Lift above 1 means A and B occur together more than chance; lift is symmetric, confidence is not.",
+   "PCA is unsupervised and keeps directions of maximum variance; LDA is supervised and keeps directions that separate classes.",
+   "Fit PCA, LDA and scalers on training data, then transform test data."
+  ],
+  "definitions": [
+   {
+    "term": "Centroid",
+    "meaning": "The mean position of all points in a cluster."
+   },
+   {
+    "term": "WCSS",
+    "meaning": "Within-cluster sum of squares: the sum of squared distances from each point to its cluster centroid."
+   },
+   {
+    "term": "Dendrogram",
+    "meaning": "A tree diagram recording the order and distance at which clusters were merged."
+   },
+   {
+    "term": "Lift",
+    "meaning": "How many times more often A and B occur together than expected if they were independent: confidence(A to B) / support(B)."
+   },
+   {
+    "term": "Principal component",
+    "meaning": "A direction (eigenvector of the covariance matrix) along which the data varies the most, ordered by eigenvalue."
+   }
+  ]
+ },
+ "sections": [
+  {
+   "id": "intro",
+   "kind": "intro",
+   "title": "Learning without labels",
+   "level": "beginner",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "In supervised learning every row has an answer (price, class). **Unsupervised learning** has no answer column; the algorithm looks for structure by itself. The repository covers three families:\n\n- **Clustering** (k-means, hierarchical): put similar rows into groups, for example mall customers by income and spending score.\n- **Association rule learning** (Apriori, Eclat): find items that appear together, as in 'people who watch Movie 1 also watch Movie 2'.\n- **Dimensionality reduction** (PCA, LDA, Kernel PCA): represent data with fewer features."
+    },
+    {
+     "t": "callout",
+     "tone": "note",
+     "title": "How to read this lesson",
+     "text": "*Repo* sections follow the notes in `ML_Learnings/README.md` and the scripts. *Supplement* sections add background. The runnable snippets use only the Python standard library, so the numbers can be checked."
+    }
+   ]
+  },
+  {
+   "id": "why",
+   "kind": "why",
+   "title": "Why it matters",
+   "level": "beginner",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "- **Customer segmentation and recommendations** rarely come with labels.\n- **Visualisation and speed:** reducing 13 features to 2 lets you plot the data and often speeds up later models.\n- **Interview staples:** how k-means works and fails, how to choose K, what support/confidence/lift mean, and PCA versus LDA are common questions."
+    }
+   ]
+  },
+  {
+   "id": "kmeans",
+   "kind": "how",
+   "title": "K-means clustering",
+   "level": "beginner",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "K-means is the repo's first clustering algorithm. Its steps appear in the diagram from the README."
+    },
+    {
+     "t": "image",
+     "src": "ML_Learnings/Clustering/K_Mean_Clustering/K_Mean_Steps.png",
+     "alt": "Five steps of k-means: choose K, pick random centroids, assign points to closest centroid, recompute centroids, reassign until nothing changes",
+     "caption": "K-means steps (repo diagram). The loop of steps 4 and 5 repeats until no point changes cluster."
+    },
+    {
+     "t": "stepper",
+     "title": "K-means on six 1D points: 1, 2, 3, 10, 11, 12 with K = 2",
+     "diagram": {
+      "direction": "LR",
+      "nodes": [
+       {
+        "id": "init",
+        "label": "Pick centroids",
+        "detail": "Start with centroids at 1 and 2.",
+        "group": "setup"
+       },
+       {
+        "id": "assign",
+        "label": "Assign",
+        "detail": "Each point joins its nearest centroid.",
+        "group": "loop"
+       },
+       {
+        "id": "update",
+        "label": "Update",
+        "detail": "Each centroid moves to the mean of its points.",
+        "group": "loop"
+       },
+       {
+        "id": "check",
+        "label": "Changed?",
+        "detail": "If any point moved cluster, repeat; otherwise stop.",
+        "group": "loop"
+       },
+       {
+        "id": "done",
+        "label": "Done",
+        "detail": "Final clusters and centroids.",
+        "group": "out"
+       }
+      ],
+      "edges": [
+       [
+        "init",
+        "assign"
+       ],
+       [
+        "assign",
+        "update"
+       ],
+       [
+        "update",
+        "check"
+       ],
+       [
+        "check",
+        "assign",
+        "yes"
+       ],
+       [
+        "check",
+        "done",
+        "no"
+       ]
+      ]
+     },
+     "steps": [
+      {
+       "title": "Initial centroids",
+       "text": "Centroids c0 = 1 and c1 = 2.",
+       "highlight": [
+        "init"
+       ]
+      },
+      {
+       "title": "First assignment",
+       "text": "1 goes to c0. All of 2, 3, 10, 11, 12 are closer to 2 than to 1 (2 is distance 0, 3 is distance 1 versus 2), so they go to c1.",
+       "highlight": [
+        "assign"
+       ]
+      },
+      {
+       "title": "First update",
+       "text": "c0 = 1. c1 = (2 + 3 + 10 + 11 + 12) / 5 = 7.6.",
+       "highlight": [
+        "update"
+       ]
+      },
+      {
+       "title": "Second assignment",
+       "text": "2 is 1 away from c0 but 5.6 from c1; 3 is 2 away versus 4.6. So 2 and 3 move to c0. The points 10, 11, 12 stay with c1. Something changed, so repeat.",
+       "highlight": [
+        "assign",
+        "check"
+       ]
+      },
+      {
+       "title": "Second update",
+       "text": "c0 = (1 + 2 + 3) / 3 = 2. c1 = (10 + 11 + 12) / 3 = 11.",
+       "highlight": [
+        "update"
+       ]
+      },
+      {
+       "title": "Converged",
+       "text": "No point changes cluster. WCSS = (1 + 0 + 1) + (1 + 0 + 1) = 4.",
+       "highlight": [
+        "check",
+        "done"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "callout",
+     "tone": "tip",
+     "title": "The random initialisation trap",
+     "text": "Bad starting centroids can lead to a poor final answer. The repo notes this and uses `init='k-means++'` in its code, which spreads out the starting centroids (supplement: it chooses each new centroid with probability proportional to its squared distance from the nearest one already chosen)."
+    }
+   ]
+  },
+  {
+   "id": "kmeans-code",
+   "kind": "code",
+   "title": "K-means and WCSS in code",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "code",
+     "lang": "python",
+     "run": false,
+     "file": "ML_Learnings/README.md",
+     "caption": "The repo's elbow method and final fit (needs scikit-learn and Mall_Customers.csv)",
+     "code": "from sklearn.cluster import KMeans\nwcss = []\nfor i in range(1, 11):\n    kmeans = KMeans(n_clusters = i, init = 'k-means++', random_state = 42)\n    kmeans.fit(X)\n    wcss.append(kmeans.inertia_)\n\nK = 5\nkmeans = KMeans(n_clusters = K, init = 'k-means++', random_state = 42)\ny_kmeans = kmeans.fit_predict(X)"
+    },
+    {
+     "t": "md",
+     "text": "`kmeans.inertia_` is WCSS: the sum over clusters of the squared distance from each point to its centroid. Here it is in plain Python, reproducing the stepper."
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "caption": "K-means for 1D data and WCSS for K = 1, 2 and N",
+     "code": "def kmeans_1d(points, centroids):\n    while True:\n        clusters = [[] for _ in centroids]\n        for p in points:\n            nearest = min(range(len(centroids)), key=lambda i: abs(p - centroids[i]))\n            clusters[nearest].append(p)\n        new = [sum(c) / len(c) if c else centroids[i] for i, c in enumerate(clusters)]\n        if new == centroids:\n            return centroids, clusters\n        centroids = new\n\ndef wcss(centroids, clusters):\n    return sum((p - c) ** 2 for c, cl in zip(centroids, clusters) for p in cl)\n\npts = [1, 2, 3, 10, 11, 12]\ncents, cls = kmeans_1d(pts, [1.0, 2.0])\nprint(cents, cls, wcss(cents, cls))        # [2.0, 11.0] [[1, 2, 3], [10, 11, 12]] 4.0\n\nmean = sum(pts) / len(pts)\nprint(sum((p - mean) ** 2 for p in pts))   # K=1: 125.5\nprint(0)                                   # K=6: every point is its own centroid, WCSS = 0"
+    },
+    {
+     "t": "reveal",
+     "prompt": "WCSS drops from 125.5 (K = 1) to 4 (K = 2) and reaches 0 when K = 6. Why is K = 6 not the best choice?",
+     "hint": "What would the clusters mean?",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "WCSS can only go down as K grows, so minimising it always picks K = N, which is no grouping at all. The **elbow method** looks for the K after which extra clusters give only small improvements. Here the big drop is from K = 1 to K = 2, and the data really has two groups."
+      }
+     ]
+    },
+    {
+     "t": "image",
+     "src": "ML_Learnings/Clustering/K_Mean_Clustering/WCSS_Graph_Elbow.png",
+     "alt": "Elbow method chart of WCSS against number of clusters, with the elbow marked at 3",
+     "caption": "The repo's elbow diagram: WCSS falls steeply, then flattens at the elbow (K = 3 in this illustration)."
+    },
+    {
+     "t": "callout",
+     "tone": "warn",
+     "title": "Loose claim in the repo README (WCSS)",
+     "text": "The README writes `WCSS proportional to 1/K` ('inversely proportional'). That is not accurate: WCSS decreases as K grows but not like 1/K, and it is exactly 0 at K = N, whereas 1/K never reaches 0. The elbow method itself is sound."
+    }
+   ]
+  },
+  {
+   "id": "hierarchical",
+   "kind": "concepts",
+   "title": "Hierarchical clustering and dendrograms",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "**Agglomerative** hierarchical clustering starts with every point as its own cluster and repeatedly merges the two closest clusters until one remains. (The opposite, **divisive**, starts with one cluster and splits.) The merge history is stored as a **dendrogram**; the height of each bar is the distance between the clusters merged there.\n\nThe repo's rule for choosing the number of clusters: find the **longest vertical line that no horizontal line crosses**, draw a horizontal line through it, and count the vertical lines it crosses. That count is K. In the code the repo uses `sch.linkage(X, method='ward')` (minimum variance) and then `AgglomerativeClustering(n_clusters=5, linkage='ward')`."
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "caption": "Naive single-linkage clustering on 1D points, printing merge heights",
+     "code": "def single_linkage(points):\n    clusters = [[p] for p in points]\n    merges = []\n    while len(clusters) > 1:\n        best = None\n        for i in range(len(clusters)):\n            for j in range(i + 1, len(clusters)):\n                d = min(abs(a - b) for a in clusters[i] for b in clusters[j])\n                if best is None or d < best[0]:\n                    best = (d, i, j)\n        d, i, j = best\n        merged = clusters[i] + clusters[j]\n        clusters = [c for k, c in enumerate(clusters) if k not in (i, j)] + [merged]\n        merges.append((d, sorted(merged)))\n    return merges\n\nfor height, members in single_linkage([1, 2, 6, 7, 8, 20]):\n    print(height, members)\n# heights: 1, 1, 1, 4, 12\n# The biggest jump is 4 -> 12, so cutting there leaves 2 clusters: [1,2,6,7,8] and [20]"
+    },
+    {
+     "t": "compare",
+     "title": "K-means versus hierarchical",
+     "columns": [
+      "K-means",
+      "Agglomerative hierarchical"
+     ],
+     "rows": [
+      {
+       "label": "Needs K up front?",
+       "cells": [
+        "Yes (use the elbow method)",
+        "No: read K from the dendrogram"
+       ]
+      },
+      {
+       "label": "Output",
+       "cells": [
+        "One flat set of K clusters plus centroids",
+        "A full merge tree"
+       ]
+      },
+      {
+       "label": "Randomness",
+       "cells": [
+        "Depends on initial centroids",
+        "Deterministic for fixed linkage"
+       ]
+      },
+      {
+       "label": "Scales to large data?",
+       "cells": [
+        "Well (supplement)",
+        "Poorly: needs pairwise distances (supplement)"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "callout",
+     "tone": "warn",
+     "title": "API note: affinity was removed from scikit-learn",
+     "text": "The README and `hierarchical_clustering.py` call `AgglomerativeClustering(n_clusters=5, affinity='euclidean', linkage='ward')`. The repo pins `scikit-learn==1.1.2`, where that works. I downloaded scikit-learn 1.4.0 and its `AgglomerativeClustering.__init__` accepts `metric` and no longer has `affinity`, so on newer versions the call fails with a TypeError. Use `metric='euclidean'` (ward linkage only supports Euclidean anyway)."
+    },
+    {
+     "t": "callout",
+     "tone": "note",
+     "title": "Small inconsistency in the README",
+     "text": "The README says the same dendrogram image shows both 2 clusters and 3 clusters; the repo has separate images `Dendrograms_2_CL.png` and `Dendrograms_3_CL.png`, but the 3-cluster paragraph links the 2-cluster one."
+    }
+   ]
+  },
+  {
+   "id": "association",
+   "kind": "example",
+   "title": "Association rules: support, confidence, lift",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "An **association rule** `A -> B` says people who have A also tend to have B (movies watched, products bought). The repo defines three measures for Apriori and shows them as diagrams:\n\n- `support(A) = count(A) / N`\n- `confidence(A -> B) = count(A and B) / count(A)`\n- `lift(A -> B) = confidence(A -> B) / support(B)`"
+    },
+    {
+     "t": "image",
+     "src": "ML_Learnings/Association_Rule_Learning/Apriori_Algorithm/Apriori_Confidence.png",
+     "alt": "Confidence formula: number of watchlists containing M1 and M2 divided by number containing M1",
+     "caption": "Repo diagram: the denominator is the count of the rule's left-hand side."
+    },
+    {
+     "t": "reveal",
+     "prompt": "Out of 100 people, 10 watched M1, 40 watched M2 and 7 watched both. Compute confidence(M1 -> M2), confidence(M2 -> M1) and the lift of M1 -> M2.",
+     "hint": "Use the formulas above, with count(A) in the denominator.",
+     "blocks": [
+      {
+       "t": "code",
+       "lang": "python",
+       "code": "n, m1, m2, both = 100, 10, 40, 7\nsupport_m1, support_m2 = m1 / n, m2 / n\nconf_m1_m2 = both / m1\nconf_m2_m1 = both / m2\nlift = conf_m1_m2 / support_m2\nprint(support_m1, support_m2)                  # 0.1 0.4\nprint(conf_m1_m2, conf_m2_m1)                  # 0.7 0.175\nprint(round(lift, 2), round(conf_m2_m1 / support_m1, 2))   # 1.75 1.75"
+      },
+      {
+       "t": "md",
+       "text": "Lift is **symmetric**: both directions give 1.75, but confidence is not (0.7 versus 0.175). A lift above 1 means the pair occurs together more often than if the two were independent."
+      }
+     ]
+    },
+    {
+     "t": "callout",
+     "tone": "warn",
+     "title": "Verified inconsistency in the repo README (Apriori worked example)",
+     "text": "The README computes 'Confidence for M1 -> M2 = 7/40 = 17.5%'. By the repo's own formula (and diagram) confidence(M1 -> M2) = 7/10 = 70%; 7/40 is confidence(M2 -> M1). It then writes 'Lift = 17.5% / 10% = 1.75%'. The value 1.75 is right (it is confidence(M2 -> M1) / support(M1), and lift is symmetric) but lift is a ratio, not a percentage."
+    },
+    {
+     "t": "md",
+     "text": "**Eclat** is a simpler relative that only uses support and works on itemsets rather than rules. The README's example has these baskets: S1 = {A,B,C}, S2 = {A,B,D}, S3 = {C,E,D}, S4 = {A,E,B}, S5 = {A,B}. Let us count."
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "caption": "Support of itemsets (Eclat style) and confidence/lift for A -> B",
+     "code": "from itertools import combinations\n\nbaskets = [{'A', 'B', 'C'}, {'A', 'B', 'D'}, {'C', 'E', 'D'}, {'A', 'E', 'B'}, {'A', 'B'}]\nn = len(baskets)\n\ndef support(items):\n    return sum(items <= b for b in baskets) / n\n\nprint(support({'A', 'B'}))                       # 0.8 (4 of 5 baskets)\nconf = support({'A', 'B'}) / support({'A'})\nprint(conf, round(conf / support({'B'}), 2))     # 1.0 1.25\n\npairs = {}\nfor pair in combinations(sorted(set().union(*baskets)), 2):\n    pairs[pair] = support(set(pair))\nprint(max(pairs.items(), key=lambda kv: kv[1]))  # (('A', 'B'), 0.8)"
+    },
+    {
+     "t": "callout",
+     "tone": "warn",
+     "title": "Verified counting slip and a code note in the Eclat section",
+     "text": "The README says 'On the basis of above 6 sets' but lists 5, and says A and B are '100% times in the same set'. Basket S3 contains neither, so the pair appears in 4 of 5 baskets (support 0.8). It is true that every basket with A also has B (confidence 1.0). Also, both the README and `eclat.py` call apyori's `apriori(...)` function (with min_support, min_confidence, min_lift) and report only the support column; apyori is an Apriori implementation, not Eclat."
+    }
+   ]
+  },
+  {
+   "id": "dimred",
+   "kind": "concepts",
+   "title": "Dimensionality reduction: PCA, LDA, Kernel PCA",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "The repo applies each method to `Wine.csv`, reduces the features to 2 components, and then trains logistic regression on the reduced data. The PCA steps in the repo: standardise, get eigenvectors and eigenvalues of the covariance matrix (or use SVD), sort by eigenvalue, keep the top k, build the projection matrix W, then transform `X_new = X W`."
+    },
+    {
+     "t": "image",
+     "src": "ML_Learnings/Dimensionality_Reduction/PCA_vs_LDA.png",
+     "alt": "PCA keeps axes of maximum variance; LDA keeps axes that best separate classes",
+     "caption": "PCA finds the axes of maximum variance, LDA the axes that separate classes (repo diagram)."
+    },
+    {
+     "t": "compare",
+     "title": "Three techniques in the repo",
+     "columns": [
+      "PCA",
+      "LDA",
+      "Kernel PCA"
+     ],
+     "rows": [
+      {
+       "label": "Supervised?",
+       "cells": [
+        "No",
+        "Yes: uses the class labels",
+        "No"
+       ]
+      },
+      {
+       "label": "Goal",
+       "cells": [
+        "Directions of maximum variance",
+        "Directions that maximise class separation",
+        "PCA after an implicit non-linear (kernel) mapping"
+       ]
+      },
+      {
+       "label": "Linear?",
+       "cells": [
+        "Yes",
+        "Yes",
+        "No (repo uses kernel='rbf')"
+       ]
+      },
+      {
+       "label": "sklearn call in repo",
+       "cells": [
+        "PCA(n_components = 2)",
+        "LDA(n_components = 2)",
+        "KernelPCA(n_components = 2, kernel = 'rbf')"
+       ]
+      },
+      {
+       "label": "fit call",
+       "cells": [
+        "fit_transform(X_train)",
+        "fit_transform(X_train, y_train)",
+        "fit_transform(X_train)"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "caption": "PCA on five 2D points, by hand (2x2 eigenvalues from a closed formula)",
+     "code": "import math\n\nxs = [1, 2, 3, 4, 5]\nys = [2, 3, 5, 4, 6]\nn = len(xs)\nmx, my = sum(xs) / n, sum(ys) / n\na = sum((x - mx) ** 2 for x in xs) / (n - 1)               # var x\nd = sum((y - my) ** 2 for y in ys) / (n - 1)               # var y\nb = sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / (n - 1)   # covariance\n\nroot = math.sqrt(((a - d) / 2) ** 2 + b ** 2)\nl1, l2 = (a + d) / 2 + root, (a + d) / 2 - root\nprint(round(a, 2), round(b, 2), round(d, 2))   # 2.5 2.25 2.5\nprint(round(l1, 2), round(l2, 2))              # 4.75 0.25\nprint(round(l1 / (l1 + l2), 2))                # 0.95: PC1 explains 95% of the variance\n\n# a = d, so the principal axis is (1, 1)/sqrt(2). Project the first centred point (-2, -2):\nprint(round((-2 * 1 + -2 * 1) / math.sqrt(2), 3))   # -2.828"
+    },
+    {
+     "t": "callout",
+     "tone": "warn",
+     "title": "Verified typo in the README's LDA steps",
+     "text": "Step 5 of LDA says the transformation is 'Y = X*Y'. It should be `Y = X W`, where W is the d x k matrix of the chosen eigenvectors; Y cannot appear on both sides."
+    }
+   ]
+  },
+  {
+   "id": "mistakes",
+   "kind": "mistakes",
+   "title": "Common mistakes",
+   "level": "intermediate",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Typical errors are picking K by minimum WCSS, ignoring scale, mixing up confidence and lift, and fitting a reducer on all the data. The interactive list below covers each."
+    }
+   ]
+  },
+  {
+   "id": "best-practices",
+   "kind": "best-practices",
+   "title": "Best practices",
+   "level": "intermediate",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "- Scale features before k-means, hierarchical clustering and PCA; otherwise large-unit columns dominate.\n- Run k-means with several initialisations (`n_init`) and use `k-means++`.\n- Combine the elbow plot with a sanity check: do the clusters make business sense?\n- Do not only chase high lift: also look at support, since a rule seen in 3 baskets is unreliable.\n- Fit reducers on training data only, then `transform` the test data, as the repo does."
+    }
+   ]
+  },
+  {
+   "id": "advanced",
+   "kind": "advanced",
+   "title": "Going deeper",
+   "level": "advanced",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "expand",
+     "title": "Why PCA uses the covariance eigenvectors",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "The variance of the data projected on a unit direction w is `w^T C w`, where C is the covariance matrix. It is maximised by the eigenvector with the largest eigenvalue, and that eigenvalue equals the variance along the direction. The 'explained variance ratio' of a component is its eigenvalue divided by the sum of all eigenvalues, as in the 95% example above."
+      }
+     ]
+    },
+    {
+     "t": "expand",
+     "title": "How many components for LDA?",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "LDA can produce at most `min(number of features, number of classes - 1)` components. With the three-class wine data, 2 is the maximum, which matches the repo's `n_components = 2`."
+      }
+     ]
+    },
+    {
+     "t": "expand",
+     "title": "Where k-means struggles",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "K-means assumes roughly round clusters of similar size, because it uses distance to a mean. Two concentric rings or elongated clusters can be split badly. Density-based methods (such as DBSCAN, not in the repo) or a kernel-based approach handle such shapes better."
+      }
+     ]
+    },
+    {
+     "t": "expand",
+     "title": "The Apriori idea",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "If an itemset is infrequent, every larger itemset containing it is also infrequent. Apriori uses this to prune the search: it grows frequent itemsets level by level and discards candidates whose subsets were already infrequent. The repo's call keeps pairs with `min_support=0.003`, `min_confidence=0.2`, `min_lift=3`, `min_length=2`, `max_length=2`."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "related",
+   "kind": "related",
+   "title": "Related topics",
+   "level": "beginner",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Classification uses labels where this topic does not; PCA and LDA are often used as a step before a classifier, exactly as in the repo's Wine examples."
+    }
+   ]
+  }
+ ],
+ "mistakes": [
+  {
+   "id": "m1",
+   "title": "Choosing K by the lowest WCSS",
+   "wrong": "Pick the K with the smallest WCSS.",
+   "why": "WCSS always shrinks as K grows and is 0 at K = N.",
+   "fix": "Plot WCSS against K and pick the elbow, then check the clusters make sense."
+  },
+  {
+   "id": "m2",
+   "title": "Clustering unscaled features",
+   "wrong": "Run k-means on Age and Salary directly.",
+   "why": "Distances are dominated by the feature with the largest numbers.",
+   "fix": "Standardise first (the repo's Mall data uses two columns on similar scales, which is an exception)."
+  },
+  {
+   "id": "m3",
+   "title": "Confusing confidence with lift",
+   "wrong": "A rule with confidence 0.7 is surprising.",
+   "why": "If B is common anyway (support 0.4 or higher), 0.7 may be only modestly above chance. Lift compares to that baseline.",
+   "fix": "Report lift = confidence / support(B); above 1 means a real association."
+  },
+  {
+   "id": "m4",
+   "title": "Treating PCA components as original features",
+   "wrong": "PC1 is the most important column.",
+   "why": "A component is a mix of all original features and is unsupervised: variance is not the same as predictive power.",
+   "fix": "Inspect the loadings and use LDA or a supervised method when class separation is the goal."
+  },
+  {
+   "id": "m5",
+   "title": "Fitting PCA or LDA on the whole dataset",
+   "wrong": "Reduce first, then split into train and test.",
+   "why": "Test information shapes the components, causing leakage.",
+   "fix": "Split first; fit_transform on training data, transform on test data, as the repo does."
+  }
+ ],
+ "quiz": [
+  {
+   "id": "q1",
+   "type": "tf",
+   "kind": "concept",
+   "difficulty": 1,
+   "prompt": "K-means needs a target (label) column to learn the clusters.",
+   "answer": false,
+   "explain": "K-means is unsupervised: it uses only the feature values and the chosen K.",
+   "hint": "Which column does the repo's Mall_Customers example use as a label?"
+  },
+  {
+   "id": "q2",
+   "type": "mcq",
+   "kind": "concept",
+   "difficulty": 1,
+   "prompt": "What does the elbow method plot?",
+   "options": [
+    "Accuracy against K",
+    "WCSS against the number of clusters K",
+    "Support against confidence",
+    "Eigenvalue against component number"
+   ],
+   "answer": 1,
+   "explain": "The repo fits k-means for K = 1 to 10, records inertia_ (WCSS) and plots it, looking for the bend.",
+   "wrong": {
+    "0": "Clustering has no labels, so there is no accuracy.",
+    "2": "That belongs to association rules.",
+    "3": "That is the scree plot for PCA, a different idea."
+   },
+   "hint": "What does kmeans.inertia_ store?"
+  },
+  {
+   "id": "q3",
+   "type": "mcq",
+   "kind": "code",
+   "difficulty": 2,
+   "prompt": "What does this print?",
+   "code": {
+    "lang": "python",
+    "code": "n, m1, m2, both = 100, 10, 40, 7\nprint(both / m1)"
+   },
+   "options": [
+    "0.175",
+    "0.7",
+    "1.75",
+    "0.07"
+   ],
+   "answer": 1,
+   "explain": "both / m1 = 7 / 10 = 0.7, which is confidence(M1 -> M2).",
+   "wrong": {
+    "0": "0.175 is both / m2, i.e. confidence(M2 -> M1).",
+    "2": "1.75 is the lift.",
+    "3": "0.07 is the support of the pair, both / n."
+   },
+   "hint": "Confidence divides by the count of the left-hand side."
+  },
+  {
+   "id": "q4",
+   "type": "mcq",
+   "kind": "debug",
+   "difficulty": 2,
+   "prompt": "On a recent scikit-learn (1.4 or later) this line from the README fails. What is wrong and what is the fix?",
+   "code": {
+    "lang": "python",
+    "code": "from sklearn.cluster import AgglomerativeClustering\nhc = AgglomerativeClustering(n_clusters=5, affinity='euclidean', linkage='ward')\ny_hc = hc.fit_predict(X)"
+   },
+   "options": [
+    "n_clusters must be 2",
+    "ward is not a valid linkage",
+    "fit_predict does not exist",
+    "The affinity argument was removed; use metric='euclidean'"
+   ],
+   "answer": 3,
+   "explain": "The constructor now takes metric, not affinity. The repo pins an older version (1.1.2), where affinity still works.",
+   "wrong": {
+    "0": "n_clusters can be any positive integer up to the number of samples.",
+    "1": "ward is valid, and is the default.",
+    "2": "AgglomerativeClustering has fit_predict."
+   },
+   "hint": "Look at which keyword was renamed."
+  },
+  {
+   "id": "q5",
+   "type": "multi",
+   "kind": "concept",
+   "difficulty": 2,
+   "prompt": "Select all true statements.",
+   "options": [
+    "PCA is unsupervised",
+    "LDA uses the class labels",
+    "PCA keeps the eigenvectors with the smallest eigenvalues",
+    "PCA should be fitted on the training set and then applied to the test set"
+   ],
+   "answer": [
+    0,
+    1,
+    3
+   ],
+   "explain": "PCA ignores labels, LDA needs them, and both should be fitted on training data. PCA keeps the largest eigenvalues, because they carry the most variance.",
+   "wrong": {
+    "2": "The components with the largest eigenvalues capture the most variance and are the ones kept."
+   },
+   "hint": "Which eigenvalues correspond to the most variance?"
+  },
+  {
+   "id": "q6",
+   "type": "mcq",
+   "kind": "scenario",
+   "difficulty": 2,
+   "prompt": "A retailer has customer income and spending data, no labels, and wants to discover natural customer groups without knowing how many there are. What is the best first approach?",
+   "options": [
+    "Logistic regression with Purchased as target",
+    "LDA to separate known classes",
+    "K-means with the elbow method, or hierarchical clustering with a dendrogram",
+    "Apriori with min_support = 0"
+   ],
+   "answer": 2,
+   "explain": "This is a clustering task, and both the elbow method and the dendrogram give a way to choose the number of groups.",
+   "wrong": {
+    "0": "There is no target column.",
+    "1": "LDA is supervised and needs class labels.",
+    "3": "Apriori finds co-occurring items; min_support = 0 would also return everything."
+   },
+   "hint": "Are there labels?"
+  },
+  {
+   "id": "q7",
+   "type": "short",
+   "kind": "concept",
+   "difficulty": 2,
+   "prompt": "Which measure divides the confidence of A -> B by the support of B? (one word)",
+   "accept": [
+    "lift"
+   ],
+   "modelAnswer": "Lift: confidence(A -> B) / support(B).",
+   "explain": "Lift compares how often B follows A with how often B occurs anyway.",
+   "hint": "A value above 1 means a positive association."
+  },
+  {
+   "id": "q8",
+   "type": "mcq",
+   "kind": "scenario",
+   "difficulty": 3,
+   "prompt": "support(A) = 0.2, support(B) = 0.5 and confidence(A -> B) = 0.6. What is lift(A -> B)?",
+   "options": [
+    "0.3",
+    "3.0",
+    "1.2",
+    "0.12"
+   ],
+   "answer": 2,
+   "explain": "lift = confidence / support(B) = 0.6 / 0.5 = 1.2.",
+   "wrong": {
+    "0": "0.3 is 0.6 x 0.5, which multiplies instead of dividing.",
+    "1": "3.0 is 0.6 / 0.2: it divides by support(A) instead of support(B).",
+    "3": "0.12 is 0.6 x 0.2."
+   },
+   "hint": "Divide by the support of the right-hand side."
+  },
+  {
+   "id": "q9",
+   "type": "tf",
+   "kind": "concept",
+   "difficulty": 3,
+   "prompt": "With N data points, k-means reaches WCSS = 0 when K = N, so the minimum WCSS is not a useful rule for choosing K.",
+   "answer": true,
+   "explain": "Each point is its own centroid, so every distance is 0.",
+   "hint": "What is the distance of a point to a centroid placed exactly on it?"
+  },
+  {
+   "id": "q10",
+   "type": "mcq",
+   "kind": "scenario",
+   "difficulty": 3,
+   "prompt": "You apply LDA to a dataset with 13 features and 3 classes. What is the maximum number of LDA components?",
+   "options": [
+    "1",
+    "2",
+    "3",
+    "13"
+   ],
+   "answer": 1,
+   "explain": "The limit is min(features, classes - 1) = min(13, 2) = 2.",
+   "wrong": {
+    "0": "That is the limit for two classes.",
+    "2": "That would be the number of classes, but one less is allowed.",
+    "3": "13 is the limit for PCA, not LDA."
+   },
+   "hint": "LDA's limit depends on the number of classes."
+  },
+  {
+   "id": "q11",
+   "type": "mcq",
+   "kind": "concept",
+   "difficulty": 1,
+   "prompt": "Which of these is an unsupervised method?",
+   "options": [
+    "Logistic regression",
+    "K-nearest neighbours classifier",
+    "Apriori",
+    "Support vector regression"
+   ],
+   "answer": 2,
+   "explain": "Apriori mines patterns from baskets with no target variable.",
+   "wrong": {
+    "0": "Needs labelled classes.",
+    "1": "KNN classification needs labelled training points.",
+    "3": "SVR needs a numeric target."
+   },
+   "hint": "Which ones need a y column?"
+  }
+ ],
+ "exercises": [
+  {
+   "id": "e1",
+   "title": "Support, confidence and lift by hand",
+   "difficulty": 1,
+   "kind": "concept",
+   "objective": "Apply the three formulas to a small basket list.",
+   "concepts": [
+    "support",
+    "confidence",
+    "lift"
+   ],
+   "statement": "Baskets: S1 = {A,B,C}, S2 = {A,B,D}, S3 = {C,E,D}, S4 = {A,E,B}, S5 = {A,B}. Compute support({A,B}), confidence(A -> B) and lift(A -> B), then confidence and lift for C -> D.",
+   "hints": [
+    "Count baskets containing both items, then divide by 5.",
+    "Confidence divides by the count of the left side.",
+    "Lift divides confidence by support of the right side."
+   ],
+   "expected": "support({A,B}) = 0.8; confidence(A -> B) = 1.0; lift = 1.25; confidence(C -> D) = 0.5; lift = 1.25.",
+   "checklist": [
+    "I counted 5 baskets",
+    "I used the left side in the confidence denominator",
+    "I divided by support(B) for lift"
+   ],
+   "solution": [
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "baskets = [{'A','B','C'}, {'A','B','D'}, {'C','E','D'}, {'A','E','B'}, {'A','B'}]\nn = len(baskets)\nsup = lambda s: sum(set(s) <= b for b in baskets) / n\nprint(sup('AB'), sup('AB') / sup('A'), sup('AB') / sup('A') / sup('B'))   # 0.8 1.0 1.25\nprint(sup('CD') / sup('C'), round(sup('CD') / sup('C') / sup('D'), 2))    # 0.5 1.25"
+    }
+   ],
+   "explanation": "A is in 4 baskets, B in 4, both in 4, so support(A,B) = 0.8 and confidence 4/4. C is in 2 baskets, D in 2, both in 1, so confidence = 1/2 and support(D) = 0.4, lift 0.5 / 0.4 = 1.25.",
+   "extra": "Check that lift(A -> B) equals lift(B -> A) for these baskets."
+  },
+  {
+   "id": "e2",
+   "title": "Write k-means for 2D points",
+   "difficulty": 2,
+   "kind": "implementation",
+   "objective": "Implement the assign and update steps.",
+   "concepts": [
+    "k-means",
+    "centroids"
+   ],
+   "statement": "Write `kmeans(points, centroids)` for 2D points (tuples) that repeats assignment and update until the centroids stop changing and returns the final centroids. Test it on two obvious groups.",
+   "starter": {
+    "lang": "python",
+    "code": "import math\n\ndef kmeans(points, centroids):\n    # your code here\n    pass\n\npts = [(1, 1), (2, 1), (1, 2), (8, 8), (9, 8), (8, 9)]\nc = kmeans(pts, [(1, 1), (2, 1)])\nassert sorted(c) == [(1.3333333333333333, 1.3333333333333333), (8.333333333333334, 8.333333333333334)]"
+   },
+   "hints": [
+    "For each point choose the index of the nearest centroid with math.dist.",
+    "A new centroid is the coordinate-wise mean of its cluster.",
+    "Stop when the list of centroids equals the previous one."
+   ],
+   "expected": "Two centroids near (1.33, 1.33) and (8.33, 8.33).",
+   "checklist": [
+    "Assignment uses Euclidean distance",
+    "Update divides by the cluster size",
+    "Handles an empty cluster by keeping the old centroid"
+   ],
+   "solution": [
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "import math\n\ndef kmeans(points, centroids):\n    centroids = list(centroids)\n    while True:\n        clusters = [[] for _ in centroids]\n        for p in points:\n            i = min(range(len(centroids)), key=lambda k: math.dist(p, centroids[k]))\n            clusters[i].append(p)\n        new = []\n        for old, cl in zip(centroids, clusters):\n            if cl:\n                new.append((sum(p[0] for p in cl) / len(cl), sum(p[1] for p in cl) / len(cl)))\n            else:\n                new.append(old)\n        if new == centroids:\n            return centroids\n        centroids = new\n\npts = [(1, 1), (2, 1), (1, 2), (8, 8), (9, 8), (8, 9)]\nc = kmeans(pts, [(1, 1), (2, 1)])\nprint(sorted(c))   # [(1.3333333333333333, 1.3333333333333333), (8.333333333333334, 8.333333333333334)]\nassert sorted(c) == [(1.3333333333333333, 1.3333333333333333), (8.333333333333334, 8.333333333333334)]"
+    }
+   ],
+   "explanation": "K-means alternates assignment and update; each step cannot increase WCSS, so it converges to a local minimum. The result depends on the initial centroids.",
+   "extra": "Try initial centroids (1, 1) and (1, 2). Do you get the same clusters? Why or why not?"
+  },
+  {
+   "id": "e3",
+   "title": "Fix the centroid update",
+   "difficulty": 2,
+   "kind": "debug",
+   "objective": "Diagnose wrong centroids from a wrong divisor.",
+   "concepts": [
+    "centroid",
+    "debugging"
+   ],
+   "statement": "This 1D update step returns centroids that are too small, and the algorithm never converges to [2.0, 11.0] on `[1, 2, 3, 10, 11, 12]`. Find the bug.",
+   "starter": {
+    "lang": "python",
+    "code": "def update(points, clusters):\n    return [sum(c) / len(points) for c in clusters]\n\nprint(update([1, 2, 3, 10, 11, 12], [[1, 2, 3], [10, 11, 12]]))   # expected [2.0, 11.0]"
+   },
+   "hints": [
+    "What should a centroid be the mean of?",
+    "Compare the divisor with the cluster being averaged."
+   ],
+   "expected": "[2.0, 11.0]",
+   "checklist": [
+    "Divisor is the cluster size",
+    "Empty clusters do not crash",
+    "Output matches the expected list"
+   ],
+   "solution": [
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "def update(points, clusters):\n    return [sum(c) / len(c) for c in clusters if c]   # was len(points)\n\nprint(update([1, 2, 3, 10, 11, 12], [[1, 2, 3], [10, 11, 12]]))   # [2.0, 11.0]"
+    }
+   ],
+   "explanation": "A centroid is the mean of its own cluster's points. Dividing by the total number of points shrinks every centroid (here to 1.0 and 5.5).",
+   "extra": "Keep the old centroid for an empty cluster instead of dropping it, so the list keeps K entries."
+  },
+  {
+   "id": "e4",
+   "title": "Design a segmentation and reduction pipeline",
+   "difficulty": 3,
+   "kind": "design",
+   "objective": "Combine scaling, PCA and clustering without leakage and justify the choices.",
+   "concepts": [
+    "pipeline design",
+    "PCA",
+    "elbow method"
+   ],
+   "statement": "You have 40 numeric customer features and no labels. Marketing wants 4-8 customer segments to describe in a slide. Describe your pipeline: preprocessing, reduction, how you choose K, how you validate that the segments are useful, and what you would not do.",
+   "hints": [
+    "Scaling comes before PCA and before k-means.",
+    "How would you pick the number of PCA components?",
+    "What does 'useful' mean without labels?"
+   ],
+   "expected": "Standardise, PCA keeping enough components for a chosen share of variance, elbow plot or dendrogram for K, inspect segment profiles, check stability across restarts; do not select K by minimum WCSS.",
+   "checklist": [
+    "Scale first",
+    "Justify the number of components",
+    "Pick K with the elbow or dendrogram",
+    "Check stability and interpretability"
+   ],
+   "solution": [
+    {
+     "t": "md",
+     "text": "1. Handle missing values and encode categories, then standardise all 40 features.\n2. Apply PCA and keep components until about 80-90% of the variance is explained (look at the explained variance ratios), mainly to remove noise and correlated features. Use PCA for clustering only if you can still explain the segments with the original features.\n3. Run k-means (`k-means++`, several restarts) for K = 2 to 10, plot WCSS and look for the elbow in the 4-8 range; cross-check with a dendrogram from a hierarchical run.\n4. Profile each segment using the original features (means per segment), name them, and check that segments are large enough to act on.\n5. Check stability: rerun with different seeds or on a bootstrap sample and see whether the same groups appear.\n6. Do not choose K by minimum WCSS, do not skip scaling, and do not interpret a principal component as one original feature."
+    }
+   ],
+   "explanation": "The pipeline puts scale-sensitive steps after scaling and replaces the missing 'ground truth' by stability and interpretability checks.",
+   "extra": "How would the plan change if you also had a churn label?"
+  }
+ ],
+ "interview": [
+  {
+   "id": "i1",
+   "level": 1,
+   "type": "conceptual",
+   "question": "Explain how k-means works and name two weaknesses.",
+   "hint": "Assign, update, repeat.",
+   "answer": "Pick K centroids, assign every point to its nearest centroid, move each centroid to the mean of its points, and repeat until no assignment changes. Weaknesses: you must choose K, results depend on initial centroids (k-means++ helps), and it prefers round clusters of similar size and is sensitive to scale and outliers.",
+   "keyPoints": [
+    "Assign then update loop",
+    "Converges to a local minimum",
+    "Need to choose K",
+    "Sensitive to initialisation, scale and outliers"
+   ],
+   "commonWrong": [
+    {
+     "answer": "K-means always finds the best clustering.",
+     "why": "It only finds a local minimum of WCSS that depends on the starting centroids."
+    }
+   ],
+   "followups": [
+    {
+     "q": "How do you choose K?",
+     "a": "The elbow method on WCSS, a dendrogram, or silhouette scores (supplement), combined with whether clusters are interpretable."
+    },
+    {
+     "q": "What does k-means++ change?",
+     "a": "It spreads out the initial centroids so poor starting positions are less likely."
+    }
+   ]
+  },
+  {
+   "id": "i2",
+   "level": 1,
+   "type": "conceptual",
+   "question": "How does the elbow method choose the number of clusters, and why not just pick the lowest WCSS?",
+   "hint": "WCSS at K = N.",
+   "answer": "Plot WCSS for increasing K. It always decreases, steeply at first and then slowly; the bend (elbow) is where extra clusters stop helping much. The minimum WCSS occurs at K = N, where each point is a cluster, which is meaningless.",
+   "keyPoints": [
+    "WCSS decreases monotonically",
+    "Elbow is the point of diminishing returns",
+    "WCSS is 0 at K = N",
+    "Judge with domain sense too"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Pick the K where WCSS is lowest.",
+     "why": "That is always the largest K tried."
+    }
+   ],
+   "followups": [
+    {
+     "q": "What if there is no clear elbow?",
+     "a": "Use other criteria such as a dendrogram or silhouette score, or choose K from business needs."
+    }
+   ]
+  },
+  {
+   "id": "i3",
+   "level": 2,
+   "type": "scenario",
+   "question": "In a market-basket analysis, rule A -> B has support 0.02, confidence 0.6 and B has support 0.5. Is it interesting?",
+   "hint": "Compute lift.",
+   "answer": "Lift = 0.6 / 0.5 = 1.2. People with A buy B 20% more often than the base rate, a mild association. Support 0.02 means 2% of baskets contain both, so check that this is enough baskets to trust. A rule with higher lift and similar support would be more interesting.",
+   "keyPoints": [
+    "lift = confidence / support(B)",
+    "Lift above 1 means positive association",
+    "Check support for reliability",
+    "Confidence alone is misleading when B is common"
+   ],
+   "commonWrong": [
+    {
+     "answer": "0.6 confidence is high, so it is a strong rule.",
+     "why": "B is bought in half of all baskets, so 0.6 is not far above chance."
+    }
+   ],
+   "followups": [
+    {
+     "q": "Is lift symmetric?",
+     "a": "Yes: lift(A -> B) = lift(B -> A) = support(A and B) / (support(A) support(B)). Confidence is not symmetric."
+    },
+    {
+     "q": "Why does Apriori prune?",
+     "a": "A superset of an infrequent itemset cannot be frequent, so those candidates are skipped."
+    }
+   ]
+  },
+  {
+   "id": "i4",
+   "level": 2,
+   "type": "conceptual",
+   "question": "Compare PCA and LDA. When would you use each?",
+   "hint": "Supervised or not.",
+   "answer": "PCA is unsupervised and finds orthogonal directions of maximum variance; it is used for noise reduction, visualisation and compression. LDA is supervised and finds directions that maximise class separation (between-class versus within-class scatter), so it is used before classification, with at most min(features, classes - 1) components. Kernel PCA handles non-linear structure.",
+   "keyPoints": [
+    "Unsupervised versus supervised",
+    "Variance versus class separation",
+    "LDA component limit",
+    "Fit on training data only"
+   ],
+   "commonWrong": [
+    {
+     "answer": "PCA uses the labels to find the best axes.",
+     "why": "PCA ignores labels; high variance may not separate classes."
+    }
+   ],
+   "followups": [
+    {
+     "q": "Does PCA need scaling?",
+     "a": "Yes: a feature with large units would dominate the variance."
+    }
+   ]
+  },
+  {
+   "id": "i5",
+   "level": 3,
+   "type": "scenario",
+   "question": "After PCA to 2 components, your classifier gets worse. What could be happening?",
+   "hint": "Variance is not predictive power.",
+   "answer": "PCA keeps variance, not label information. The discriminative signal might lie in low-variance directions that were discarded. Check explained variance, try more components, use LDA, or a supervised feature selection. Also check that PCA was fitted on training data only and that features were scaled.",
+   "keyPoints": [
+    "Variance is not class information",
+    "Check explained variance ratio",
+    "Try more components or LDA",
+    "Check scaling and leakage"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Fewer features always means a better model.",
+     "why": "Discarding components can discard the signal."
+    }
+   ],
+   "followups": [
+    {
+     "q": "How do you choose the number of components?",
+     "a": "Keep enough to reach a target cumulative explained variance (for example 90%), or choose by validation performance of the downstream model."
+    }
+   ]
+  },
+  {
+   "id": "i6",
+   "level": 3,
+   "type": "coding",
+   "question": "Write the update step of k-means for 2D points.",
+   "hint": "Mean of each cluster, handle empty clusters.",
+   "answer": "```python\ndef update(clusters, old):\n    out = []\n    for cl, prev in zip(clusters, old):\n        if cl:\n            out.append((sum(p[0] for p in cl) / len(cl), sum(p[1] for p in cl) / len(cl)))\n        else:\n            out.append(prev)\n    return out\n```\nEach new centroid is the coordinate-wise mean of its points; an empty cluster keeps its old centroid (other strategies re-seed it).",
+   "keyPoints": [
+    "Mean per coordinate",
+    "Divide by cluster size, not total points",
+    "Handle empty clusters",
+    "Stop when assignments stop changing"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Divide by the total number of points.",
+     "why": "That shrinks centroids toward the origin."
+    }
+   ],
+   "followups": [
+    {
+     "q": "What is the time cost of one iteration?",
+     "a": "O(n k d) for n points, k clusters and d dimensions."
+    }
+   ]
+  }
+ ],
+ "flashcards": [
+  {
+   "id": "f1",
+   "kind": "concept",
+   "front": "K-means steps",
+   "back": "Choose K, pick K centroids, assign points to nearest centroid, recompute centroids, repeat until no reassignment."
+  },
+  {
+   "id": "f2",
+   "kind": "definition",
+   "front": "WCSS",
+   "back": "Within-cluster sum of squares: sum of squared distances from points to their cluster centroid (kmeans.inertia_)."
+  },
+  {
+   "id": "f3",
+   "kind": "concept",
+   "front": "Elbow method",
+   "back": "Plot WCSS against K and choose the K where the decrease flattens. Minimum WCSS (K = N) is not meaningful."
+  },
+  {
+   "id": "f4",
+   "kind": "concept",
+   "front": "How do you read K from a dendrogram?",
+   "back": "Find the longest vertical line not crossed by a horizontal line, cut through it, and count the vertical lines crossed."
+  },
+  {
+   "id": "f5",
+   "kind": "concept",
+   "front": "support(A)",
+   "back": "count(A) / N: how often the itemset appears."
+  },
+  {
+   "id": "f6",
+   "kind": "concept",
+   "front": "confidence(A -> B)",
+   "back": "count(A and B) / count(A)."
+  },
+  {
+   "id": "f7",
+   "kind": "concept",
+   "front": "lift(A -> B)",
+   "back": "confidence(A -> B) / support(B). Above 1 means positive association; it is symmetric."
+  },
+  {
+   "id": "f8",
+   "kind": "concept",
+   "front": "PCA versus LDA",
+   "back": "PCA: unsupervised, maximises variance. LDA: supervised, maximises class separation."
+  },
+  {
+   "id": "f9",
+   "kind": "concept",
+   "front": "PCA steps",
+   "back": "Standardise, eigen-decompose the covariance matrix (or SVD), sort by eigenvalue, keep top k, project: X_new = X W."
+  },
+  {
+   "id": "f10",
+   "kind": "concept",
+   "front": "Max LDA components",
+   "back": "min(number of features, number of classes - 1)."
+  },
+  {
+   "id": "f11",
+   "kind": "concept",
+   "front": "What does Eclat add or drop compared with Apriori?",
+   "back": "Eclat works with itemset support only (no confidence or lift) in the repo's description; the repo's script actually calls apyori's apriori."
+  }
+ ]
+}

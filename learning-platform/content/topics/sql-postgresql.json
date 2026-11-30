@@ -1,0 +1,393 @@
+{
+  "id": "sql-postgresql",
+  "summary": "Learn SQL with PostgreSQL: psql commands, data types, creating tables, SELECT with filters, grouping, functions, constraints, then joins, transactions and indexes.",
+  "minutes": 45,
+  "tags": ["sql", "postgresql", "psql", "select", "group by", "constraints", "joins", "transactions"],
+  "sources": [
+    { "path": "PostgreSQL_Learnings/README.md", "note": "Whole note: psql, data types, tables, INSERT, SELECT clauses, aggregates, LIMIT/OFFSET, COALESCE/NULLIF, dates, constraints" },
+    { "path": "PostgreSQL_Learnings/Sql-queries.pgsql", "note": "Scratch file containing one query, SELECT * FROM car;" },
+    { "path": "PostgreSQL_Learnings/1000_Person_Data.sql", "note": "Dataset: creates and fills a person table with 1000 rows" },
+    { "path": "PostgreSQL_Learnings/1000_car_data.sql", "note": "Dataset: creates and fills a car table with 1000 rows" }
+  ],
+  "recap": {
+    "summary": "SQL is the language and PostgreSQL is the database engine that runs it. You create tables with typed columns and constraints, insert rows and query them with SELECT, filtering with WHERE, grouping with GROUP BY/HAVING and shaping with ORDER BY, LIMIT and functions. Joins, transactions and indexes extend this to real applications.",
+    "keyPoints": [
+      "psql meta-commands start with a backslash: \\l, \\c db, \\d, \\dt, \\i file, \\q to quit, \\? for help.",
+      "String values use single quotes; double quotes name columns and tables.",
+      "NULL means unknown: use IS NULL, never = NULL; COALESCE replaces NULL, NULLIF turns a value into NULL.",
+      "Order of evaluation: FROM, WHERE, GROUP BY, HAVING, SELECT, ORDER BY, LIMIT/OFFSET.",
+      "WHERE filters rows before grouping; HAVING filters groups after aggregation.",
+      "COUNT(*) counts rows; COUNT(column) skips NULLs.",
+      "Constraints (PRIMARY KEY, NOT NULL, UNIQUE, CHECK, FOREIGN KEY) keep bad data out of the table.",
+      "Use LIMIT/OFFSET only with ORDER BY, or the rows returned are not predictable."
+    ],
+    "definitions": [
+      { "term": "Relational database", "meaning": "Data stored in tables of rows and columns, with relationships expressed through keys." },
+      { "term": "Primary key", "meaning": "A column (or set of columns) that uniquely identifies each row and cannot be NULL." },
+      { "term": "NULL", "meaning": "A marker for missing or unknown data; any comparison with NULL using = or <> is unknown, not true." },
+      { "term": "Aggregate function", "meaning": "A function such as COUNT, SUM, AVG, MIN or MAX that turns many rows into one value." },
+      { "term": "Transaction", "meaning": "A group of statements that succeed or fail together (BEGIN ... COMMIT or ROLLBACK)." }
+    ]
+  },
+  "sections": [
+    {
+      "id": "intro", "kind": "intro", "title": "SQL and PostgreSQL", "level": "beginner", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "**SQL** (Structured Query Language) is the language you use to manage data held in a **relational database**: data stored in tables made of columns and rows. The repo's note dates it to 1974.\n\n**PostgreSQL** is the database engine that stores the tables and runs your SQL. It is an object-relational database management system (ORDBMS). **psql** is its command-line shell.\n\nThe repo gives you two ready-made datasets, `1000_Person_Data.sql` and `1000_car_data.sql`, so you can practise on 1000 rows each. I loaded both into PostgreSQL 16.2 and ran the queries in this lesson; results quoted from those runs are labelled." },
+        { "t": "callout", "tone": "note", "title": "How to read this lesson", "text": "Sections marked *repo* follow `PostgreSQL_Learnings/README.md`. Sections marked *supplement* (joins, transactions, indexes, NULL traps) add what the repo does not cover. Where I found an error in the repo note, a warning callout shows the verified fix." }
+      ]
+    },
+    {
+      "id": "why", "kind": "why", "title": "Why learn SQL?", "level": "beginner", "origin": "supplement",
+      "blocks": [
+        { "t": "md", "text": "- Almost every backend stores data in a database, and SQL is the common language across PostgreSQL, MySQL, SQL Server and others.\n- Doing filtering, grouping and joining *in the database* is usually far faster than pulling all rows into your application.\n- SQL appears in almost every backend and data interview.\n- Frameworks such as Django translate Python into SQL for you; knowing SQL lets you understand and debug what they generate." }
+      ]
+    },
+    {
+      "id": "psql", "kind": "concepts", "title": "Getting started with psql", "level": "beginner", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "Install PostgreSQL from postgresql.org for your operating system, then start the shell, **psql**. Lines starting with a backslash are **meta-commands** handled by psql itself; everything else is SQL sent to the server and must end with a semicolon." },
+        { "t": "code", "lang": "bash", "caption": "psql meta-commands (corrected from the README: \\q quits, \\? is help)", "code": "\\?              # help for psql meta-commands\n\\h              # help for SQL commands (\\help also works)\n\\l              # list all databases\n\\c dbname       # connect to a database\n\\d              # list relations (tables, views, sequences)\n\\dt             # list tables\n\\d person       # describe the table person\n\\i file.sql     # run the commands in a file\n\\q              # quit psql\n\npsql --help     # command-line options (run in your normal shell)" },
+        { "t": "code", "lang": "sql", "caption": "Create, connect to and delete a database", "code": "CREATE DATABASE test;\n-- then, in psql:  \\c test\nDROP DATABASE test;" },
+        { "t": "callout", "tone": "warn", "title": "Check the repo note: four psql details are wrong", "text": "1. The README says `\\? : Quit`. I ran `\\?` and it prints the help list; **`\\q`** quits.\n2. It writes `psql -h localhost -p 5432 -U postgre test`. I tried the role `postgre` and got `FATAL: role \"postgre\" does not exist`. The usual default superuser is `postgres`, whatever role you created at install time.\n3. In the 'List Table' section it says `\\b` describes tables. `\\b` is an invalid command (`invalid command \\b`); use `\\d` and `\\d table_name` (or `\\dt` for the list).\n4. The table-creation template uses braces, `CREATE TABLE table_name { ... };`. Real syntax uses parentheses; I got `syntax error at or near \"{\"` with braces." }
+      ]
+    },
+    {
+      "id": "datatypes", "kind": "concepts", "title": "Data types you will use most", "level": "beginner", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "The README includes a long table of PostgreSQL types. A column's type decides what values it accepts and how they behave. The ones you meet first:" },
+        { "t": "compare", "title": "Common types from the README's table", "columns": ["Use for", "Notes"], "rows": [
+          { "label": "`integer` / `bigint`", "cells": ["Whole numbers", "4-byte and 8-byte signed integers"] },
+          { "label": "`bigserial`", "cells": ["Auto-incrementing id", "8-byte autoincrementing integer; you omit it on INSERT"] },
+          { "label": "`numeric(p, s)`", "cells": ["Exact decimals such as money", "Exact, unlike `real` and `double precision` (floating point)"] },
+          { "label": "`varchar(n)` / `text`", "cells": ["Text", "`varchar(n)` limits the length; `text` does not"] },
+          { "label": "`boolean`", "cells": ["true / false", "Alias `bool`"] },
+          { "label": "`date`, `timestamp`, `timestamptz`", "cells": ["Calendar dates and times", "`timestamptz` includes the time zone"] },
+          { "label": "`uuid`, `jsonb`", "cells": ["Unique ids, JSON documents", "`jsonb` stores decomposed binary JSON"] }
+        ] },
+        { "t": "callout", "tone": "tip", "text": "Use `numeric` for money. I checked in PostgreSQL: `0.1::float8 + 0.2::float8 = 0.3::float8` is false, while the same with `numeric` is true. The repo's car dataset correctly uses `NUMERIC(19,2)` for price." }
+      ]
+    },
+    {
+      "id": "tables", "kind": "how", "title": "Creating tables and inserting rows", "level": "beginner", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "A table definition lists each column with a **type** and optional **constraints**. The README first builds `person` without constraints, then with them." },
+        { "t": "code", "lang": "sql", "caption": "The README's constrained table", "code": "CREATE TABLE person(\n  id BIGSERIAL NOT NULL PRIMARY KEY,\n  first_name VARCHAR(50) NOT NULL,\n  last_name VARCHAR(50) NOT NULL,\n  gender VARCHAR(7) NOT NULL,\n  date_of_birth DATE NOT NULL,\n  email VARCHAR(150));" },
+        { "t": "code", "lang": "sql", "caption": "Insert rows; omit the BIGSERIAL id and PostgreSQL fills it in", "code": "INSERT INTO person (first_name, last_name, gender, date_of_birth)\nVALUES ('Anne', 'Smith', 'FEMALE', date '1981-01-09');\n\nINSERT INTO person (first_name, last_name, gender, date_of_birth, email)\nVALUES ('Jake', 'Jonas', 'MALE', date '1990-12-31', 'jake@gmail.com');" },
+        { "t": "image", "src": "PostgreSQL_Learnings/Images/Create_Table_with-constraint.png", "alt": "psql terminal after creating the person table with constraints", "caption": "Terminal snapshot from the README" },
+        { "t": "callout", "tone": "note", "title": "Two different person tables", "text": "The README's hand-made `person` table has no `country_of_birth` column, but its later queries (ORDER BY, GROUP BY, IN) use it. Those queries need the table from `1000_Person_Data.sql`, which has `country_of_birth` and a `VARCHAR(50)` gender. Load the dataset with `\\i 1000_Person_Data.sql` after connecting to your test database." },
+        { "t": "md", "text": "Beyond the README, you will also need to change and remove rows:" },
+        { "t": "code", "lang": "sql", "caption": "Supplement: UPDATE and DELETE (always include a WHERE)", "code": "UPDATE person SET email = 'anne@example.com'\nWHERE first_name = 'Anne' AND last_name = 'Smith'\nRETURNING id, email;\n\nDELETE FROM person WHERE first_name = 'Anne' AND last_name = 'Smith';" }
+      ]
+    },
+    {
+      "id": "select-order", "kind": "how", "title": "How a SELECT is evaluated", "level": "intermediate", "origin": "supplement",
+      "blocks": [
+        { "t": "md", "text": "You *write* `SELECT ... FROM ... WHERE ...`, but the database *evaluates* the clauses in a different order. Knowing this explains why you cannot use a column alias in WHERE and why HAVING exists." },
+        { "t": "stepper", "title": "Logical order of clauses", "diagram": {
+          "direction": "LR",
+          "nodes": [
+            { "id": "from", "label": "FROM", "detail": "Pick the table (and joins) that supply the rows.", "group": "rows" },
+            { "id": "where", "label": "WHERE", "detail": "Keep only the rows that match the condition; runs before grouping.", "group": "rows" },
+            { "id": "group", "label": "GROUP BY", "detail": "Collapse rows into groups, one per distinct key.", "group": "groups" },
+            { "id": "having", "label": "HAVING", "detail": "Keep only the groups that match a condition on aggregates.", "group": "groups" },
+            { "id": "select", "label": "SELECT", "detail": "Compute the output columns, expressions and aliases.", "group": "output" },
+            { "id": "order", "label": "ORDER BY", "detail": "Sort the result; can use SELECT aliases.", "group": "output" },
+            { "id": "limit", "label": "LIMIT / OFFSET", "detail": "Skip and cut rows from the sorted result.", "group": "output" }
+          ],
+          "edges": [["from", "where", ""], ["where", "group", ""], ["group", "having", ""], ["having", "select", ""], ["select", "order", ""], ["order", "limit", ""]]
+        }, "steps": [
+          { "title": "Source rows", "text": "FROM names the table; a join would combine tables here.", "highlight": ["from"] },
+          { "title": "Row filter", "text": "WHERE discards rows. Aggregates such as COUNT(*) are not allowed here because grouping has not happened yet.", "highlight": ["where"] },
+          { "title": "Grouping", "text": "GROUP BY builds the groups; HAVING then filters them using aggregates.", "highlight": ["group", "having"] },
+          { "title": "Output", "text": "SELECT computes columns and aliases, ORDER BY sorts, LIMIT and OFFSET trim the rows.", "highlight": ["select", "order", "limit"] }
+        ] }
+      ]
+    },
+    {
+      "id": "filtering", "kind": "code", "title": "SELECT, WHERE and friends", "level": "beginner", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "`SELECT * FROM person;` returns every column and row. The README then adds clauses one at a time. These examples use the `1000_Person_Data.sql` table." },
+        { "t": "tabs", "tabs": [
+          { "label": "Sort and de-duplicate", "blocks": [
+            { "t": "code", "lang": "sql", "code": "SELECT * FROM person ORDER BY country_of_birth ASC;\nSELECT * FROM person ORDER BY country_of_birth DESC;\nSELECT DISTINCT country_of_birth FROM person;" }
+          ] },
+          { "label": "Compare and combine", "blocks": [
+            { "t": "code", "lang": "sql", "code": "SELECT * FROM person WHERE gender = 'Female';\nSELECT * FROM person WHERE gender = 'Male' AND country_of_birth = 'Poland';\nSELECT * FROM person\nWHERE gender = 'Male' AND (country_of_birth = 'Poland' OR country_of_birth = 'China');" },
+            { "t": "md", "text": "Comparison operators are `=`, `<>` (not equal), `>`, `<`, `>=`, `<=`. **AND binds tighter than OR**, so the parentheses matter: on the 1000-row dataset the query above returns 91 rows, but without the parentheses (`... AND country_of_birth = 'Poland' OR country_of_birth = 'China'`) it returns 192, because every Chinese person now matches regardless of gender." }
+          ] },
+          { "label": "IN, BETWEEN", "blocks": [
+            { "t": "code", "lang": "sql", "code": "SELECT * FROM person WHERE country_of_birth IN ('Brazil', 'China', 'France');\nSELECT * FROM person\nWHERE date_of_birth BETWEEN date '2000-01-01' AND date '2001-01-01';" },
+            { "t": "md", "text": "`IN` matches any value in a list (243 rows for Brazil, China and France in the dataset). `BETWEEN a AND b` is inclusive at both ends." }
+          ] },
+          { "label": "LIKE, ILIKE", "blocks": [
+            { "t": "code", "lang": "sql", "code": "SELECT * FROM person WHERE email LIKE '%@intel%';\nSELECT * FROM person WHERE email LIKE 'a_s%';\nSELECT * FROM person WHERE email ILIKE 'a_s%';" },
+            { "t": "md", "text": "`%` matches any number of characters, `_` matches exactly one. `LIKE` is case sensitive; `ILIKE` is PostgreSQL's case-insensitive version. In the dataset `LIKE 'A_S%'` finds 0 rows while `ILIKE 'A_S%'` finds 3." }
+          ] }
+        ] },
+        { "t": "callout", "tone": "warn", "title": "Check the repo note: double quotes break the WHERE example", "text": "The README shows `SELECT * FROM person WHERE gender = \"Female\";`. In PostgreSQL double quotes name identifiers, so this fails with `ERROR: column \"Female\" does not exist`. Text values need single quotes: `gender = 'Female'`. The README's later examples use single quotes correctly." },
+        { "t": "reveal", "prompt": "Why does `SELECT * FROM person WHERE email = NULL;` return nothing even though 315 people have no email?", "hint": "What does NULL mean, and what is `unknown = unknown`?", "blocks": [
+          { "t": "md", "text": "NULL means *unknown*. Comparing anything to NULL with `=` gives *unknown*, and WHERE keeps only rows where the condition is *true*. Use `WHERE email IS NULL` (315 rows) or `IS NOT NULL` (685 rows). Likewise `NULL = NULL` is not true; `NULL IS NULL` is." }
+        ] }
+      ]
+    },
+    {
+      "id": "aggregates", "kind": "concepts", "title": "Aggregates, GROUP BY and HAVING", "level": "intermediate", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "An **aggregate function** reduces many rows to one value: `COUNT`, `SUM`, `AVG`, `MIN`, `MAX` (the README includes PostgreSQL's full table, including `array_agg`, `string_agg` and `json_agg`). `GROUP BY` produces one result row per distinct value of a column; `HAVING` filters those groups." },
+        { "t": "code", "lang": "sql", "code": "SELECT country_of_birth, COUNT(*) FROM person GROUP BY country_of_birth;\n\nSELECT country_of_birth, COUNT(*)\nFROM person\nGROUP BY country_of_birth\nHAVING COUNT(*) > 25\nORDER BY COUNT(*) DESC, country_of_birth\nLIMIT 5;\n\nSELECT MIN(price), MAX(price), AVG(price) FROM car;" },
+        { "t": "md", "text": "On the datasets, the second query returns China 177, Indonesia 109, Russia 57, Philippines 54, Poland 40. For the car table, `MIN(price)` is 10006.69, `MAX(price)` is 99846.74 and `ROUND(AVG(price), 2)` is 54985.96." },
+        { "t": "image", "src": "PostgreSQL_Learnings/Images/GROUP_BY_HAVING_clause.png", "alt": "psql output of GROUP BY with HAVING", "caption": "GROUP BY with HAVING, from the README" },
+        { "t": "compare", "title": "WHERE vs HAVING", "columns": ["WHERE", "HAVING"], "rows": [
+          { "label": "Filters", "cells": ["Individual rows", "Groups after aggregation"] },
+          { "label": "Runs", "cells": ["Before GROUP BY", "After GROUP BY"] },
+          { "label": "May use aggregates?", "cells": ["No", "Yes"] },
+          { "label": "Example", "cells": ["`WHERE gender = 'Male'`", "`HAVING COUNT(*) > 25`"] }
+        ] },
+        { "t": "callout", "tone": "tip", "title": "COUNT(*) vs COUNT(column)", "text": "`COUNT(*)` counts rows. `COUNT(email)` counts only rows where email is not NULL. On the person dataset `SELECT COUNT(*), COUNT(email) FROM person` returns 1000 and 685." }
+      ]
+    },
+    {
+      "id": "paging", "kind": "concepts", "title": "LIMIT, OFFSET and FETCH FIRST", "level": "beginner", "origin": "repo",
+      "blocks": [
+        { "t": "code", "lang": "sql", "code": "SELECT * FROM person LIMIT 10;\nSELECT * FROM person OFFSET 5;\nSELECT * FROM person OFFSET 5 LIMIT 4;   -- same as LIMIT 4 OFFSET 5\nSELECT * FROM person FETCH FIRST 5 ROWS ONLY;   -- standard SQL spelling of LIMIT 5" },
+        { "t": "callout", "tone": "warn", "title": "Add ORDER BY before paging", "text": "Without `ORDER BY`, SQL does not promise any row order, so `OFFSET 5 LIMIT 4` can return different rows at different times. Always sort by a unique column, for example `ORDER BY id OFFSET 5 LIMIT 4`. For very deep pages, use keyset pagination (`WHERE id > last_id ORDER BY id LIMIT n`) because OFFSET still reads and discards the skipped rows." }
+      ]
+    },
+    {
+      "id": "functions", "kind": "code", "title": "Expressions, NULL helpers and dates", "level": "intermediate", "origin": "repo",
+      "blocks": [
+        { "t": "code", "lang": "sql", "caption": "Arithmetic and aliases (car dataset)", "code": "SELECT id, make, model, price,\n       round(price - price * 0.10, 2) AS discounted_price\nFROM car;" },
+        { "t": "md", "text": "`AS` gives a column a readable name. For car 1 (Jeep Patriot, 25686.87) the discounted price is 23118.18. You can use the alias in `ORDER BY` but not in `WHERE`." },
+        { "t": "compare", "title": "Working with NULL", "columns": ["What it does", "Example and result"], "rows": [
+          { "label": "`COALESCE(a, b, ...)`", "cells": ["Returns the first non-NULL argument", "`COALESCE(email, 'No Email Found')`"] },
+          { "label": "`NULLIF(a, b)`", "cells": ["Returns NULL if a equals b, otherwise a", "`NULLIF(10,10)` is NULL; `NULLIF(10,5)` is 10"] },
+          { "label": "Both together", "cells": ["Avoid divide-by-zero errors", "`COALESCE(10/NULLIF(0,0), 0)` returns 0"] },
+          { "label": "`IS NULL`", "cells": ["Test for NULL", "`WHERE email IS NULL`"] }
+        ] },
+        { "t": "code", "lang": "sql", "caption": "Dates, intervals and EXTRACT", "code": "SELECT NOW();                          -- current timestamp with time zone\nSELECT NOW()::DATE;                    -- cast to a date\nSELECT NOW()::TIME;                    -- cast to a time\nSELECT NOW() - INTERVAL '10 YEARS';\nSELECT NOW() + INTERVAL '10 DAYS';\nSELECT EXTRACT(YEAR FROM NOW()), EXTRACT(MONTH FROM NOW()), EXTRACT(DAY FROM NOW());\nSELECT DATE '2024-03-15' + INTERVAL '10 days';   -- 2024-03-25 00:00:00" },
+        { "t": "md", "text": "`::` is PostgreSQL's cast operator. The README also uses plural field names such as `EXTRACT(HOURS FROM NOW())`; I ran that on PostgreSQL 16.2 and it works, though the singular `HOUR` is the documented spelling." },
+        { "t": "reveal", "prompt": "What does `SELECT 10/4;` return, and how do you get 2.5?", "hint": "Both operands are integers.", "blocks": [
+          { "t": "md", "text": "`10/4` is **integer division** and returns `2`. Make one side a decimal: `10/4.0` (I got `2.5000000000000000`) or `10::numeric/4`." }
+        ] }
+      ]
+    },
+    {
+      "id": "constraints", "kind": "concepts", "title": "Constraints", "level": "intermediate", "origin": "repo",
+      "blocks": [
+        { "t": "md", "text": "**Constraints** are rules the database enforces so bad data cannot get in. The README shows how to add and drop three of them with `ALTER TABLE`. Use `\\d person` before and after to see the change." },
+        { "t": "tabs", "tabs": [
+          { "label": "PRIMARY KEY", "blocks": [
+            { "t": "code", "lang": "sql", "code": "ALTER TABLE person DROP CONSTRAINT person_pkey;\nALTER TABLE person ADD CONSTRAINT person_pkey PRIMARY KEY (id);" },
+            { "t": "md", "text": "A primary key uniquely identifies each row. PostgreSQL names it `<table>_pkey` by default." }
+          ] },
+          { "label": "UNIQUE", "blocks": [
+            { "t": "code", "lang": "sql", "code": "ALTER TABLE person ADD CONSTRAINT unique_email_address UNIQUE(email);\nALTER TABLE person DROP CONSTRAINT unique_email_address;" },
+            { "t": "md", "text": "Adding it fails if the column already contains duplicates. NULLs do not count as duplicates, so several rows may have NULL email." }
+          ] },
+          { "label": "CHECK", "blocks": [
+            { "t": "code", "lang": "sql", "code": "ALTER TABLE person ADD CONSTRAINT gender_constraint\n  CHECK (gender IN ('Genderqueer', 'Bigender', 'Genderfluid', 'Male',\n                    'Polygender', 'Non-binary', 'Female', 'Agender'));\nALTER TABLE person DROP CONSTRAINT gender_constraint;" },
+            { "t": "md", "text": "Existing rows must already satisfy the check. I confirmed the 1000-row dataset contains exactly these eight gender values, so the statement succeeds." }
+          ] }
+        ] },
+        { "t": "callout", "tone": "warn", "title": "Check the repo note: copy-paste headings", "text": "Under the CHECK CONSTRAINT heading, the README's two sub-headings both say 'To add a UNIQUE constraint' and 'To remove a UNIQUE constraint', but the code beneath them adds and removes a CHECK constraint. The SQL itself is correct." }
+      ]
+    },
+    {
+      "id": "joins", "kind": "example", "title": "Joins: combining tables", "level": "intermediate", "origin": "supplement",
+      "blocks": [
+        { "t": "md", "text": "Real data lives in several related tables. A **foreign key** column points at another table's primary key, and a **JOIN** combines the rows. This small schema is not in the repo; I created and ran it on PostgreSQL 16.2." },
+        { "t": "code", "lang": "sql", "code": "CREATE TABLE customers (\n  id   BIGSERIAL PRIMARY KEY,\n  name VARCHAR(50) NOT NULL\n);\nCREATE TABLE orders (\n  id          BIGSERIAL PRIMARY KEY,\n  customer_id BIGINT NOT NULL REFERENCES customers(id),\n  amount      NUMERIC(10,2) NOT NULL CHECK (amount > 0)\n);\nINSERT INTO customers (name) VALUES ('Ada'), ('Linus'), ('Grace');\nINSERT INTO orders (customer_id, amount) VALUES (1, 50.00), (1, 30.00), (2, 20.00);" },
+        { "t": "compare", "title": "INNER JOIN vs LEFT JOIN", "columns": ["INNER JOIN", "LEFT JOIN"], "rows": [
+          { "label": "Keeps", "cells": ["Only rows with a match in both tables", "All rows from the left table, plus matches (NULL when none)"] },
+          { "label": "Query", "cells": ["`FROM customers c INNER JOIN orders o ON o.customer_id = c.id`", "`FROM customers c LEFT JOIN orders o ON o.customer_id = c.id`"] },
+          { "label": "Result here", "cells": ["Ada 30, Ada 50, Linus 20 (3 rows; Grace missing)", "Adds Grace with a NULL amount (4 rows)"] },
+          { "label": "Use for", "cells": ["Orders with their customers", "Customers including those with no orders"] }
+        ] },
+        { "t": "code", "lang": "sql", "caption": "Orders per customer, and customers who never ordered", "code": "SELECT c.name, COUNT(o.id) AS orders, COALESCE(SUM(o.amount), 0) AS total\nFROM customers c\nLEFT JOIN orders o ON o.customer_id = c.id\nGROUP BY c.name\nORDER BY total DESC, c.name;\n-- Ada 2 80.00 | Linus 1 20.00 | Grace 0 0\n\nSELECT c.name\nFROM customers c\nLEFT JOIN orders o ON o.customer_id = c.id\nWHERE o.id IS NULL;\n-- Grace" },
+        { "t": "reveal", "prompt": "What happens if you try to `DELETE FROM customers WHERE id = 1;` while Ada still has orders? And `INSERT INTO orders (customer_id, amount) VALUES (99, 5);`?", "hint": "Think about what the REFERENCES constraint promises.", "blocks": [
+          { "t": "md", "text": "Both fail. PostgreSQL protects referential integrity: the delete raises `violates foreign key constraint \"orders_customer_id_fkey\" ... Key (id)=(1) is still referenced`, and the insert raises the same constraint error because customer 99 does not exist. A negative amount would also fail the CHECK constraint." }
+        ] }
+      ]
+    },
+    {
+      "id": "mistakes", "kind": "mistakes", "title": "Common mistakes", "level": "intermediate", "origin": "supplement",
+      "blocks": [
+        { "t": "md", "text": "Beginners mix up quote types, compare to NULL with `=`, forget that WHERE cannot use aggregates, and page without ORDER BY. The interactive list below has the fix for each." }
+      ]
+    },
+    {
+      "id": "best-practices", "kind": "best-practices", "title": "Best practices", "level": "intermediate", "origin": "supplement",
+      "blocks": [
+        { "t": "md", "text": "- Name columns explicitly in INSERT and avoid `SELECT *` in application code.\n- Always run UPDATE and DELETE with a WHERE, and test it first as a SELECT.\n- Use `numeric` for money and `timestamptz` for moments in time.\n- Put business rules in constraints (NOT NULL, UNIQUE, CHECK, FOREIGN KEY), not only in application code.\n- Never build SQL by pasting user input into a string; use parameterised queries to prevent SQL injection.\n- Use `ORDER BY` with a unique tie-breaker whenever you page.\n- Wrap related changes in a transaction." }
+      ]
+    },
+    {
+      "id": "deeper", "kind": "advanced", "title": "Going deeper: transactions, indexes, NULL traps", "level": "advanced", "origin": "supplement",
+      "blocks": [
+        { "t": "expand", "title": "Transactions", "blocks": [
+          { "t": "md", "text": "A transaction makes several statements succeed or fail together (the *atomicity* in ACID). I ran this on the customers/orders schema above:" },
+          { "t": "code", "lang": "sql", "code": "BEGIN;\nUPDATE orders SET amount = amount + 100 WHERE id = 3;\nSELECT amount FROM orders WHERE id = 3;   -- 120.00 inside the transaction\nROLLBACK;                                  -- undo (COMMIT would keep it)\nSELECT amount FROM orders WHERE id = 3;   -- 20.00 again" }
+        ] },
+        { "t": "expand", "title": "Indexes and EXPLAIN", "blocks": [
+          { "t": "md", "text": "An **index** is a separate structure (a B-tree by default) that lets PostgreSQL find rows without reading the whole table. Indexes speed up reads but cost storage and slow down writes. `EXPLAIN` shows the plan the planner picks. Run `ANALYZE person;` first so statistics are current." },
+          { "t": "code", "lang": "sql", "code": "CREATE INDEX idx_person_country ON person (country_of_birth);\nANALYZE person;\nEXPLAIN SELECT * FROM person WHERE country_of_birth = 'Poland';\n-- on my 1000-row run the plan used 'Bitmap Index Scan on idx_person_country'\nDROP INDEX idx_person_country;" },
+          { "t": "md", "text": "On a table this small PostgreSQL may still choose a sequential scan; plans depend on statistics, so treat any plan you see as an example. A lookup by primary key, `EXPLAIN SELECT * FROM person WHERE id = 5;`, used `Index Scan using person_pkey` in my run." }
+        ] },
+        { "t": "expand", "title": "The NOT IN and NULL trap", "blocks": [
+          { "t": "md", "text": "`x NOT IN (2, NULL)` is never true: for x = 1 it evaluates to *unknown*, so no row is returned. I ran `SELECT 'kept' WHERE 1 NOT IN (2, NULL);` and got 0 rows, while `NOT IN (2, 3)` returned the row. If a subquery can return NULL, use `NOT EXISTS` instead." }
+        ] },
+        { "t": "expand", "title": "Window functions", "blocks": [
+          { "t": "code", "lang": "sql", "code": "SELECT customer_id, amount,\n       RANK() OVER (PARTITION BY customer_id ORDER BY amount DESC) AS rnk\nFROM orders\nORDER BY customer_id, rnk;\n-- 1 50.00 1 | 1 30.00 2 | 2 20.00 1" },
+          { "t": "md", "text": "Unlike GROUP BY, a window function keeps every row and adds a value computed over a group of related rows." }
+        ] }
+      ]
+    },
+    {
+      "id": "related", "kind": "related", "title": "Related topics", "level": "beginner", "origin": "supplement",
+      "blocks": [
+        { "t": "md", "text": "*Database Design* covers how to choose tables and keys (normalisation). *Alembic Migrations* shows how schema changes like ALTER TABLE are versioned, and *Django: Projects, Models, Templates and Forms* uses the ORM to generate SQL like the examples here." }
+      ]
+    }
+  ],
+  "mistakes": [
+    { "id": "m1", "title": "Double quotes for text values", "wrong": "WHERE gender = \"Female\" compares to the string Female.", "why": "In PostgreSQL double quotes delimit identifiers (column or table names), so the query looks for a column called Female and fails.", "fix": "Use single quotes for strings: gender = 'Female'." },
+    { "id": "m2", "title": "Comparing to NULL with =", "wrong": "WHERE email = NULL finds people with no email.", "why": "Comparing with NULL yields unknown, never true, so no rows are returned.", "fix": "Use IS NULL or IS NOT NULL." },
+    { "id": "m3", "title": "Aggregates in WHERE", "wrong": "WHERE COUNT(*) > 10 filters groups.", "why": "WHERE runs before grouping, so aggregates do not exist yet and PostgreSQL raises an error.", "fix": "Filter groups with HAVING COUNT(*) > 10." },
+    { "id": "m4", "title": "Paging without ORDER BY", "wrong": "OFFSET 5 LIMIT 4 always returns the same rows.", "why": "Without ORDER BY the row order is undefined and can change between runs.", "fix": "Add ORDER BY a unique column (for example id) before LIMIT/OFFSET." },
+    { "id": "m5", "title": "Mixing AND and OR without parentheses", "wrong": "a AND b OR c means a AND (b OR c).", "why": "AND binds tighter than OR, so it means (a AND b) OR c; on the lesson dataset that changed 91 rows into 192.", "fix": "Group conditions with explicit parentheses." }
+  ],
+  "quiz": [
+    { "id": "q1", "type": "tf", "kind": "concept", "difficulty": 1, "prompt": "In psql, the meta-command `\\q` quits the shell.", "answer": true, "explain": "\\q exits psql. The repo's `\\? : Quit` line is wrong: \\? shows help.", "hint": "Q for quit." },
+    { "id": "q2", "type": "mcq", "kind": "concept", "difficulty": 1, "prompt": "Which command lists the tables of the connected database in psql?", "options": ["\\l", "\\c", "\\dt", "\\i"], "answer": 2, "explain": "\\dt lists tables. \\d lists all relations.", "wrong": { "0": "\\l lists databases, not tables.", "1": "\\c connects to a database.", "3": "\\i runs commands from a file." }, "hint": "d stands for describe, t for table." },
+    { "id": "q3", "type": "mcq", "kind": "debug", "difficulty": 1, "prompt": "This query fails with `column \"Female\" does not exist`. What is the fix?", "code": { "lang": "sql", "code": "SELECT * FROM person WHERE gender = \"Female\";" }, "options": ["Use single quotes: gender = 'Female'", "Use LIKE instead of =", "Add a semicolon", "Rename the column gender"], "answer": 0, "explain": "Double quotes name identifiers; string literals use single quotes.", "wrong": { "1": "LIKE does not change how the quotes are parsed.", "2": "The statement already ends with a semicolon.", "3": "The column name gender is fine." }, "hint": "How does PostgreSQL treat double quotes?" },
+    { "id": "q4", "type": "mcq", "kind": "concept", "difficulty": 2, "prompt": "What does `SELECT COALESCE(10/NULLIF(0,0), 0);` return?", "options": ["An error: division by zero", "NULL", "10", "0"], "answer": 3, "explain": "NULLIF(0,0) is NULL, 10/NULL is NULL, and COALESCE replaces that NULL with 0.", "wrong": { "0": "NULLIF removes the zero divisor before the division happens.", "1": "COALESCE replaces the NULL with its next argument.", "2": "10 would be returned only if the divisor were 1." }, "hint": "Evaluate NULLIF first, then the division, then COALESCE." },
+    { "id": "q5", "type": "multi", "kind": "concept", "difficulty": 2, "prompt": "Which of these statements about WHERE and HAVING are true? Select all that apply.", "options": ["WHERE filters rows before grouping", "HAVING can use aggregate functions such as COUNT(*)", "WHERE can use COUNT(*) to filter groups", "HAVING filters groups after GROUP BY"], "answer": [0, 1, 3], "explain": "WHERE removes rows first; GROUP BY forms groups; HAVING then filters groups using aggregates.", "wrong": { "2": "Aggregates are not available in WHERE because grouping has not happened yet." }, "hint": "Follow the evaluation order FROM, WHERE, GROUP BY, HAVING." },
+    { "id": "q6", "type": "mcq", "kind": "code", "difficulty": 2, "prompt": "A table has 1000 rows and 315 of them have a NULL email. What does this return?", "code": { "lang": "sql", "code": "SELECT COUNT(*), COUNT(email) FROM person;" }, "options": ["1000 and 1000", "1000 and 685", "685 and 685", "315 and 685"], "answer": 1, "explain": "COUNT(*) counts every row; COUNT(email) skips NULLs, so 1000 - 315 = 685.", "wrong": { "0": "COUNT(email) does not count NULL emails.", "2": "COUNT(*) counts all rows including those with NULL columns.", "3": "315 is the number of NULLs, not a count of anything returned here." }, "hint": "Which one ignores NULLs?" },
+    { "id": "q7", "type": "short", "kind": "concept", "difficulty": 2, "prompt": "Write the condition that correctly finds rows where the column email has no value.", "accept": ["email is null", "is null"], "modelAnswer": "WHERE email IS NULL", "explain": "NULL is tested with IS NULL; `= NULL` is never true.", "hint": "Two words after the column name; the first is IS." },
+    { "id": "q8", "type": "tf", "kind": "concept", "difficulty": 2, "prompt": "`SELECT * FROM person OFFSET 5 LIMIT 4;` is guaranteed to return the same four rows every time it is run.", "answer": false, "explain": "Without ORDER BY the order of rows is undefined, so which rows fall in the window can vary.", "hint": "Does the query say how rows are ordered?" },
+    { "id": "q9", "type": "mcq", "kind": "scenario", "difficulty": 3, "prompt": "You must list every customer with their number of orders, including customers who have no orders (count 0). Which query is correct?", "options": ["SELECT c.name, COUNT(*) FROM customers c INNER JOIN orders o ON o.customer_id = c.id GROUP BY c.name;", "SELECT c.name, COUNT(o.id) FROM customers c LEFT JOIN orders o ON o.customer_id = c.id GROUP BY c.name;", "SELECT c.name, COUNT(o.id) FROM customers c INNER JOIN orders o ON o.customer_id = c.id GROUP BY c.name;", "SELECT c.name, COUNT(*) FROM customers c LEFT JOIN orders o ON o.customer_id = c.id GROUP BY c.name;"], "answer": 1, "explain": "LEFT JOIN keeps customers with no orders (their o.id is NULL), and COUNT(o.id) skips NULLs so they get 0.", "wrong": { "0": "INNER JOIN drops customers without orders.", "2": "INNER JOIN again drops them; COUNT(o.id) does not bring them back.", "3": "LEFT JOIN keeps them, but COUNT(*) counts the NULL-extended row as 1, so Grace would show 1 instead of 0." }, "hint": "You need a join that keeps unmatched rows, and a COUNT that ignores NULLs." },
+    { "id": "q10", "type": "mcq", "kind": "debug", "difficulty": 3, "prompt": "On the person dataset, this query was meant to return only males from Poland or China but returns 192 rows instead of 91. Why?", "code": { "lang": "sql", "code": "SELECT * FROM person\nWHERE gender = 'Male' AND country_of_birth = 'Poland' OR country_of_birth = 'China';" }, "options": ["OR is evaluated before AND", "AND binds tighter than OR, so every person from China matches regardless of gender", "LIKE should be used for country names", "The country values need double quotes"], "answer": 1, "explain": "The condition parses as (gender = 'Male' AND country = 'Poland') OR country = 'China'. Parentheses around the OR group fix it.", "wrong": { "0": "It is the opposite: AND is evaluated first.", "2": "LIKE is for patterns; equality is correct here.", "3": "Double quotes would raise an error, as in the repo's WHERE example." }, "hint": "Add parentheses to show how the database groups the conditions." }
+  ],
+  "exercises": [
+    {
+      "id": "e1", "title": "Basic filtering on the car table", "difficulty": 1, "kind": "implementation",
+      "objective": "Write SELECT queries with WHERE, ORDER BY and LIMIT.",
+      "concepts": ["SELECT", "WHERE", "ORDER BY", "LIMIT"],
+      "statement": "After loading `1000_car_data.sql`, write a query that returns the `make`, `model` and `price` of the five most expensive cars made by `Ford`.",
+      "hints": ["Filter with WHERE make = 'Ford'.", "Sort the price from high to low.", "Cut with LIMIT 5."],
+      "expected": "Five Ford rows, prices in descending order.",
+      "checklist": ["Single quotes around Ford", "ORDER BY price DESC", "LIMIT 5", "Only three columns selected"],
+      "solution": [ { "t": "code", "lang": "sql", "code": "SELECT make, model, price\nFROM car\nWHERE make = 'Ford'\nORDER BY price DESC\nLIMIT 5;" } ],
+      "explanation": "WHERE filters rows first, ORDER BY sorts what is left, LIMIT keeps the top rows.",
+      "extra": "Return the same result with FETCH FIRST 5 ROWS ONLY."
+    },
+    {
+      "id": "e2", "title": "Count people per country", "difficulty": 2, "kind": "implementation",
+      "objective": "Use GROUP BY, HAVING and aliases.",
+      "concepts": ["GROUP BY", "HAVING", "alias", "COUNT"],
+      "statement": "On the `person` dataset, list countries with at least 30 people born between 1990-01-01 and 1999-12-31 (inclusive), showing the country and the count as `people`, with the biggest count first.",
+      "hints": ["Filter the birth dates in WHERE (rows).", "Filter the group size in HAVING.", "ORDER BY can use the alias."],
+      "expected": "Country and people columns; every people value is 30 or more; descending order.",
+      "checklist": ["Date range in WHERE", "HAVING COUNT(*) >= 30", "Alias people", "ORDER BY people DESC"],
+      "solution": [ { "t": "code", "lang": "sql", "code": "SELECT country_of_birth, COUNT(*) AS people\nFROM person\nWHERE date_of_birth BETWEEN date '1990-01-01' AND date '1999-12-31'\nGROUP BY country_of_birth\nHAVING COUNT(*) >= 30\nORDER BY people DESC;" } ],
+      "explanation": "Row-level condition goes in WHERE (before grouping); the group-level condition goes in HAVING. ORDER BY runs after SELECT, so it can use the alias.",
+      "extra": "Add a column with the earliest date_of_birth in each country."
+    },
+    {
+      "id": "e3", "title": "Debug the broken script", "difficulty": 2, "kind": "debug",
+      "objective": "Find the five problems in a script written like the README notes.",
+      "concepts": ["quotes", "NULL", "psql", "syntax"],
+      "statement": "The script below is full of mistakes taken from patterns in the README. Find and fix every one so it runs in psql and returns people with no email from Poland.",
+      "starter": { "lang": "sql", "code": "\\b person\nCREATE TABLE pet { id INT, name VARCHAR(20) };\nSELECT * FROM person WHERE country_of_birth = \"Poland\" AND email = NULL;\nSELECT country_of_birth, COUNT(*) FROM person WHERE COUNT(*) > 10 GROUP BY country_of_birth;\n\\? -- quit" },
+      "hints": ["psql meta-commands for describing tables.", "String quotes and NULL tests.", "Where do conditions on aggregates go?"],
+      "expected": "Six fixes: \\d person, parentheses in CREATE TABLE, single quotes, IS NULL, HAVING, and \\q.",
+      "checklist": ["Replaced \\b with \\d", "Used parentheses in CREATE TABLE", "Single quotes and IS NULL", "HAVING instead of WHERE for COUNT", "\\q to quit"],
+      "solution": [ { "t": "code", "lang": "sql", "code": "\\d person\nCREATE TABLE pet ( id INT, name VARCHAR(20) );\nSELECT * FROM person WHERE country_of_birth = 'Poland' AND email IS NULL;\nSELECT country_of_birth, COUNT(*) FROM person GROUP BY country_of_birth HAVING COUNT(*) > 10;\n\\q" } ],
+      "explanation": "Each fix matches a verified behaviour: `\\b` is not a psql command, braces are a syntax error, double quotes name identifiers, `= NULL` never matches, aggregates are not allowed in WHERE, and `\\?` shows help while `\\q` quits.",
+      "extra": "Change the last query to return only the top 3 countries by count."
+    },
+    {
+      "id": "e4", "title": "Design and query a small schema", "difficulty": 3, "kind": "design",
+      "objective": "Design tables with constraints and write a join with aggregation.",
+      "concepts": ["constraints", "foreign keys", "joins", "aggregation", "transactions"],
+      "statement": "Design a `students` / `enrollments` / `courses` schema for a school. Students enrol in many courses; a student cannot enrol in the same course twice; each enrollment has a grade between 0 and 100 (may be missing until marked). Write the CREATE TABLE statements, then a query that lists each student with their average grade, including students with no enrollments (show 0), highest average first.",
+      "hints": ["A junction table with two foreign keys models many-to-many.", "A composite primary key or UNIQUE prevents duplicates.", "LEFT JOIN plus COALESCE(AVG(...), 0)."],
+      "expected": "Three tables with PRIMARY KEY, FOREIGN KEY, UNIQUE/composite key and CHECK constraints, and one aggregated LEFT JOIN query.",
+      "checklist": ["Junction table with two REFERENCES", "No duplicate enrollment possible", "CHECK (grade BETWEEN 0 AND 100)", "LEFT JOIN keeps students without enrollments", "COALESCE for the average"],
+      "solution": [ { "t": "code", "lang": "sql", "code": "CREATE TABLE students (\n  id   BIGSERIAL PRIMARY KEY,\n  name VARCHAR(80) NOT NULL\n);\nCREATE TABLE courses (\n  id    BIGSERIAL PRIMARY KEY,\n  title VARCHAR(80) NOT NULL UNIQUE\n);\nCREATE TABLE enrollments (\n  student_id BIGINT NOT NULL REFERENCES students(id),\n  course_id  BIGINT NOT NULL REFERENCES courses(id),\n  grade      NUMERIC(5,2) CHECK (grade BETWEEN 0 AND 100),\n  PRIMARY KEY (student_id, course_id)\n);\n\nSELECT s.name, COALESCE(AVG(e.grade), 0) AS avg_grade\nFROM students s\nLEFT JOIN enrollments e ON e.student_id = s.id\nGROUP BY s.id, s.name\nORDER BY avg_grade DESC, s.name;" } ],
+      "explanation": "The composite primary key makes duplicates impossible; grade can be NULL (not yet marked) and AVG ignores NULLs. LEFT JOIN keeps students with no enrollments and COALESCE turns their NULL average into 0. Grouping by s.id and s.name keeps two students with the same name separate.",
+      "extra": "Wrap enrolling a student in two courses in a single transaction so both succeed or neither does."
+    }
+  ],
+  "interview": [
+    {
+      "id": "i1", "level": 1, "type": "conceptual",
+      "question": "What is the difference between WHERE and HAVING?",
+      "hint": "Think about when each runs.",
+      "answer": "`WHERE` filters individual rows **before** grouping, so it cannot use aggregates. `HAVING` filters groups **after** `GROUP BY`, so it can use aggregates like `COUNT(*)`. Example: `WHERE gender = 'Male'` removes rows; `HAVING COUNT(*) > 25` keeps only countries with more than 25 people. Prefer WHERE for row conditions because it reduces the rows before grouping.",
+      "keyPoints": ["WHERE = rows, before grouping", "HAVING = groups, after grouping", "Aggregates only in HAVING", "Filter early with WHERE for efficiency"],
+      "commonWrong": [ { "answer": "They are interchangeable.", "why": "WHERE with an aggregate is an error; HAVING without GROUP BY treats the whole table as one group." } ],
+      "followups": [ { "q": "What is the logical order of SELECT clauses?", "a": "FROM, WHERE, GROUP BY, HAVING, SELECT, ORDER BY, LIMIT/OFFSET." } ]
+    },
+    {
+      "id": "i2", "level": 1, "type": "conceptual",
+      "question": "How does NULL behave in SQL comparisons? How do you handle it?",
+      "hint": "NULL means unknown.",
+      "answer": "NULL means *unknown*. `x = NULL` and `x <> NULL` evaluate to unknown, and WHERE keeps only true rows, so use `IS NULL` / `IS NOT NULL`. Aggregates ignore NULLs (`COUNT(email)` skips them; `COUNT(*)` does not). `COALESCE(a, b)` replaces NULL with a default and `NULLIF(a, b)` turns a value into NULL (useful against division by zero). Beware `NOT IN` with a subquery that returns NULL: it returns no rows.",
+      "keyPoints": ["NULL = unknown, not a value", "Use IS NULL", "COUNT(*) vs COUNT(col)", "COALESCE and NULLIF", "NOT IN NULL trap"],
+      "commonWrong": [ { "answer": "NULL equals NULL.", "why": "NULL = NULL is unknown; only NULL IS NULL is true." } ],
+      "followups": [ { "q": "How do you avoid the NOT IN trap?", "a": "Use NOT EXISTS, or filter NULLs out of the subquery." } ]
+    },
+    {
+      "id": "i3", "level": 2, "type": "coding",
+      "question": "Given customers and orders tables, write a query that lists customers who have never placed an order.",
+      "hint": "LEFT JOIN and look for the missing side, or NOT EXISTS.",
+      "answer": "```sql\nSELECT c.name\nFROM customers c\nLEFT JOIN orders o ON o.customer_id = c.id\nWHERE o.id IS NULL;\n```\nor with an anti-join:\n```sql\nSELECT c.name FROM customers c\nWHERE NOT EXISTS (SELECT 1 FROM orders o WHERE o.customer_id = c.id);\n```\nBoth return Grace on the lesson's sample data. `NOT IN (SELECT customer_id ...)` also works only if customer_id can never be NULL.",
+      "keyPoints": ["LEFT JOIN keeps unmatched left rows", "Test the right side's key IS NULL", "NOT EXISTS is NULL-safe", "NOT IN needs non-null subquery"],
+      "commonWrong": [ { "answer": "Use INNER JOIN with WHERE o.id IS NULL.", "why": "An inner join drops unmatched rows, so nothing is returned." } ],
+      "followups": [ { "q": "Which would you pick for a huge table?", "a": "NOT EXISTS or LEFT JOIN with proper indexes on orders.customer_id; check with EXPLAIN." } ]
+    },
+    {
+      "id": "i4", "level": 2, "type": "conceptual",
+      "question": "Explain INNER JOIN, LEFT JOIN, and when you would use each.",
+      "hint": "What happens to rows with no match?",
+      "answer": "`INNER JOIN` returns only rows that match in both tables. `LEFT JOIN` returns every row from the left table and the matching right rows, filling NULL when there is no match. Use INNER for 'orders with their customers', LEFT when the left side must be kept regardless ('all customers and their order totals, including zero'). RIGHT JOIN is a mirrored LEFT; FULL JOIN keeps unmatched rows from both sides.",
+      "keyPoints": ["INNER = matches only", "LEFT keeps all left rows", "NULL for missing right side", "Filter on the right table in ON, not WHERE, to keep LEFT semantics"],
+      "commonWrong": [ { "answer": "A LEFT JOIN with WHERE o.amount > 10 still keeps customers with no orders.", "why": "The WHERE condition is false for the NULL row, so those customers disappear; put the condition in the ON clause." } ],
+      "followups": [ { "q": "How do you count orders per customer including zero?", "a": "LEFT JOIN, GROUP BY customer, and COUNT(o.id) (not COUNT(*))." } ]
+    },
+    {
+      "id": "i5", "level": 3, "type": "scenario",
+      "question": "A query filtering `WHERE country_of_birth = 'Poland'` on a table with 50 million rows is slow. How do you investigate and fix it?",
+      "hint": "EXPLAIN, then an index.",
+      "answer": "Run `EXPLAIN (ANALYZE)` on the query to see the plan; a *Seq Scan* over 50 million rows means no usable index. Create an index on the filter column, `CREATE INDEX idx_person_country ON person (country_of_birth);`, run `ANALYZE person;` and compare plans (expect an Index or Bitmap Index Scan if the filter is selective). Check that the query matches the index (no function wrapped around the column) and consider the write overhead and storage cost of the index. For very large result sets or low-selectivity columns the planner may still prefer a sequential scan, which is correct behaviour.",
+      "keyPoints": ["Read the plan with EXPLAIN", "Seq Scan vs Index Scan", "Create an index on the filter column", "ANALYZE keeps statistics current", "Indexes cost writes and space"],
+      "commonWrong": [ { "answer": "Index every column.", "why": "Each index slows INSERT/UPDATE/DELETE and uses space; index based on measured query patterns." } ],
+      "followups": [ { "q": "Why might PostgreSQL ignore your index?", "a": "The filter returns a large fraction of rows, statistics are stale, or the expression does not match the indexed column (such as `lower(col)` without a matching expression index)." } ]
+    },
+    {
+      "id": "i6", "level": 3, "type": "debugging",
+      "question": "Two users transfer money at the same time and the balances end up wrong. What do you check and how do you fix it?",
+      "hint": "Transactions and locking.",
+      "answer": "The updates probably ran outside one transaction, or two transactions read the same balance and both wrote back (a lost update). Put the debit and credit in a single transaction (`BEGIN; UPDATE ...; UPDATE ...; COMMIT;`) so they succeed or fail together. To stop concurrent read-modify-write races, lock the rows with `SELECT ... FOR UPDATE`, or write atomic updates such as `UPDATE accounts SET balance = balance - 100 WHERE id = 1 AND balance >= 100;` and check the affected row count. Add a CHECK (balance >= 0) constraint as a last line of defence, and acquire locks in a consistent order to avoid deadlocks.",
+      "keyPoints": ["One transaction for related changes", "Atomic UPDATE expressions", "SELECT FOR UPDATE row locks", "CHECK constraint as a safety net", "Consistent lock ordering"],
+      "commonWrong": [ { "answer": "Read the balance in the app, subtract, and write it back.", "why": "Two concurrent requests read the same value and one update is lost." } ],
+      "followups": [ { "q": "What does ACID stand for?", "a": "Atomicity, Consistency, Isolation, Durability." } ]
+    }
+  ],
+  "flashcards": [
+    { "id": "f1", "kind": "concept", "front": "psql: list databases, connect, list tables, quit", "back": "\\l, \\c dbname, \\dt (or \\d for all relations), \\q. \\? is help, not quit." },
+    { "id": "f2", "kind": "concept", "front": "Single vs double quotes in PostgreSQL", "back": "Single quotes = string values ('Female'); double quotes = identifiers (\"column name\")." },
+    { "id": "f3", "kind": "definition", "front": "Primary key", "back": "A column or set of columns that uniquely identifies each row; it cannot be NULL." },
+    { "id": "f4", "kind": "concept", "front": "How to test for NULL?", "back": "IS NULL / IS NOT NULL. `= NULL` is never true." },
+    { "id": "f5", "kind": "concept", "front": "COALESCE vs NULLIF", "back": "COALESCE(a,b,...) returns the first non-NULL; NULLIF(a,b) returns NULL if a = b, else a." },
+    { "id": "f6", "kind": "concept", "front": "WHERE vs HAVING", "back": "WHERE filters rows before grouping; HAVING filters groups after aggregation and may use aggregates." },
+    { "id": "f7", "kind": "concept", "front": "Logical order of a SELECT", "back": "FROM, WHERE, GROUP BY, HAVING, SELECT, ORDER BY, LIMIT/OFFSET." },
+    { "id": "f8", "kind": "concept", "front": "COUNT(*) vs COUNT(col)", "back": "COUNT(*) counts rows; COUNT(col) counts non-NULL values of col." },
+    { "id": "f9", "kind": "concept", "front": "LIKE vs ILIKE; % vs _", "back": "LIKE is case sensitive, ILIKE is case insensitive (PostgreSQL). % = any number of characters, _ = exactly one." },
+    { "id": "f10", "kind": "concept", "front": "INNER JOIN vs LEFT JOIN", "back": "INNER keeps only matching rows; LEFT keeps all left rows and NULL-fills missing right columns." },
+    { "id": "f11", "kind": "concept", "front": "Why ORDER BY with LIMIT/OFFSET?", "back": "Without ORDER BY the row order is undefined, so pages can overlap or change." },
+    { "id": "f12", "kind": "concept", "front": "Which type for money and why?", "back": "numeric(p,s): exact decimals. Floating-point (real, double precision) rounds: 0.1 + 0.2 is not 0.3." }
+  ]
+}

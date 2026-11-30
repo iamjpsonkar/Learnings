@@ -1,0 +1,1409 @@
+{
+ "id": "aws-core-services",
+ "summary": "A map of the core AWS services: IAM, VPC, compute, storage, databases, messaging, observability and CloudFormation, with how they fit together.",
+ "minutes": 45,
+ "tags": [
+  "aws",
+  "iam",
+  "vpc",
+  "s3",
+  "ec2",
+  "lambda",
+  "cloudformation"
+ ],
+ "sources": [
+  {
+   "path": "Cloud-Learnings/05-aws/README.md",
+   "note": "Service categories and 3-tier use case"
+  },
+  {
+   "path": "Cloud-Learnings/05-aws/02-iam/policies.md",
+   "note": "Policy types and evaluation"
+  },
+  {
+   "path": "Cloud-Learnings/05-aws/02-iam/users-groups-roles.md",
+   "note": "Users vs roles"
+  },
+  {
+   "path": "Cloud-Learnings/05-aws/03-networking/vpc.md",
+   "note": "VPC concepts"
+  },
+  {
+   "path": "Cloud-Learnings/05-aws/04-compute/ec2.md",
+   "note": "EC2, AMI, EBS"
+  },
+  {
+   "path": "Cloud-Learnings/05-aws/04-compute/lambda.md",
+   "note": "Lambda concepts"
+  },
+  {
+   "path": "Cloud-Learnings/05-aws/05-storage/s3.md",
+   "note": "S3 basics"
+  },
+  {
+   "path": "Cloud-Learnings/05-aws/05-storage/ebs.md",
+   "note": "EBS"
+  },
+  {
+   "path": "Cloud-Learnings/05-aws/05-storage/efs.md",
+   "note": "EFS"
+  },
+  {
+   "path": "Cloud-Learnings/05-aws/06-databases/dynamodb.md",
+   "note": "DynamoDB concepts"
+  },
+  {
+   "path": "Cloud-Learnings/05-aws/08-serverless/sqs-sns.md",
+   "note": "SQS and SNS"
+  },
+  {
+   "path": "Cloud-Learnings/05-aws/10-observability/cloudtrail.md",
+   "note": "CloudTrail"
+  },
+  {
+   "path": "Cloud-Learnings/05-aws/13-iac/cloudformation.md",
+   "note": "CloudFormation"
+  }
+ ],
+ "recap": {
+  "summary": "AWS core services are a handful of building blocks: IAM decides access, a VPC provides the network, compute runs code, storage and databases hold data, queues decouple work, observability explains behaviour and IaC makes it repeatable.",
+  "keyPoints": [
+   "IAM: explicit deny wins; default is deny; prefer roles to long-lived keys.",
+   "VPC: tiered subnets across AZs; public via IGW, private via NAT.",
+   "Compute: EC2 for control, Lambda for events, ECS/EKS for containers.",
+   "Storage: S3 objects, EBS block (one AZ), EFS shared files.",
+   "Databases: RDS/Aurora relational, DynamoDB key-value, ElastiCache in memory.",
+   "SQS queues, SNS fan-out; DLQs hold failures.",
+   "CloudWatch, CloudTrail and Config answer different questions.",
+   "Define infrastructure in templates and preview with change sets."
+  ],
+  "definitions": [
+   {
+    "term": "Principal",
+    "meaning": "An entity that can make AWS API requests."
+   },
+   {
+    "term": "Availability Zone",
+    "meaning": "An isolated location within a region; subnets and EBS volumes belong to one."
+   },
+   {
+    "term": "Execution role",
+    "meaning": "The IAM role a Lambda function assumes when it runs."
+   },
+   {
+    "term": "Stack",
+    "meaning": "A deployed instance of a CloudFormation template."
+   }
+  ]
+ },
+ "sections": [
+  {
+   "id": "intro",
+   "kind": "intro",
+   "title": "What AWS gives you",
+   "level": "beginner",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "AWS rents you building blocks over an API instead of selling you servers. The repo's AWS notes group the hundreds of services into categories; this lesson covers the **core** ones that almost every system uses: identity (IAM), network (VPC), compute (EC2, Lambda, containers), storage (S3, EBS, EFS), databases (RDS, Aurora, DynamoDB, ElastiCache), messaging (SQS, SNS), observability (CloudWatch, CloudTrail, Config) and infrastructure as code (CloudFormation)."
+    },
+    {
+     "t": "image",
+     "src": "Cloud-Learnings/assets/images/aws/aws/aws_overview.png",
+     "alt": "AWS overview diagram from the repo notes",
+     "caption": "AWS overview (from 05-aws/README.md)"
+    },
+    {
+     "t": "compare",
+     "title": "Service categories",
+     "columns": [
+      "Compute",
+      "Storage",
+      "Databases",
+      "Networking"
+     ],
+     "rows": [
+      {
+       "label": "Services",
+       "cells": [
+        "EC2, Lambda, ECS, EKS",
+        "S3, EBS, EFS, FSx",
+        "RDS, Aurora, DynamoDB, ElastiCache",
+        "VPC, Route 53, CloudFront, ELB"
+       ]
+      },
+      {
+       "label": "You manage",
+       "cells": [
+        "OS and apps (EC2) or just code (Lambda)",
+        "Data and access rules",
+        "Schema, queries, sizing",
+        "CIDRs, routes, rules"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "callout",
+     "tone": "note",
+     "title": "How to read this lesson",
+     "text": "Sections marked *repo* follow `Cloud-Learnings/05-aws`. Prices, quotas and engine versions change; the lesson avoids them. Check current AWS documentation before relying on any number."
+    }
+   ]
+  },
+  {
+   "id": "why",
+   "kind": "why",
+   "title": "Why a core-services map helps",
+   "level": "beginner",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Most AWS architectures reuse the same few pieces. If you know what each core service is **for**, you can read an architecture diagram, pick between alternatives, and know where permissions and costs come from.\n\n- **Interviews** ask you to design on AWS: where does the database live, how does traffic reach it, who can call what?\n- **Operations**: an outage is usually IAM, networking, capacity or a dependency; the core services cover all four.\n- **Learning:** newer services build on these (for example ECS and EKS sit on VPC, IAM and ELB)."
+    }
+   ]
+  },
+  {
+   "id": "iam",
+   "kind": "concepts",
+   "title": "IAM: who can do what",
+   "level": "beginner",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Every AWS API call is authenticated and then checked by IAM. A **principal** (user, role, AWS service, federated identity) makes the call. **Policies** are JSON documents that allow or deny **actions** on **resources**. Prefer **roles** (temporary credentials) over users with long-lived access keys: the repo notes say EC2 apps, Lambda functions and GitHub Actions should use roles, never static keys."
+    },
+    {
+     "t": "code",
+     "lang": "json",
+     "code": "{\n  \"Version\": \"2012-10-17\",\n  \"Statement\": [\n    {\n      \"Sid\": \"ReadReportsBucket\",\n      \"Effect\": \"Allow\",\n      \"Action\": [\"s3:GetObject\", \"s3:ListBucket\"],\n      \"Resource\": [\n        \"arn:aws:s3:::my-reports-bucket\",\n        \"arn:aws:s3:::my-reports-bucket/*\"\n      ]\n    }\n  ]\n}",
+     "caption": "An identity policy: read-only access to one bucket. Principal is only used in resource-based policies, as the repo table notes."
+    },
+    {
+     "t": "stepper",
+     "title": "How IAM decides",
+     "diagram": {
+      "direction": "LR",
+      "nodes": [
+       {
+        "id": "req",
+        "label": "API request",
+        "detail": "A principal calls an AWS API.",
+        "group": "req"
+       },
+       {
+        "id": "deny",
+        "label": "Explicit Deny?",
+        "detail": "Any explicit deny in any applicable policy ends the evaluation with DENY.",
+        "group": "check"
+       },
+       {
+        "id": "allow",
+        "label": "Allowed by policy?",
+        "detail": "The identity policy (or a resource-based policy) must allow it, and an SCP or permission boundary must not cut it off.",
+        "group": "check"
+       },
+       {
+        "id": "res",
+        "label": "ALLOW or DENY",
+        "detail": "No matching allow means implicit deny.",
+        "group": "result"
+       }
+      ],
+      "edges": [
+       [
+        "req",
+        "deny"
+       ],
+       [
+        "deny",
+        "allow"
+       ],
+       [
+        "allow",
+        "res"
+       ]
+      ]
+     },
+     "steps": [
+      {
+       "title": "Request",
+       "text": "Authentication succeeds, so authorisation begins.",
+       "highlight": [
+        "req"
+       ]
+      },
+      {
+       "title": "Explicit deny wins",
+       "text": "If any policy explicitly denies, the answer is DENY regardless of any allow.",
+       "highlight": [
+        "deny"
+       ]
+      },
+      {
+       "title": "Look for an allow",
+       "text": "Policies are ANDed with SCPs and permission boundaries: both the identity policy and the ceiling must allow.",
+       "highlight": [
+        "allow"
+       ]
+      },
+      {
+       "title": "Default is deny",
+       "text": "If nothing allowed it, the request is denied.",
+       "highlight": [
+        "res"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "reveal",
+     "prompt": "An S3 bucket policy in account B allows account A. Is that enough for a user in account A to read the bucket?",
+     "hint": "Does the caller's own account also have a say?",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "No. For cross-account access, **both** sides must allow: account B's resource policy must trust account A, and account A's identity policy must allow the action (the repo's multi-account section)."
+      }
+     ]
+    },
+    {
+     "t": "compare",
+     "title": "Policy types",
+     "columns": [
+      "Identity (managed or inline)",
+      "Resource-based",
+      "Permission boundary / SCP"
+     ],
+     "rows": [
+      {
+       "label": "Attached to",
+       "cells": [
+        "Users, groups, roles",
+        "Resources such as S3, KMS, SQS",
+        "Roles/users (boundary) or accounts/OUs (SCP)"
+       ]
+      },
+      {
+       "label": "Effect",
+       "cells": [
+        "Grants permissions",
+        "Grants cross-account access",
+        "Sets a maximum; grants nothing by itself"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "vpc",
+   "kind": "how",
+   "title": "VPC: your private network",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "A **VPC** is an isolated virtual network that spans all AZs in a region. **Subnets** live in a single AZ. Public subnets route to an **Internet Gateway**; private subnets reach out through a **NAT Gateway**. **Security groups** (stateful, on network interfaces) and **NACLs** (stateless, on subnets) filter traffic. A **VPC endpoint** reaches AWS services without internet traffic. The default VPC (`172.31.0.0/16`) is fine for learning; the repo says not to use it for production."
+    },
+    {
+     "t": "diagram",
+     "title": "Three-tier web app on AWS",
+     "direction": "LR",
+     "nodes": [
+      {
+       "id": "users",
+       "label": "Users",
+       "detail": "Clients on the internet.",
+       "group": "edge"
+      },
+      {
+       "id": "cf",
+       "label": "CloudFront",
+       "detail": "CDN that caches content at edge locations.",
+       "group": "edge"
+      },
+      {
+       "id": "alb",
+       "label": "ALB",
+       "detail": "Layer 7 load balancer in public subnets.",
+       "group": "public"
+      },
+      {
+       "id": "app",
+       "label": "ECS / EC2 app",
+       "detail": "Runs in private subnets across AZs.",
+       "group": "private"
+      },
+      {
+       "id": "cache",
+       "label": "ElastiCache",
+       "detail": "In-memory cache that reduces database load.",
+       "group": "data"
+      },
+      {
+       "id": "db",
+       "label": "RDS / Aurora",
+       "detail": "Relational database in database subnets.",
+       "group": "data"
+      },
+      {
+       "id": "s3",
+       "label": "S3",
+       "detail": "Object storage for files and static assets.",
+       "group": "data"
+      }
+     ],
+     "edges": [
+      [
+       "users",
+       "cf"
+      ],
+      [
+       "cf",
+       "alb"
+      ],
+      [
+       "alb",
+       "app"
+      ],
+      [
+       "app",
+       "cache"
+      ],
+      [
+       "app",
+       "db"
+      ],
+      [
+       "app",
+       "s3"
+      ]
+     ],
+     "caption": "Based on the three-tier example in 05-aws/README.md and 14-projects/3-tier-architecture.md"
+    },
+    {
+     "t": "callout",
+     "tone": "tip",
+     "title": "Reserved addresses",
+     "text": "AWS reserves 5 addresses in every subnet, and the smallest subnet is /28 (see the Networking lesson)."
+    }
+   ]
+  },
+  {
+   "id": "compute",
+   "kind": "concepts",
+   "title": "Compute: EC2, Auto Scaling, Lambda, containers",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "**EC2** gives you virtual servers from an **AMI** and an **instance type**, with **EBS** disks. An **Auto Scaling Group** keeps the right number of instances (target tracking on CPU or requests per target is the repo's recommended starting policy). **Lambda** runs code per event with no servers, using an **execution role**. **ECS** and **EKS** orchestrate containers; with Fargate you do not manage nodes."
+    },
+    {
+     "t": "compare",
+     "title": "Choosing compute",
+     "columns": [
+      "EC2",
+      "Lambda",
+      "ECS on Fargate",
+      "EKS"
+     ],
+     "rows": [
+      {
+       "label": "Unit you deploy",
+       "cells": [
+        "Instance (AMI)",
+        "Function",
+        "Task definition and service",
+        "Kubernetes pods"
+       ]
+      },
+      {
+       "label": "Scaling",
+       "cells": [
+        "Auto Scaling Group",
+        "Per invocation (concurrency)",
+        "Service auto scaling",
+        "Cluster and pod autoscaling"
+       ]
+      },
+      {
+       "label": "You manage",
+       "cells": [
+        "OS, patches, runtime",
+        "Code and config",
+        "Container image",
+        "Kubernetes objects; nodes unless Fargate"
+       ]
+      },
+      {
+       "label": "Good for",
+       "cells": [
+        "Full control, long-running or legacy",
+        "Event-driven, spiky work",
+        "Containers without servers",
+        "Kubernetes skills and portability"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "def handler(event, context):\n    name = event.get(\"name\", \"World\")\n    return {\"statusCode\": 200, \"body\": f\"Hello, {name}!\"}\n\n# Simulate what Lambda does: call the handler with an event.\nprint(handler({\"name\": \"Alice\"}, None))",
+     "caption": "A minimal Lambda-style handler (the repo's Lambda note shows a fuller version with logging)"
+    },
+    {
+     "t": "reveal",
+     "prompt": "A Lambda function gets AccessDenied reading S3. Which IAM object do you change?",
+     "hint": "Who does the function act as?",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "The function's **execution role**. Add an S3 read statement to the role's policy; do not embed access keys in the code."
+      }
+     ]
+    },
+    {
+     "t": "expand",
+     "title": "Cold starts and concurrency",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "A cold start is the delay while Lambda creates a new execution environment. Concurrency is how many instances run at once. Both are in the repo's Lambda concept table; check current AWS documentation for limits."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "storage",
+   "kind": "concepts",
+   "title": "Storage: S3, EBS, EFS",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "**S3** stores objects in buckets; bucket names are globally unique and objects can be up to 5 TB (repo). It offers storage classes from Standard to Glacier. **EBS** is block storage attached to one EC2 instance and replicated within one AZ. **EFS** is a shared POSIX file system that many instances and containers can mount at once."
+    },
+    {
+     "t": "compare",
+     "title": "S3 vs EBS vs EFS",
+     "columns": [
+      "S3",
+      "EBS",
+      "EFS"
+     ],
+     "rows": [
+      {
+       "label": "Type",
+       "cells": [
+        "Object",
+        "Block",
+        "Shared file system (NFS/POSIX)"
+       ]
+      },
+      {
+       "label": "Scope",
+       "cells": [
+        "Region (data across AZs for Standard)",
+        "Single AZ",
+        "Mount targets per AZ"
+       ]
+      },
+      {
+       "label": "Access",
+       "cells": [
+        "HTTP API / SDK / CLI",
+        "Attached to an instance as a disk",
+        "Mounted by many Linux clients"
+       ]
+      },
+      {
+       "label": "Use for",
+       "cells": [
+        "Assets, backups, data lakes, static sites",
+        "OS and database volumes",
+        "Shared content between servers"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "code",
+     "lang": "bash",
+     "code": "aws s3 cp report.csv s3://my-reports-bucket/2026/report.csv\naws s3 ls s3://my-reports-bucket/2026/",
+     "caption": "Upload and list (repo style; replace the bucket name)"
+    },
+    {
+     "t": "callout",
+     "tone": "warn",
+     "title": "Check the repo note: buckets are not folders",
+     "text": "The S3 note says 'Folders = Buckets'. A bucket is the top-level container; the 'folders' you see are key prefixes such as `2026/` inside a flat namespace. Do not model a bucket as a directory."
+    },
+    {
+     "t": "reveal",
+     "prompt": "Why is gp3 EBS a poor choice for a file share used by ten servers?",
+     "hint": "Count how many instances can attach.",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "EBS volumes attach to an instance in the same AZ (the repo's EBS note, plus the multi-attach caveats in AWS docs). A shared file system such as **EFS**, or object storage such as S3, fits many readers."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "data",
+   "kind": "concepts",
+   "title": "Databases and caches",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "**RDS** manages relational engines (PostgreSQL, MySQL, ...) with backups, Multi-AZ and read replicas. **Aurora** is MySQL/PostgreSQL-compatible with a shared storage layer that keeps 6 copies across 3 AZs. **DynamoDB** is a key-value/document store where you design tables around access patterns. **ElastiCache** (Redis or Memcached) keeps hot data in memory."
+    },
+    {
+     "t": "compare",
+     "title": "Which database?",
+     "columns": [
+      "RDS",
+      "Aurora",
+      "DynamoDB",
+      "ElastiCache"
+     ],
+     "rows": [
+      {
+       "label": "Model",
+       "cells": [
+        "Relational",
+        "Relational",
+        "Key-value / document",
+        "In-memory key-value"
+       ]
+      },
+      {
+       "label": "Scale pattern",
+       "cells": [
+        "Instance size, read replicas",
+        "Writer plus readers on shared storage",
+        "Partitioned by key; on-demand or provisioned capacity",
+        "Shards and replicas"
+       ]
+      },
+      {
+       "label": "Queries",
+       "cells": [
+        "SQL",
+        "SQL",
+        "By key and indexes (GSI/LSI)",
+        "By key"
+       ]
+      },
+      {
+       "label": "Typical role",
+       "cells": [
+        "System of record",
+        "System of record, more scale",
+        "Massive, predictable-latency lookups",
+        "Cache, sessions, leaderboards"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "# DynamoDB single-table design from the repo note: one table, many entity types.\nitems = [\n    {'PK': 'USER#alice',     'SK': 'PROFILE'},\n    {'PK': 'USER#alice',     'SK': 'ORDER#2026-001'},\n    {'PK': 'USER#alice',     'SK': 'ORDER#2026-002'},\n    {'PK': 'ORDER#2026-001', 'SK': 'ITEM#1'},\n]\n\n# Equivalent of: PK = USER#alice AND SK begins_with ORDER#\norders = [i for i in items if i['PK'] == 'USER#alice' and i['SK'].startswith('ORDER#')]\nprint([o['SK'] for o in orders])  # ['ORDER#2026-001', 'ORDER#2026-002']",
+     "caption": "Modelling a Query by partition key and a sort-key prefix"
+    },
+    {
+     "t": "reveal",
+     "prompt": "Which DynamoDB read is fastest and cheapest: GetItem, Query or Scan?",
+     "hint": "One of them needs the full key.",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "**GetItem** with the exact primary key (the repo's description). **Query** reads a partition (optionally a sort-key range). A scan reads the whole table and is the most expensive pattern."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "integration",
+   "kind": "concepts",
+   "title": "Messaging and observability",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "**SQS** is a queue: producers send, consumers poll and delete after success. Standard queues are at-least-once with best-effort ordering; FIFO queues give strict ordering per message group. Use a **dead-letter queue** for messages that keep failing. **SNS** is pub/sub; subscribing several SQS queues to one topic is the **fan-out** pattern.\n\nFor visibility: **CloudWatch** holds metrics, logs and alarms; **CloudTrail** records API calls (who did what); **AWS Config** records resource configuration history and checks compliance rules."
+    },
+    {
+     "t": "diagram",
+     "title": "SNS fan-out to SQS",
+     "direction": "LR",
+     "nodes": [
+      {
+       "id": "pub",
+       "label": "Publisher",
+       "detail": "Sends one message to the topic.",
+       "group": "src"
+      },
+      {
+       "id": "topic",
+       "label": "SNS topic",
+       "detail": "Delivers a copy to every subscriber.",
+       "group": "msg"
+      },
+      {
+       "id": "q1",
+       "label": "Queue: billing",
+       "detail": "Standard SQS queue consumed by the billing worker.",
+       "group": "consumer"
+      },
+      {
+       "id": "q2",
+       "label": "Queue: email",
+       "detail": "Standard SQS queue consumed by the email worker.",
+       "group": "consumer"
+      },
+      {
+       "id": "dlq",
+       "label": "Dead-letter queue",
+       "detail": "Holds messages that fail repeatedly for inspection.",
+       "group": "consumer"
+      }
+     ],
+     "edges": [
+      [
+       "pub",
+       "topic"
+      ],
+      [
+       "topic",
+       "q1"
+      ],
+      [
+       "topic",
+       "q2"
+      ],
+      [
+       "q1",
+       "dlq",
+       "after N failures"
+      ]
+     ]
+    },
+    {
+     "t": "compare",
+     "title": "Which service answers my question?",
+     "columns": [
+      "CloudWatch",
+      "CloudTrail",
+      "AWS Config"
+     ],
+     "rows": [
+      {
+       "label": "Question",
+       "cells": [
+        "How is it performing? Is it erroring?",
+        "Who called which API, when, from where?",
+        "What did this resource look like at time T? Is it compliant?"
+       ]
+      },
+      {
+       "label": "Data",
+       "cells": [
+        "Metrics, logs, alarms",
+        "API call events",
+        "Configuration items and rule results"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "iac",
+   "kind": "code",
+   "title": "Infrastructure as code with CloudFormation",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Console clicks are not repeatable. A CloudFormation **template** describes resources, a **stack** is a deployed instance of it, and a **change set** previews an update before you apply it. Terraform and CDK are alternatives covered in the same folder (see the *Infrastructure as Code* lesson)."
+    },
+    {
+     "t": "code",
+     "lang": "yaml",
+     "code": "AWSTemplateFormatVersion: '2010-09-09'\nDescription: Private versioned S3 bucket\nParameters:\n  BucketName:\n    Type: String\nResources:\n  ReportsBucket:\n    Type: AWS::S3::Bucket\n    Properties:\n      BucketName: !Ref BucketName\n      VersioningConfiguration:\n        Status: Enabled\n      PublicAccessBlockConfiguration:\n        BlockPublicAcls: true\n        BlockPublicPolicy: true\n        IgnorePublicAcls: true\n        RestrictPublicBuckets: true\nOutputs:\n  BucketArn:\n    Value: !GetAtt ReportsBucket.Arn",
+     "caption": "A small template (written for this lesson; the repo's cloudformation.md has the full structure)"
+    },
+    {
+     "t": "code",
+     "lang": "bash",
+     "code": "aws cloudformation validate-template --template-body file://bucket.yml\naws cloudformation create-change-set --stack-name reports --change-set-name first \\\n  --template-body file://bucket.yml --change-set-type CREATE \\\n  --parameters ParameterKey=BucketName,ParameterValue=my-unique-reports-bucket\naws cloudformation describe-change-set --stack-name reports --change-set-name first",
+     "caption": "Validate and preview before creating"
+    },
+    {
+     "t": "callout",
+     "tone": "tip",
+     "title": "Drift",
+     "text": "The repo defines drift as the difference between the template and the real resource. Make changes through the template, not the console, so drift stays small."
+    }
+   ]
+  },
+  {
+   "id": "mistakes",
+   "kind": "mistakes",
+   "title": "Common mistakes",
+   "level": "intermediate",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "The recurring errors are long-lived keys, over-broad policies, treating S3 like a file system, putting everything in a public subnet, and skipping Multi-AZ. See the interactive list."
+    }
+   ]
+  },
+  {
+   "id": "best",
+   "kind": "best-practices",
+   "title": "Best practices",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "- Use roles and Identity Center instead of long-lived access keys; require MFA for humans.\n- Grant least privilege: name actions and resources, not `*`.\n- Use a custom VPC with tiered subnets across at least two AZs for production.\n- Keep databases in private subnets; chain security groups (ALB to app to database).\n- Encrypt with KMS and keep secrets in Secrets Manager.\n- Enable CloudTrail, create alarms, and define infrastructure as code.\n- Set budgets and alerts (the repo's account-setup notes cover billing and budgets)."
+    }
+   ]
+  },
+  {
+   "id": "advanced",
+   "kind": "advanced",
+   "title": "Going deeper",
+   "level": "advanced",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "expand",
+     "title": "Multi-account guardrails",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "Organizations groups accounts into OUs. **Service control policies** set the maximum permissions for every account under them, and, as the repo notes, they are ANDed with identity policies: both must allow the action."
+      }
+     ]
+    },
+    {
+     "t": "expand",
+     "title": "Envelope encryption with KMS",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "KMS keeps the master key inside the service. Applications request a data key, encrypt data locally with it, and store the encrypted data key beside the ciphertext. See `09-security/kms.md` for the repo's walkthrough."
+      }
+     ]
+    },
+    {
+     "t": "expand",
+     "title": "Cross-service patterns",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "Lambda behind SQS gives retry and back-pressure; DynamoDB Streams feeding Lambda gives change-driven workflows; CloudFront with an S3 origin using Origin Access Control keeps buckets private."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "related",
+   "kind": "related",
+   "title": "Related topics",
+   "level": "beginner",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "*Networking Fundamentals* explains the CIDR and routing ideas used by the VPC. *Infrastructure as Code* and *Cloud Security* continue from here."
+    }
+   ]
+  }
+ ],
+ "mistakes": [
+  {
+   "id": "m1",
+   "title": "Long-lived access keys",
+   "wrong": "Create an IAM user and put its key in the app.",
+   "why": "Keys do not expire, are easily leaked, and cause many incidents (repo).",
+   "fix": "Use roles: instance profile, Lambda execution role, GitHub OIDC."
+  },
+  {
+   "id": "m2",
+   "title": "Wildcard policies",
+   "wrong": "Action `*` on Resource `*` is fine for now.",
+   "why": "It grants everything and is rarely tightened later.",
+   "fix": "Start from the exact actions and ARNs required."
+  },
+  {
+   "id": "m3",
+   "title": "Treating S3 like a disk",
+   "wrong": "A bucket is a folder tree you can rename or lock like a directory.",
+   "why": "S3 is a flat key-value object store; prefixes are just parts of keys.",
+   "fix": "Design key names for access patterns and use lifecycle rules."
+  },
+  {
+   "id": "m4",
+   "title": "Databases in public subnets",
+   "wrong": "Easier to connect from my laptop.",
+   "why": "Anything reachable from the internet is attackable.",
+   "fix": "Private or database subnets; connect via bastion, SSM or VPN."
+  },
+  {
+   "id": "m5",
+   "title": "Single-AZ production",
+   "wrong": "One instance or one NAT Gateway is enough.",
+   "why": "An AZ failure takes it down; NAT Gateways are AZ-specific (repo).",
+   "fix": "Spread across at least two AZs and use Multi-AZ for databases."
+  }
+ ],
+ "quiz": [
+  {
+   "id": "q1",
+   "type": "mcq",
+   "kind": "concept",
+   "difficulty": 1,
+   "prompt": "Which IAM identity should an application running on EC2 use to call AWS APIs?",
+   "options": [
+    "An IAM user with an access key stored in a config file",
+    "The root account credentials",
+    "An IAM role through an instance profile",
+    "A shared team password"
+   ],
+   "answer": 2,
+   "explain": "Roles provide temporary credentials that rotate automatically; the repo says never use an IAM user for EC2 apps.",
+   "wrong": {
+    "0": "Long-lived keys leak and do not expire.",
+    "1": "Root credentials must never be used for workloads.",
+    "3": "Passwords are not an API credential for applications."
+   },
+   "hint": "Which identity type gives temporary credentials?"
+  },
+  {
+   "id": "q2",
+   "type": "tf",
+   "kind": "concept",
+   "difficulty": 1,
+   "prompt": "If one policy explicitly denies an action and another allows it, the request is allowed.",
+   "answer": false,
+   "explain": "An explicit deny always wins over any allow.",
+   "hint": "Recall the first check in IAM evaluation."
+  },
+  {
+   "id": "q3",
+   "type": "mcq",
+   "kind": "concept",
+   "difficulty": 1,
+   "prompt": "Which service records who called which AWS API and when?",
+   "options": [
+    "CloudWatch",
+    "CloudTrail",
+    "AWS Config",
+    "GuardDuty"
+   ],
+   "answer": 1,
+   "explain": "CloudTrail records API calls for audits and investigations.",
+   "wrong": {
+    "0": "CloudWatch stores metrics and logs.",
+    "2": "Config tracks resource configuration changes.",
+    "3": "GuardDuty analyses data sources to detect threats; it is not the audit record."
+   },
+   "hint": "Think audit trail."
+  },
+  {
+   "id": "q4",
+   "type": "mcq",
+   "kind": "scenario",
+   "difficulty": 2,
+   "prompt": "Instances in a private subnet must download OS updates but must not be reachable from the internet. What do you add?",
+   "options": [
+    "A NAT Gateway in a public subnet and a default route to it from the private route table",
+    "An Internet Gateway route in the private route table",
+    "A public IP on every instance",
+    "A network ACL that allows all inbound traffic"
+   ],
+   "answer": 0,
+   "explain": "A NAT Gateway allows outbound-only internet access for private subnets.",
+   "wrong": {
+    "1": "That makes the subnet public in practice and requires public IPs.",
+    "2": "This exposes the instances.",
+    "3": "Allowing all inbound makes things less safe and does not provide outbound routing."
+   },
+   "hint": "Which gateway is outbound only?"
+  },
+  {
+   "id": "q5",
+   "type": "multi",
+   "kind": "concept",
+   "difficulty": 2,
+   "prompt": "Which of these are true about EBS volumes?",
+   "options": [
+    "Data persists when the instance is stopped",
+    "They are mounted by many instances across AZs at once by default",
+    "They are shared POSIX file systems",
+    "They are replicated within a single AZ"
+   ],
+   "answer": [
+    0,
+    3
+   ],
+   "explain": "EBS is persistent block storage replicated within one AZ.",
+   "wrong": {
+    "1": "A volume is attached to an instance in its AZ; sharing across AZs is not default behaviour.",
+    "2": "That describes EFS."
+   },
+   "hint": "Compare with EFS and S3."
+  },
+  {
+   "id": "q6",
+   "type": "mcq",
+   "kind": "code",
+   "difficulty": 2,
+   "prompt": "What does this DynamoDB access pattern return?",
+   "code": {
+    "lang": "text",
+    "code": "Query: PK = USER#alice AND SK begins_with ORDER#"
+   },
+   "options": [
+    "Every item in the table",
+    "All items whose partition key is USER#alice and whose sort key starts with ORDER#",
+    "Only the PROFILE item",
+    "Nothing; begins_with is not allowed"
+   ],
+   "answer": 1,
+   "explain": "A Query with a partition key and a begins_with sort-key condition returns that user's order items.",
+   "wrong": {
+    "0": "That would be a scan.",
+    "2": "PROFILE does not start with ORDER#.",
+    "3": "begins_with is supported on sort keys in key conditions."
+   },
+   "hint": "Read the key condition aloud."
+  },
+  {
+   "id": "q7",
+   "type": "mcq",
+   "kind": "debug",
+   "difficulty": 2,
+   "prompt": "A Lambda function fails with AccessDenied when it reads S3, though a developer can read the same object. What is the likely fix?",
+   "code": {
+    "lang": "python",
+    "code": "import boto3\ns3 = boto3.client(\"s3\")\n\ndef handler(event, context):\n    # AccessDenied: [Errno] ... is not authorized to perform: s3:GetObject\n    return s3.get_object(Bucket=\"my-reports-bucket\", Key=\"2026/report.csv\")[\"ContentLength\"]"
+   },
+   "options": [
+    "Raise the memory size",
+    "Give the developer admin",
+    "Make the bucket public",
+    "Add the S3 read permission to the function's execution role"
+   ],
+   "answer": 3,
+   "explain": "The function runs as its execution role, which lacks the permission.",
+   "wrong": {
+    "0": "Memory does not affect IAM.",
+    "1": "The developer's access is not what the function uses.",
+    "2": "Opening the bucket is an unnecessary security risk."
+   },
+   "hint": "Who is the function when it calls S3?"
+  },
+  {
+   "id": "q8",
+   "type": "short",
+   "kind": "concept",
+   "difficulty": 2,
+   "prompt": "Name the SQS feature that holds messages that repeatedly fail processing (three words or the acronym).",
+   "accept": [
+    "dead-letter",
+    "dead letter",
+    "dlq"
+   ],
+   "modelAnswer": "A dead-letter queue (DLQ).",
+   "explain": "Messages that fail after the configured receive attempts move to the DLQ for inspection.",
+   "hint": "Think of a queue for failures."
+  },
+  {
+   "id": "q9",
+   "type": "tf",
+   "kind": "concept",
+   "difficulty": 1,
+   "prompt": "S3 bucket names must be globally unique.",
+   "answer": true,
+   "explain": "The repo notes state this; all buckets share one global namespace.",
+   "hint": "Recall the S3 URL format."
+  },
+  {
+   "id": "q10",
+   "type": "mcq",
+   "kind": "scenario",
+   "difficulty": 3,
+   "prompt": "An S3 bucket in account B has a policy allowing account A's role, yet the role still gets AccessDenied. What should you check first?",
+   "options": [
+    "Whether the bucket is in the default VPC",
+    "Whether account A's role identity policy also allows the S3 action",
+    "Whether CloudFront is enabled",
+    "Whether the bucket has a lifecycle rule"
+   ],
+   "answer": 1,
+   "explain": "Cross-account access needs both the resource policy and the caller's identity policy to allow.",
+   "wrong": {
+    "0": "S3 is not in a VPC.",
+    "2": "CloudFront is unrelated to a direct API call.",
+    "3": "Lifecycle rules do not govern access."
+   },
+   "hint": "Who must agree in a cross-account call?"
+  },
+  {
+   "id": "q11",
+   "type": "mcq",
+   "kind": "concept",
+   "difficulty": 3,
+   "prompt": "What is a CloudFormation change set?",
+   "options": [
+    "A rollback of the last failure",
+    "A copy of the stack in another region",
+    "A preview of what an update will change before it is executed",
+    "A drift report"
+   ],
+   "answer": 2,
+   "explain": "Change sets show proposed changes so you can review them before executing.",
+   "wrong": {
+    "0": "Rollback is a separate behaviour.",
+    "1": "That would be a stack set.",
+    "3": "Drift detection compares the template to reality."
+   },
+   "hint": "Think plan before apply."
+  }
+ ],
+ "exercises": [
+  {
+   "id": "e1",
+   "title": "Write a least-privilege policy",
+   "difficulty": 1,
+   "kind": "concept",
+   "objective": "Write a scoped IAM policy.",
+   "concepts": [
+    "IAM policy",
+    "ARNs"
+   ],
+   "statement": "Write a policy that lets a role read objects from `s3://my-reports-bucket/2026/` only. List the Action, and the two Resource ARNs you would use for read access to the prefix.",
+   "hints": [
+    "GetObject works on objects, ListBucket on the bucket.",
+    "A prefix restriction on ListBucket uses a Condition."
+   ],
+   "expected": "Allow s3:GetObject on the objects ARN and s3:ListBucket on the bucket ARN (optionally restricted by s3:prefix).",
+   "checklist": [
+    "I used two ARNs",
+    "I did not use wildcard actions",
+    "I mentioned the prefix condition"
+   ],
+   "solution": [
+    {
+     "t": "code",
+     "lang": "json",
+     "code": "{\n  \"Version\": \"2012-10-17\",\n  \"Statement\": [\n    {\"Effect\": \"Allow\", \"Action\": \"s3:GetObject\", \"Resource\": \"arn:aws:s3:::my-reports-bucket/2026/*\"},\n    {\"Effect\": \"Allow\", \"Action\": \"s3:ListBucket\", \"Resource\": \"arn:aws:s3:::my-reports-bucket\",\n     \"Condition\": {\"StringLike\": {\"s3:prefix\": [\"2026/*\"]}}}\n  ]\n}"
+    }
+   ],
+   "explanation": "Object actions apply to object ARNs; bucket actions apply to the bucket ARN.",
+   "extra": "Add a Deny for requests that do not use TLS."
+  },
+  {
+   "id": "e2",
+   "title": "Why can't the function read the table?",
+   "difficulty": 2,
+   "kind": "debug",
+   "objective": "Trace a permission failure.",
+   "concepts": [
+    "Lambda",
+    "IAM roles"
+   ],
+   "statement": "A Lambda function raises AccessDeniedException on `dynamodb:GetItem` for table `orders`. The developer can run the same call from the CLI. List three things you check, in order.",
+   "hints": [
+    "Whose credentials does Lambda use?",
+    "Is there an explicit deny somewhere?"
+   ],
+   "expected": "Check the execution role policy, any permission boundary or SCP, and the resource ARN (region, account, table name).",
+   "checklist": [
+    "I started with the execution role",
+    "I considered SCP or boundary",
+    "I checked the ARN"
+   ],
+   "solution": [
+    {
+     "t": "md",
+     "text": "1. The function's **execution role** has `dynamodb:GetItem` on the table ARN.\n2. No permission boundary or SCP blocks it, and no explicit deny exists.\n3. The ARN in the policy matches the region, account and table name.\n4. CloudTrail shows the denied call and the principal used."
+    }
+   ],
+   "explanation": "The CLI call used the developer's identity, not the function's role. CloudTrail confirms which principal made the call."
+  },
+  {
+   "id": "e3",
+   "title": "Design a 3-tier AWS architecture",
+   "difficulty": 3,
+   "kind": "design",
+   "objective": "Choose services and network layout.",
+   "concepts": [
+    "VPC",
+    "ALB",
+    "RDS",
+    "Multi-AZ"
+   ],
+   "statement": "Design a web app: users, an API, a relational database and uploaded files. Name the services, say which subnets each lives in, and how security groups chain.",
+   "hints": [
+    "Which tier needs a public subnet?",
+    "Who may talk to the database?"
+   ],
+   "expected": "CloudFront or ALB in public subnets, app in private subnets, RDS in database subnets, S3 for uploads, security groups chained.",
+   "checklist": [
+    "Two or more AZs",
+    "Database not public",
+    "SG references used",
+    "Observability mentioned"
+   ],
+   "solution": [
+    {
+     "t": "md",
+     "text": "- **Public subnets (2+ AZs):** ALB and NAT Gateways.\n- **Private subnets:** ECS/EC2 app with an IAM role for S3.\n- **Database subnets:** RDS Multi-AZ; SG allows 5432 only from the app SG.\n- **Edge:** CloudFront in front of ALB and S3.\n- **Ops:** CloudWatch alarms, CloudTrail, Secrets Manager for DB credentials, defined in CloudFormation."
+    }
+   ],
+   "explanation": "This follows the repo's 3-tier project and README example."
+  },
+  {
+   "id": "e4",
+   "title": "Read a CloudFormation template",
+   "difficulty": 1,
+   "kind": "concept",
+   "objective": "Identify template parts.",
+   "concepts": [
+    "CloudFormation"
+   ],
+   "statement": "In the lesson's template, name the Parameter, the Resource type, and the Output, and say what `!Ref BucketName` does.",
+   "hints": [
+    "Look at the top-level keys.",
+    "Parameters are inputs; Outputs are exported values."
+   ],
+   "expected": "Parameter BucketName; resource AWS::S3::Bucket; output BucketArn; !Ref returns the parameter value.",
+   "checklist": [
+    "I found all three",
+    "I explained !Ref"
+   ],
+   "solution": [
+    {
+     "t": "md",
+     "text": "`BucketName` is the parameter, `ReportsBucket` is an `AWS::S3::Bucket`, and `BucketArn` is the output. `!Ref BucketName` substitutes the value passed at deploy time."
+    }
+   ],
+   "explanation": "Templates have Parameters, Resources and Outputs sections, as listed in cloudformation.md."
+  }
+ ],
+ "interview": [
+  {
+   "id": "i1",
+   "level": 1,
+   "type": "conceptual",
+   "question": "What is the difference between an IAM user, group and role?",
+   "hint": "Think who or what uses each.",
+   "answer": "A **user** is a long-lived identity (person or app). A **group** is a set of users for attaching policies. A **role** is assumed by a principal and provides temporary credentials. Prefer roles for workloads and SSO for humans.",
+   "keyPoints": [
+    "Users are long-lived",
+    "Groups organise users",
+    "Roles give temporary credentials",
+    "Prefer roles"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Create one user per application",
+     "why": "Use roles; long-lived keys leak."
+    }
+   ],
+   "followups": [
+    {
+     "q": "What is a trust policy?",
+     "a": "The policy on a role that says who may assume it."
+    }
+   ]
+  },
+  {
+   "id": "i2",
+   "level": 2,
+   "type": "conceptual",
+   "question": "Compare S3, EBS and EFS.",
+   "hint": "Object, block, file.",
+   "answer": "S3 is object storage via API; EBS is block storage attached to one instance in an AZ; EFS is a shared network file system for many Linux clients.",
+   "keyPoints": [
+    "Object vs block vs file",
+    "AZ scope",
+    "Access method"
+   ],
+   "commonWrong": [
+    {
+     "answer": "EBS can be shared by all instances",
+     "why": "It attaches to an instance in one AZ."
+    }
+   ],
+   "followups": [
+    {
+     "q": "Where would you keep a static website?",
+     "a": "S3 behind CloudFront."
+    }
+   ]
+  },
+  {
+   "id": "i3",
+   "level": 2,
+   "type": "scenario",
+   "question": "Design the network and services for a highly available web app.",
+   "hint": "Public, private, data tiers.",
+   "answer": "Multi-AZ VPC, ALB in public subnets, app in private subnets via Auto Scaling or ECS, RDS Multi-AZ in database subnets, NAT per AZ, SG chain, CloudWatch alarms, IaC.",
+   "keyPoints": [
+    "Multi-AZ",
+    "Tiered subnets",
+    "SG chaining",
+    "Autoscaling",
+    "Monitoring"
+   ],
+   "commonWrong": [
+    {
+     "answer": "One big public subnet",
+     "why": "Exposes every tier."
+    }
+   ],
+   "followups": [
+    {
+     "q": "How do you handle a spike?",
+     "a": "Auto Scaling with target tracking, plus caching."
+    }
+   ]
+  },
+  {
+   "id": "i4",
+   "level": 3,
+   "type": "debugging",
+   "question": "Cross-account S3 access fails with AccessDenied despite a bucket policy. Walk through it.",
+   "hint": "Both accounts and any ceilings.",
+   "answer": "Verify the bucket policy principal, the caller's identity policy, SCPs and permission boundaries, KMS key policy if the bucket uses a CMK, and use CloudTrail to see the denial.",
+   "keyPoints": [
+    "Both sides must allow",
+    "SCP and boundary",
+    "KMS key policy",
+    "CloudTrail"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Make the bucket public",
+     "why": "Unsafe and not a fix for the real cause."
+    }
+   ],
+   "followups": [
+    {
+     "q": "What if the objects are encrypted with a CMK?",
+     "a": "The caller needs kms:Decrypt via the key policy or grants."
+    }
+   ]
+  },
+  {
+   "id": "i5",
+   "level": 1,
+   "type": "conceptual",
+   "question": "When would you choose Lambda over EC2?",
+   "hint": "Spiky, event-driven vs steady.",
+   "answer": "Choose Lambda for event-driven, short-lived or spiky work and no server management; choose EC2 for long-running processes, special OS needs or steady heavy compute.",
+   "keyPoints": [
+    "Event-driven",
+    "No servers",
+    "Cold starts",
+    "Limits to check"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Lambda is always cheaper",
+     "why": "Depends on duration and volume; compare with current pricing."
+    }
+   ]
+  }
+ ],
+ "flashcards": [
+  {
+   "id": "f1",
+   "kind": "concept",
+   "front": "IAM evaluation order",
+   "back": "Explicit deny wins; otherwise a needed allow (and SCP/boundary allow); default is deny."
+  },
+  {
+   "id": "f2",
+   "kind": "concept",
+   "front": "Role vs user",
+   "back": "Roles give temporary credentials; users have long-lived keys."
+  },
+  {
+   "id": "f3",
+   "kind": "definition",
+   "front": "VPC",
+   "back": "A logically isolated network spanning all AZs of a region, divided into AZ-scoped subnets."
+  },
+  {
+   "id": "f4",
+   "kind": "concept",
+   "front": "Public vs private subnet",
+   "back": "Public routes to an Internet Gateway; private uses a NAT Gateway for outbound."
+  },
+  {
+   "id": "f5",
+   "kind": "concept",
+   "front": "S3 vs EBS vs EFS",
+   "back": "Object / block (one AZ) / shared file system."
+  },
+  {
+   "id": "f6",
+   "kind": "concept",
+   "front": "SQS Standard vs FIFO",
+   "back": "Standard: at-least-once, best-effort order. FIFO: ordered per message group."
+  },
+  {
+   "id": "f7",
+   "kind": "concept",
+   "front": "SNS fan-out",
+   "back": "One topic delivers a copy to many subscribed queues or functions."
+  },
+  {
+   "id": "f8",
+   "kind": "concept",
+   "front": "CloudWatch vs CloudTrail vs Config",
+   "back": "Metrics/logs; API calls; resource configuration history and compliance."
+  },
+  {
+   "id": "f9",
+   "kind": "definition",
+   "front": "Change set",
+   "back": "A preview of what a CloudFormation update will change."
+  },
+  {
+   "id": "f10",
+   "kind": "concept",
+   "front": "DynamoDB key design",
+   "back": "Partition key plus optional sort key; model tables around access patterns."
+  }
+ ]
+}

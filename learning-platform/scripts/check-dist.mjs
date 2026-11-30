@@ -1,0 +1,56 @@
+#!/usr/bin/env node
+// Post-build integrity check of dist/: every file the site references exists, there are no root-absolute URLs
+// (which break under a GitHub Pages sub-path), module imports resolve, and content references are satisfied.
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const dist = path.resolve(here, '..', 'dist');
+const errors = [];
+const err = (m) => errors.push(m);
+if (!fs.existsSync(dist)) { console.error('dist/ not found; run the build first'); process.exit(1); }
+const exists = (rel) => fs.existsSync(path.join(dist, rel));
+
+// 1. index.html assets
+const html = fs.readFileSync(path.join(dist, 'index.html'), 'utf8');
+for (const m of html.matchAll(/(?:src|href)="([^"#]+)"/g)) {
+  const u = m[1];
+  if (/^(https?:|data:|mailto:)/.test(u)) continue;
+  if (u.startsWith('/')) err(`index.html: root-absolute URL ${u}`);
+  else if (!exists(u)) err(`index.html: missing asset ${u}`);
+}
+
+// 2. JS module graph + absolute URL scan
+let jsFiles = 0;
+const walk = (d) => fs.readdirSync(path.join(dist, d), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? (e.name === 'notes' ? [] : walk(path.join(d, e.name))) : [path.join(d, e.name)]));
+for (const f of walk('js')) {
+  jsFiles++;
+  const src = fs.readFileSync(path.join(dist, f), 'utf8');
+  for (const m of src.matchAll(/(?:import|export)[^'"`;]*?from\s*['"]([^'"]+)['"]|import\(\s*['"]([^'"]+)['"]\s*\)/g)) {
+    const spec = m[1] || m[2];
+    if (!spec.startsWith('.')) { err(`${f}: bare import "${spec}" (no bundler, so it cannot resolve)`); continue; }
+    if (!fs.existsSync(path.resolve(path.dirname(path.join(dist, f)), spec))) err(`${f}: unresolved import ${spec}`);
+  }
+  for (const m of src.matchAll(/fetch\(\s*['"`](\/[^'"`]*)['"`]/g)) err(`${f}: root-absolute fetch ${m[1]}`);
+}
+
+// 3. content bundle references
+const bundle = JSON.parse(fs.readFileSync(path.join(dist, 'data/content.json'), 'utf8'));
+const notes = JSON.parse(fs.readFileSync(path.join(dist, 'data/notes-index.json'), 'utf8'));
+const noteSet = new Set(notes.docs.map((d) => d.p));
+for (const d of notes.docs) if (!exists(`notes/${d.k === 'nb' ? `${d.p}.md` : d.p}`)) err(`notes index lists missing file ${d.p}`);
+for (const i of notes.images) if (!exists(`notes/${i}`)) err(`notes index lists missing image ${i}`);
+let imgRefs = 0;
+for (const t of Object.values(bundle.topics)) {
+  const visit = (blocks) => { for (const b of blocks || []) { if (b.t === 'image') { imgRefs++; if (!exists(`notes/${b.src}`)) err(`${t.id}: image not shipped ${b.src}`); } visit(b.blocks); (b.tabs || []).forEach((x) => visit(x.blocks)); } };
+  t.sections.forEach((s) => visit(s.blocks));
+  for (const s of t.sources) if (!noteSet.has(s.path) && !/\.(py|js|yaml|yml|sh|sql|json|html|conf|txt|tf|pgsql|jinja2|png|jpe?g|gif|svg|pdf|ipynb|cfg|ini|toml|css|jsx|env)$/i.test(s.path) && !/\/[^/.]+$/.test(s.path)) err(`${t.id}: source ${s.path} is neither a library note nor a recognised code file`);
+  for (const id of [...t.prerequisites, ...t.related]) if (!bundle.topics[id]) err(`${t.id}: references missing topic ${id}`);
+}
+for (const p of bundle.catalog.paths) for (const id of p.topics) if (!bundle.topics[id]) err(`path ${p.id}: missing topic ${id}`);
+for (const f of ['data/notes-search.json', 'data/build-info.json', '404.html', '.nojekyll']) if (!exists(f)) err(`missing ${f}`);
+
+console.log(`dist check: ${jsFiles} JS modules, ${Object.keys(bundle.topics).length} topics, ${notes.docs.length} notes, ${notes.images.length} images, ${imgRefs} topic image refs -> ${errors.length} problem(s)`);
+for (const e of errors) console.error(`  ${e}`);
+process.exit(errors.length ? 1 : 0);

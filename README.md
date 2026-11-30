@@ -29,6 +29,15 @@ This repository brings together practical code samples, implementation exercises
 | [NGINX](NGINX/) | NGINX configuration and web-server examples |
 | [Optimization_Learnings](Optimization_Learnings/) | Performance and optimization experiments |
 | [Tkinter_Learn_udemy](Tkinter_Learn_udemy/) | Tkinter GUI examples and small applications |
+| [learning-platform](learning-platform/) | The interactive learning website generated from everything above: lessons, simulators, quizzes, spaced revision, interview practice and a prerequisite map |
+
+## Interactive learning platform
+
+This repository also builds into an interactive study site (GitHub Pages): 44 curated topics with lessons, simulators, quizzes, exercises, interview practice and flashcards, a spaced-revision queue, a prerequisite map, and a searchable library of every note and notebook here. Progress stays in your browser.
+
+- **Open it:** `https://iamjpsonkar.github.io/Learnings/` (after enabling **Settings → Pages → Source: GitHub Actions**)
+- **Run it locally:** `node learning-platform/scripts/build.mjs && node learning-platform/scripts/serve.mjs --base /Learnings/`, then open `http://localhost:4173/Learnings/`. Needs only Node 18+; there is nothing to install.
+- **Details, tests and how to add content:** [learning-platform/README.md](learning-platform/README.md). While writing the lessons, mistakes in some original notes were found and catalogued in [learning-platform/docs/REPO-NOTES-ISSUES.md](learning-platform/docs/REPO-NOTES-ISSUES.md).
 
 ## Suggested learning paths
 
