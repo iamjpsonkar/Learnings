@@ -1,0 +1,1574 @@
+{
+  "id": "sd-delivery-fleet-fulfillment",
+  "summary": "Design food-delivery dispatch, fleet telemetry, package tracking and warehouse fulfillment: epochs, leases, sequenced ingest, deterministic folds and explicit unknown outcomes.",
+  "minutes": 75,
+  "tags": [
+    "system design",
+    "food delivery",
+    "fleet tracking",
+    "package tracking",
+    "warehouse",
+    "leases",
+    "idempotency",
+    "event time"
+  ],
+  "sources": [
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/42-food-delivery-service/README.md",
+      "note": "Scope and key trade-off"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/42-food-delivery-service/SOLUTION.md",
+      "note": "Order/delivery/offer state machines, timed dispatch, epochs, cancellation, capacity"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/46-fleet-tracking/README.md",
+      "note": "Scope and key trade-off"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/46-fleet-tracking/SOLUTION.md",
+      "note": "Sequenced batches, latest-state CAS, watermarks, geofence hysteresis, capacity"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/47-package-tracking/README.md",
+      "note": "Scope and key trade-off"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/47-package-tracking/SOLUTION.md",
+      "note": "Raw-event inbox, normalization, deterministic fold, adaptive polling, capacity"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/48-warehouse-fulfillment/README.md",
+      "note": "Scope and key trade-off"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/48-warehouse-fulfillment/SOLUTION.md",
+      "note": "Allocation, waves, leased tasks, offline scans, labels, capacity"
+    }
+  ],
+  "recap": {
+    "summary": "Physical-world systems receive duplicate, late and out-of-order events. Safe designs keep immutable evidence, fence every actor with a session, epoch or lease, make unknown outcomes explicit, and derive current state with deterministic, non-regressing rules.",
+    "keyPoints": [
+      "Dispatch at predicted ready time minus travel minus buffer, using a versioned timer.",
+      "One atomic assign with a dispatch epoch gives at most one courier; stale accepts are rejected.",
+      "Device ACKs only after a durable append, keyed by session and sequence.",
+      "Latest state uses compare-and-set; late telemetry corrects history, not the current position.",
+      "Package state is a deterministic fold over immutable raw events; terminal evidence does not regress.",
+      "Warehouse scans are valid only from the current unexpired lease epoch; stale scans are quarantined.",
+      "Timeouts become UNKNOWN and are reconciled by a stable key."
+    ],
+    "definitions": [
+      {
+        "term": "Dispatch epoch",
+        "meaning": "A counter on a delivery bumped on every detach; offers and accepts must carry the current value."
+      },
+      {
+        "term": "Watermark",
+        "meaning": "maxObservedEventTime minus allowed lateness; events at or behind it take the correction path."
+      },
+      {
+        "term": "Lease epoch",
+        "meaning": "Counter incremented at each task claim; scans from an older epoch cannot change inventory."
+      },
+      {
+        "term": "Projection",
+        "meaning": "A rebuildable view (latest state, timeline, alerts) derived from the durable event record."
+      },
+      {
+        "term": "Hysteresis",
+        "meaning": "Separate enter and exit thresholds plus dwell so noisy positions do not flap geofence state."
+      }
+    ]
+  },
+  "sections": [
+    {
+      "id": "intro",
+      "kind": "intro",
+      "title": "Four systems, one shape",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Food delivery, fleet tracking, package tracking and warehouse fulfillment all consume **events from the physical world** (a courier tap, a GPS ping, a carrier scan, a barcode scan) over unreliable links. Delivery is at least once and order is not guaranteed, so each design pairs a durable record with a state machine or fold that tolerates duplicates and reordering.\n\nThis lesson assumes the ride-hailing and maps lessons for geo-indexes and ETA. It focuses on what surrounds them: custody, ordering, fencing and recovery."
+        },
+        {
+          "t": "compare",
+          "title": "The four designs side by side",
+          "columns": [
+            "Food delivery",
+            "Fleet tracking",
+            "Package tracking",
+            "Warehouse"
+          ],
+          "rows": [
+            {
+              "label": "Authoritative record",
+              "cells": [
+                "Per-order state machine plus event history",
+                "Durable vehicle-partitioned log; latest, trips and alerts are rebuildable projections",
+                "Immutable raw carrier events replayed through a deterministic projection",
+                "Warehouse-local cell owns inventory custody and execution"
+              ]
+            },
+            {
+              "label": "Typical hazard",
+              "cells": [
+                "Two couriers assigned; payment or restaurant timeout",
+                "Duplicates, reordering, offline reconnect bursts",
+                "Late, duplicate or corrected scans; reused tracking numbers",
+                "Two assignees for one task; offline scans; WAN loss"
+              ]
+            },
+            {
+              "label": "Design tension",
+              "cells": [
+                "Optimize lateness, courier waiting, food quality and cost together, not travel ETA alone",
+                "Long reorder windows give correct history but delay alerts",
+                "A universal state model simplifies clients but can erase carrier nuance",
+                "Large waves save travel but delay urgent orders"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "title": "How to read the notes",
+          "text": "Each system's brief and complete solution live in `SYSTEM_DESIGN/system-design-examples/` (folders 42, 46, 47 and 48). Sections here marked repo come from those files; sketches marked supplement implement the described rules in small runnable form."
+        }
+      ]
+    },
+    {
+      "id": "why",
+      "kind": "why",
+      "title": "Why a plain CRUD service is not enough",
+      "level": "beginner",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Each of these systems has a physical side effect that cannot be rolled back: food was cooked, a truck moved, a parcel is in a box. So the database has to model **custody and evidence**, not just current values, and every write path has to survive the same message arriving twice, late, or from an actor that has since lost authority.\n\nA useful habit: for each command ask *who may send it now*, *what if it arrives again*, and *what if it arrives after something newer*."
+        },
+        {
+          "t": "reveal",
+          "prompt": "A courier's phone retries 'accept offer' after a network blip, while a second courier accepted 200 ms earlier. Which two things must the accept transaction verify?",
+          "hint": "Think about what identifies the current round of offers.",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "That the delivery is still unassigned and that the offer carries the delivery's **current dispatch epoch** (plus courier eligibility). The food-delivery note describes exactly this: the first valid accept locks delivery and courier, verifies states, epoch and eligibility, revokes other offers, and a delayed accept is rejected."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "numbers",
+      "kind": "concepts",
+      "title": "The numbers, re-derived",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Every figure below was recomputed from the notes' stated assumptions (86,400 s/day, 1 KB = 1,000 B).\n\n| System | Assumption | Result |\n|---|---|---|\n| Delivery | 20 M orders/day, 5x peak | 231/s average, about 1,157/s peak (note rounds to 1,200) |\n| Delivery | 2 M couriers, update every 5 s | 400,000 location updates/s |\n| Delivery | 20 events/order | 4,630/s average, 23,150/s peak |\n| Delivery | 10 M restaurants x 50 items x 1 KB | 500 GB of menu data |\n| Fleet | 5 M vehicles every 10 s | 500,000 events/s |\n| Fleet | 250 B/event | 125 MB/s, 10.8 TB/day, 324 TB per 30 days |\n| Fleet | 1 KB latest state/vehicle | 5 GB, but heavy churn |"
+        },
+        {
+          "t": "md",
+          "text": "| System | Assumption | Result |\n|---|---|---|\n| Package | 1 B shipments/yr x 30 events | 30 B events/yr, about 951/s |\n| Package | 2 KB raw, 500 B normalized | 60 TB and 15 TB per year |\n| Package | 20 reads/shipment | 20 B reads/yr, about 634/s |\n| Warehouse | 100 sites x 1 M units/day | 1,157 units/s average |\n| Warehouse | 5x shift peak, 10 events/unit | 5,787 units/s and 57,870 events/s |\n| Warehouse | one site | 11.6 units/s average, 57.9/s at 5x |\n| Warehouse | 500 B/event, 100 M units x 10 | 500 GB/day |"
+        },
+        {
+          "t": "reveal",
+          "prompt": "The fleet's latest-state table is only 5 GB, yet it is called a high-churn store. What is the real load on it?",
+          "hint": "Divide the fleet size by the update period.",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "About **500,000 writes per second** against a 5 GB set. The sizing problem is write rate and conditional-update contention, not capacity; the volume problem is the 324 TB of 30-day raw history, which is why the note tiers storage into hot time-series, columnar archive and downsampling."
+            }
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "title": "A small rounding slip in the warehouse note",
+          "text": "The warehouse solution says global peak can 'exceed 5,800 units/s' and a large site peaks 'above 60/s'. Five times the average gives 5,787/s and 57.9/s, so both are slightly below those thresholds. The conclusion (warehouse-local cells divide the load) is unaffected."
+        }
+      ]
+    },
+    {
+      "id": "state-machines",
+      "kind": "concepts",
+      "title": "State machines and invariants",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Food delivery runs four coupled machines: **Order**, **Payment**, **Delivery** and **Offer**. The order's customer contract is the lifecycle below; payment (authorize, capture, refund) and delivery (dispatching, assigned, at restaurant, picked up, completed) advance alongside it.\n\nInvariants the note insists on: an immutable item/price/tax/fee/address snapshot per order; at most one active courier assignment (or one explicit batch plan); and state transition, event, outbox and command dedupe committed together."
+        },
+        {
+          "t": "diagram",
+          "title": "Order lifecycle (food delivery)",
+          "direction": "LR",
+          "nodes": [
+            {
+              "id": "created",
+              "label": "CREATED",
+              "detail": "Order persisted with an immutable quote snapshot.",
+              "group": "start"
+            },
+            {
+              "id": "pay",
+              "label": "PAYMENT_PENDING",
+              "detail": "Authorization started with a stable intent; a timeout stays 'payment unknown'.",
+              "group": "start"
+            },
+            {
+              "id": "rest",
+              "label": "RESTAURANT_PENDING",
+              "detail": "Restaurant task delivered at least once; a tablet ACK is not an acceptance.",
+              "group": "kitchen"
+            },
+            {
+              "id": "acc",
+              "label": "ACCEPTED",
+              "detail": "Explicit prep estimate returned; courier dispatch is scheduled from it.",
+              "group": "kitchen"
+            },
+            {
+              "id": "prep",
+              "label": "PREPARING",
+              "detail": "Prep prediction is refreshed as progress arrives.",
+              "group": "kitchen"
+            },
+            {
+              "id": "ready",
+              "label": "READY_FOR_PICKUP",
+              "detail": "Restaurant command; converges with the courier's arrive/pickup commands.",
+              "group": "kitchen"
+            },
+            {
+              "id": "picked",
+              "label": "PICKED_UP",
+              "detail": "Custody moves to the courier; cancelling is now a support/refund case, not inventory rollback.",
+              "group": "courier"
+            },
+            {
+              "id": "deliv",
+              "label": "DELIVERED",
+              "detail": "Completion needs a destination geofence plus PIN, signature, photo or recipient confirmation per policy.",
+              "group": "courier"
+            },
+            {
+              "id": "canc",
+              "label": "CANCELLING",
+              "detail": "Saga commits compensation commands first, then releases courier, cancels restaurant and voids/refunds.",
+              "group": "fail"
+            },
+            {
+              "id": "exc",
+              "label": "EXCEPTION",
+              "detail": "Reachable from any stage; contradictory events are quarantined for reconciliation.",
+              "group": "fail"
+            }
+          ],
+          "edges": [
+            [
+              "created",
+              "pay"
+            ],
+            [
+              "pay",
+              "rest"
+            ],
+            [
+              "rest",
+              "acc"
+            ],
+            [
+              "acc",
+              "prep"
+            ],
+            [
+              "prep",
+              "ready"
+            ],
+            [
+              "ready",
+              "picked"
+            ],
+            [
+              "picked",
+              "deliv"
+            ],
+            [
+              "pay",
+              "canc",
+              "before pickup"
+            ],
+            [
+              "rest",
+              "canc",
+              "before pickup"
+            ],
+            [
+              "canc",
+              "exc",
+              "unproven result"
+            ]
+          ],
+          "caption": "Simplified from the note's Order state line: pre-delivery states can move to CANCELLING, and any stage can move to EXCEPTION."
+        },
+        {
+          "t": "expand",
+          "title": "Warehouse custody: conservation instead of a single order state",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "The warehouse note models quantities in **mutually exclusive custody states** `AVAILABLE -> ALLOCATED -> PICKED -> PACKED -> SHIPPED` (with `EXCEPTION/QUARANTINED` as a side branch). The key invariant is conservation: moving a unit changes which bucket holds it, never the total. Every movement has source, destination, actor/device, reason and a unique event ID.\n\nA sealed package's manifest, weight, label generation and tracking reference are immutable; a correction creates a new generation and voids the old label."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "dispatch",
+      "kind": "how",
+      "title": "Dispatch: timing, offers and epochs",
+      "level": "advanced",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Dispatching a courier the moment an order is accepted wastes courier time and cools food. The note computes the **ideal courier arrival near ready time**:\n\n`dispatchAt = predictedReadyAt - predictedTravelToRestaurant - pickupBuffer`\n\nIt is a durable *versioned* timer: if the prep estimate shifts, reschedule with a new generation and the old timer becomes a no-op. Dispatch earlier when supply is low or pickup travel is long, later when oversupply or restaurant delay is likely."
+        },
+        {
+          "t": "stepper",
+          "title": "From accepted order to one assigned courier",
+          "diagram": {
+            "direction": "LR",
+            "nodes": [
+              {
+                "id": "saga",
+                "label": "Order saga",
+                "detail": "Durable workflow that owns the order's progress and timers.",
+                "group": "core"
+              },
+              {
+                "id": "timer",
+                "label": "Dispatch timer",
+                "detail": "Versioned timer; a generation mismatch makes a stale firing a no-op.",
+                "group": "core"
+              },
+              {
+                "id": "index",
+                "label": "Courier index",
+                "detail": "Expiring H3/S2 index of AVAILABLE couriers fed by the location stream.",
+                "group": "geo"
+              },
+              {
+                "id": "matcher",
+                "label": "Zone matcher",
+                "detail": "Filters stale or ineligible couriers, batch-computes route ETA, scores candidates.",
+                "group": "geo"
+              },
+              {
+                "id": "offers",
+                "label": "Offer wave",
+                "detail": "Small expiring offers tagged with the delivery's dispatch epoch.",
+                "group": "courier"
+              },
+              {
+                "id": "assign",
+                "label": "Atomic assign",
+                "detail": "One transaction locks delivery and courier and checks state, epoch and eligibility.",
+                "group": "courier"
+              }
+            ],
+            "edges": [
+              [
+                "saga",
+                "timer"
+              ],
+              [
+                "timer",
+                "matcher"
+              ],
+              [
+                "index",
+                "matcher"
+              ],
+              [
+                "matcher",
+                "offers"
+              ],
+              [
+                "offers",
+                "assign"
+              ]
+            ]
+          },
+          "steps": [
+            {
+              "title": "Restaurant accepts",
+              "text": "Acceptance carries an explicit prep duration. Payment is captured per the product contract and dispatch is scheduled, not fired.",
+              "highlight": [
+                "saga",
+                "timer"
+              ]
+            },
+            {
+              "title": "Timer fires",
+              "text": "At dispatchAt the matcher runs. If the prep estimate moved in the meantime, the timer's generation no longer matches and the firing does nothing.",
+              "highlight": [
+                "timer"
+              ]
+            },
+            {
+              "title": "Find candidates",
+              "text": "Expand pickup cells in the courier index, drop stale, ineligible, wrong-vehicle or full-capacity couriers, then batch-compute route ETA.",
+              "highlight": [
+                "index",
+                "matcher"
+              ]
+            },
+            {
+              "title": "Score",
+              "text": "score = pickupETA + expectedCourierWait + expectedCustomerLateness + detourCost + assignmentRisk, minus idle-time fairness credit and compatible-batch benefit.",
+              "highlight": [
+                "matcher"
+              ]
+            },
+            {
+              "title": "Send an offer wave",
+              "text": "Offers are small, expiring and tagged with the dispatch epoch, so one slow courier cannot hold the order.",
+              "highlight": [
+                "offers"
+              ]
+            },
+            {
+              "title": "First valid accept wins",
+              "text": "The assign transaction sets the assignment, revokes other offers and writes outbox plus dedupe. A delayed accept is rejected. On timeout or courier cancel: detach atomically, bump the epoch, redispatch.",
+              "highlight": [
+                "assign"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "tip",
+          "title": "Batching is a planner decision, not a shortcut",
+          "text": "The note batches deliveries only when pickup readiness, route direction, food handling, promised times and vehicle capacity are compatible, and a planner simulates the stop sequence against each order's lateness guardrail. Plans are immutable versions; changing one creates a new version."
+        }
+      ]
+    },
+    {
+      "id": "ingest",
+      "kind": "how",
+      "title": "Ingest: sequences, ACKs and watermarks",
+      "level": "advanced",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The fleet design shows the pattern most cleanly. A device keeps a local queue of events with increasing sequence numbers per boot session, uploads oldest-contiguous batches, and deletes only through the **highest contiguous sequence the server reports as durably accepted**. The server appends keyed by `(sessionId, sequence)`, so a retry is harmless, and ACKs only after the durable append."
+        },
+        {
+          "t": "diagram",
+          "title": "Fleet telemetry pipeline",
+          "direction": "LR",
+          "nodes": [
+            {
+              "id": "dev",
+              "label": "Vehicle device",
+              "detail": "Samples adaptively, queues locally with session and sequence, uploads compressed checksummed batches over mTLS.",
+              "group": "edge"
+            },
+            {
+              "id": "ingest",
+              "label": "Ingest",
+              "detail": "Validates binding, schema and ranges, deduplicates by (session, sequence), appends durably, then ACKs.",
+              "group": "edge"
+            },
+            {
+              "id": "log",
+              "label": "Vehicle-partitioned log",
+              "detail": "Partitioning by vehicle preserves per-vehicle arrival order; raw log is the event source.",
+              "group": "store"
+            },
+            {
+              "id": "latest",
+              "label": "Latest state",
+              "detail": "Conditional update by session generation and sequence; never regresses.",
+              "group": "proj"
+            },
+            {
+              "id": "trips",
+              "label": "Trips",
+              "detail": "Event-time processor segments trips with start/stop dwell; late events create a corrected projection version.",
+              "group": "proj"
+            },
+            {
+              "id": "fence",
+              "label": "Geofence and rules",
+              "detail": "Index candidates, exact test, hysteresis and dwell; alerts upserted by occurrence key.",
+              "group": "proj"
+            },
+            {
+              "id": "gw",
+              "label": "Dashboard gateway",
+              "detail": "Scoped subscriptions, snapshot then deltas, coalescing per vehicle.",
+              "group": "out"
+            }
+          ],
+          "edges": [
+            [
+              "dev",
+              "ingest",
+              "batch"
+            ],
+            [
+              "ingest",
+              "log",
+              "append, then ACK"
+            ],
+            [
+              "log",
+              "latest"
+            ],
+            [
+              "log",
+              "trips"
+            ],
+            [
+              "log",
+              "fence"
+            ],
+            [
+              "latest",
+              "gw"
+            ],
+            [
+              "fence",
+              "gw",
+              "alerts"
+            ]
+          ],
+          "caption": "Latest, trips, memberships and alerts are projections; replaying the log rebuilds them."
+        },
+        {
+          "t": "tabs",
+          "tabs": [
+            {
+              "label": "Fleet telemetry",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "**Identity:** `(sessionId, sequence)`. **Order:** `(event_time, session_generation, sequence)` after a watermark. **Latest:** compare-and-set by session and sequence; events older than a lateness tolerance go to history only. **Window:** short for operational alerts, longer for historical correction."
+                }
+              ]
+            },
+            {
+              "label": "Carrier scans",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "**Identity:** `(carrier account, sourceEventId)` in an inbox, plus a payload hash; the same ID with a different hash is quarantined as a conflict. Raw bytes are stored before the webhook is acknowledged. If no stable ID exists, a deterministic hash is only a fallback and cannot guarantee semantic identity."
+                }
+              ]
+            },
+            {
+              "label": "Warehouse scans",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "**Identity:** a stable scan ID plus device session and sequence. Each scan also names the task and **lease epoch**. Offline scans are queued with event time and verified on reconnect: offline acceptance on the device is not final inventory truth."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "t": "reveal",
+          "prompt": "Why must the server ACK only after the durable append?",
+          "hint": "What does the device do when it sees the ACK?",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "The device deletes its local queue through the acknowledged sequence. If the server ACKed first and then crashed before appending, those events would be gone from both sides: silent loss after ACK, which the note forbids. With ACK-after-append, an ingest crash just makes the device retry, and the unique key deduplicates."
+            }
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "title": "Reorder window versus alert delay",
+          "text": "The note's watermark is `maxObservedEventTime - ALLOWED_LATENESS`. A longer window improves ordered trip accuracy but delays real-time alerts, so use a short operational pipeline and a longer historical correction pipeline."
+        }
+      ]
+    },
+    {
+      "id": "package-fold",
+      "kind": "how",
+      "title": "Package tracking: evidence, identity and a deterministic fold",
+      "level": "advanced",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Carrier events are untrusted, late and sometimes corrected. The note stores every authenticated payload immutably **before** the ACK, normalizes with a versioned adapter into a shipment-keyed stream, and derives the timeline and current state with a **deterministic fold**. Because the raw events remain, a parser bug is fixed by replaying, not by guessing.\n\nIdentity matters: tracking numbers can be reused, so a shipment is identified by carrier plus account/service plus number plus generation or time window, never the number alone."
+        },
+        {
+          "t": "md",
+          "text": "Event time alone does not order evidence: a late delivery scan can arrive before an earlier facility scan, clocks can be wrong, and carriers issue corrections. The note's example rules:\n\n- `DELIVERED` from authenticated carrier proof is terminal unless a higher-version correction, return or dispute arrives.\n- A late `ARRIVED_FACILITY` before delivery is inserted chronologically but does not regress current state.\n- `CUSTOMS_PENDING` is a parallel facet, not necessarily a global state.\n- A reused number cannot attach to a terminal old generation outside its reference and time window."
+        },
+        {
+          "t": "reveal",
+          "prompt": "A late ARRIVED_FACILITY scan lands after DELIVERED. What changes in the timeline, the state and the notifications?",
+          "hint": "Separate the immutable history from the derived current state.",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "The timeline gains the scan at its chronological position (history is immutable evidence). The current state stays `DELIVERED` because terminal evidence dominates. The projection emits a change event only if customer-meaningful fields changed, so no notification fires."
+            }
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "tip",
+          "title": "Why keep carrier nuance",
+          "text": "The brief's trade-off: a universal state model simplifies clients but can erase carrier nuance, so retain the original carrier code and message attributes and the raw payload. That preserves audit and allows future remapping."
+        }
+      ]
+    },
+    {
+      "id": "warehouse",
+      "kind": "how",
+      "title": "Warehouse: leased tasks and local custody",
+      "level": "advanced",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "A warehouse cell owns strongly consistent custody inside the site; enterprise views are eventual. Workers or robots **claim** a task and receive a lease with an epoch. Every scan names that epoch, and completion is accepted only from the current, unexpired lease. Reassignment increments the epoch, so a stale device cannot mutate inventory. Heartbeats extend only the current epoch, within a maximum duration."
+        },
+        {
+          "t": "diagram",
+          "title": "Warehouse flow from order to handoff",
+          "direction": "LR",
+          "nodes": [
+            {
+              "id": "orders",
+              "label": "Fulfillment order",
+              "detail": "Stable external reference; allocated to specific SKU, location and lot quantities.",
+              "group": "plan"
+            },
+            {
+              "id": "alloc",
+              "label": "Allocator",
+              "detail": "Locks candidate stock (lot expiry then pick cost) and increments allocated; all-or-none unless a partial policy applies.",
+              "group": "plan"
+            },
+            {
+              "id": "wave",
+              "label": "Wave planner",
+              "detail": "Selects orders by deadline, cutoff, priority and aging; groups by zone and constraints.",
+              "group": "plan"
+            },
+            {
+              "id": "task",
+              "label": "Leased tasks",
+              "detail": "Pick tasks with lease owner, epoch and expiry.",
+              "group": "floor"
+            },
+            {
+              "id": "pack",
+              "label": "Pack station",
+              "detail": "Re-verifies items, weight and rules; seal commits an immutable manifest hash.",
+              "group": "floor"
+            },
+            {
+              "id": "label",
+              "label": "Label",
+              "detail": "Stable request key per package generation; a timeout becomes LABEL_UNKNOWN and is queried before retry.",
+              "group": "ship"
+            },
+            {
+              "id": "hand",
+              "label": "Handoff",
+              "detail": "A unique handoff event moves packed to shipped and consumes inventory once.",
+              "group": "ship"
+            }
+          ],
+          "edges": [
+            [
+              "orders",
+              "alloc"
+            ],
+            [
+              "alloc",
+              "wave"
+            ],
+            [
+              "wave",
+              "task"
+            ],
+            [
+              "task",
+              "pack",
+              "containers"
+            ],
+            [
+              "pack",
+              "label"
+            ],
+            [
+              "label",
+              "hand"
+            ]
+          ]
+        },
+        {
+          "t": "md",
+          "text": "**Offline handhelds** download a bounded signed manifest and queue scans with stable IDs. Short Wi-Fi loss allows only low-risk scans whose lease is still locally valid, shown as pending. Packing, shipping, controlled goods, large adjustments and remote commands require online confirmation. A lost worker with goods creates an exception and a count, not a blind reissue of the same pick."
+        },
+        {
+          "t": "reveal",
+          "prompt": "Worker A's handheld was offline for two minutes. Its lease expired and B claimed the task. A reconnects with three queued scans. What should happen?",
+          "hint": "Neither applying nor discarding is safe.",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "The server sees an epoch mismatch. The conflicting scans are **quarantined for supervisor physical resolution**: applying them would risk a double pick, discarding them would lose evidence that goods may have moved. This is the note's stated behaviour for expired or reassigned leases."
+            }
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "Large waves versus rolling waves",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "Large static waves minimize travel but delay urgent work. The note prefers rolling waves every few minutes that adapt to demand and congestion. Exact vehicle-routing optimization is expensive, so it clusters by zone or aisle and then applies nearest-neighbor with 2-opt, continuously replanning unclaimed tasks. It records planner version and inputs for later analysis."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "code",
+      "kind": "code",
+      "title": "Runnable sketches",
+      "level": "advanced",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "These sketches are small models of rules described in the notes (they are not code from the repo). Each asserts the property it demonstrates and runs with the standard library only."
+        },
+        {
+          "t": "md",
+          "text": "**1. Timed dispatch and a batching window.** One window removes two units of pickup travel compared with greedy assignment, at the cost of up to one window of waiting."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "from itertools import permutations\n\ndef dispatch_at(ready_at, travel_to_restaurant, pickup_buffer):\n    # The note's formula: dispatchAt = predictedReadyAt - predictedTravelToRestaurant - pickupBuffer\n    return ready_at - travel_to_restaurant - pickup_buffer\n\nassert dispatch_at(ready_at=1200, travel_to_restaurant=300, pickup_buffer=60) == 840\n\ndef dist(a, b):\n    return abs(a[0] - b[0]) + abs(a[1] - b[1])  # Manhattan distance stands in for route ETA\n\ndef greedy(couriers, orders):\n    \"\"\"Assign each order the moment it arrives to the nearest free courier.\"\"\"\n    free, total, plan = dict(couriers), 0, {}\n    for oid, pos, _t in orders:\n        cid = min(sorted(free), key=lambda c: dist(free[c], pos))\n        total += dist(free.pop(cid), pos)\n        plan[oid] = cid\n    return total, plan\n\ndef batch(couriers, orders):\n    \"\"\"Solve one batching window exactly (brute force is fine for a few orders).\"\"\"\n    best = None\n    for perm in permutations(sorted(couriers), len(orders)):\n        cost = sum(dist(couriers[c], pos) for c, (_o, pos, _t) in zip(perm, orders))\n        if best is None or cost < best[0]:\n            best = (cost, {oid: c for c, (oid, _p, _t) in zip(perm, orders)})\n    return best\n\ndef windows(orders, size):\n    groups = {}\n    for o in orders:\n        groups.setdefault(o[2] // size, []).append(o)\n    return [groups[k] for k in sorted(groups)]\n\ncouriers = {\"c1\": (0, 0), \"c2\": (4, 0)}\norders = [(\"o1\", (3, 0), 0), (\"o2\", (5, 0), 10), (\"o3\", (9, 0), 45)]\n\ng_total, g_plan = greedy({\"c1\": (0, 0), \"c2\": (4, 0)}, orders[:2])\ngroups = windows(orders, size=30)\nassert [[o[0] for o in g] for g in groups] == [[\"o1\", \"o2\"], [\"o3\"]]  # o3 falls in the next window\nb_total, b_plan = batch(couriers, groups[0])\n\nprint(\"greedy\", g_total, g_plan, \"| batched\", b_total, b_plan)\nassert g_total == 6 and b_total == 4      # one 30 s window removed 2 units of pickup travel\nassert b_plan == {\"o1\": \"c1\", \"o2\": \"c2\"}\n# The price: o1 waits up to the window length (30 s here) before its courier is chosen.\n"
+        },
+        {
+          "t": "md",
+          "text": "**2. Offer epochs.** First accept wins, and a delayed accept from a previous round is stale."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "class Delivery:\n    def __init__(self):\n        self.epoch, self.courier, self.offers = 1, None, {}\n\n    def send_offers(self, couriers):\n        self.offers = {c: self.epoch for c in couriers}\n\n    def accept(self, courier, offer_epoch):\n        # One atomic check-and-set (a single DB transaction in the real design).\n        if self.courier is not None:\n            return \"REJECTED_ALREADY_ASSIGNED\"\n        if offer_epoch != self.epoch or self.offers.get(courier) != offer_epoch:\n            return \"REJECTED_STALE\"\n        self.courier, self.offers = courier, {}   # first valid accept wins, other offers revoked\n        return \"ASSIGNED\"\n\n    def courier_disappears(self):\n        self.courier = None\n        self.epoch += 1                           # detach atomically, bump epoch, then redispatch\n\nd = Delivery()\nd.send_offers([\"c1\", \"c2\"])\nassert d.accept(\"c1\", 1) == \"ASSIGNED\"\nassert d.accept(\"c2\", 1) == \"REJECTED_ALREADY_ASSIGNED\"   # two couriers accept: only one wins\n\nd.courier_disappears()                                     # epoch is now 2\nassert d.accept(\"c1\", 1) == \"REJECTED_STALE\"               # delayed accept from the old epoch\nd.send_offers([\"c3\"])\nassert d.accept(\"c3\", 2) == \"ASSIGNED\"\nprint(\"final\", d.courier, \"epoch\", d.epoch)\n"
+        },
+        {
+          "t": "md",
+          "text": "**3. Latest state and a watermark.** Latest-state updates give the same answer for every arrival order. The watermark buffer shows why a shorter window pushes more events to the correction path."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "from itertools import permutations\n\ndef apply_latest(latest, ev, tolerance=60):\n    \"\"\"ev = (session_generation, sequence, event_time). Never regress the latest state.\"\"\"\n    if latest is None:\n        return ev\n    if ev[0] < latest[0]:\n        return latest                                   # OLD_SESSION\n    if ev[0] == latest[0] and ev[1] <= latest[1]:\n        return latest                                   # DUPLICATE_OR_OLD\n    if ev[2] < latest[2] - tolerance:\n        return latest                                   # LATE: history only, not \"current\"\n    return ev\n\nevents = [(1, 1, 10), (1, 2, 20), (1, 3, 30), (2, 1, 40), (1, 2, 20)]  # reboot + duplicate\nresults = set()\nfor order in permutations(events):                       # every arrival order (120)\n    latest = None\n    for ev in order:\n        latest = apply_latest(latest, ev)\n    results.add(latest)\nassert results == {(2, 1, 40)}                            # same answer however they arrive\n\ndef with_watermark(arrivals, allowed_lateness):\n    \"\"\"arrivals: event times in arrival order. Returns (processed in event-time order, late).\"\"\"\n    buf, out, late, max_t, wm = [], [], [], None, None\n    for t in arrivals:\n        if wm is not None and t <= wm:\n            late.append(t)                               # behind the watermark: correction path\n            continue\n        buf.append(t)\n        max_t = t if max_t is None else max(max_t, t)\n        wm = max_t - allowed_lateness\n        out += sorted(x for x in buf if x <= wm)\n        buf = [x for x in buf if x > wm]\n    return out + sorted(buf), late                       # flush the tail when the stream closes\n\narrivals = [10, 30, 20, 50, 15, 60]\nlong_out, long_late = with_watermark(arrivals, allowed_lateness=15)\nshort_out, short_late = with_watermark(arrivals, allowed_lateness=5)\nprint(\"long\", long_out, long_late, \"| short\", short_out, short_late)\nassert long_out == sorted(long_out) and long_late == [15]\nassert short_late == [20, 15]        # a short window sends more events to the correction path\n# Trade-off: alerts fire only once the watermark passes, i.e. up to allowed_lateness after the event.\n"
+        },
+        {
+          "t": "md",
+          "text": "**4. Deterministic package projection.** All 720 arrival orders of six messages (including a duplicate) produce the same timeline and state, while a naive last-arrival rule regresses."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "from itertools import permutations\n\nSTATE_OF = {\"PICKED_UP\": \"IN_TRANSIT\", \"ARRIVED_FACILITY\": \"IN_TRANSIT\",\n            \"OUT_FOR_DELIVERY\": \"OUT_FOR_DELIVERY\", \"DELIVERED\": \"DELIVERED\"}\n\ndef project(events):\n    \"\"\"Deterministic fold: dedupe, sort the timeline, apply evidence rules.\"\"\"\n    seen, timeline = set(), []\n    for e in events:\n        if e[\"id\"] not in seen:\n            seen.add(e[\"id\"])\n            timeline.append(e)\n    timeline.sort(key=lambda e: (e[\"time\"], e[\"seq\"], e[\"id\"]))\n    state = \"LABEL_CREATED\"\n    for e in timeline:\n        if state == \"DELIVERED\":\n            continue                                    # terminal evidence is not overwritten\n        state = STATE_OF[e[\"type\"]]\n    return state, [e[\"id\"] for e in timeline]\n\ndef naive_last_arrival(events):\n    state = \"LABEL_CREATED\"\n    for e in events:\n        state = STATE_OF[e[\"type\"]]\n    return state\n\nev = [\n    {\"id\": \"e1\", \"time\": 1, \"seq\": 1, \"type\": \"PICKED_UP\"},\n    {\"id\": \"e2\", \"time\": 2, \"seq\": 1, \"type\": \"ARRIVED_FACILITY\"},\n    {\"id\": \"e3\", \"time\": 5, \"seq\": 1, \"type\": \"OUT_FOR_DELIVERY\"},\n    {\"id\": \"e4\", \"time\": 6, \"seq\": 1, \"type\": \"DELIVERED\"},\n    {\"id\": \"e5\", \"time\": 3, \"seq\": 1, \"type\": \"ARRIVED_FACILITY\"},   # late scan, earlier event time\n]\nevents = ev + [dict(ev[3])]                                          # plus a duplicate webhook of e4\n\nexpected = (\"DELIVERED\", [\"e1\", \"e2\", \"e5\", \"e3\", \"e4\"])\nassert all(project(list(p)) == expected for p in permutations(events))   # 720 arrival orders\nassert any(naive_last_arrival(list(p)) != \"DELIVERED\" for p in permutations(events))\nprint(expected)   # the late scan is on the timeline; the current state did not regress\n"
+        },
+        {
+          "t": "md",
+          "text": "**5. Task lease with fencing.** Duplicate scan IDs, an expired lease and a stale epoch, with stock conserved throughout."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "class Task:\n    def __init__(self, qty):\n        self.qty, self.progress = qty, 0\n        self.epoch, self.owner, self.lease_until, self.done = 0, None, 0, False\n\nclass Site:\n    TTL = 30\n    def __init__(self):\n        self.stock = {\"shelf\": 10, \"tote\": 0}\n        self.scans, self.results = set(), {}\n        self.task = Task(3)\n\n    def claim(self, worker, now):\n        t = self.task\n        if t.owner is None or t.lease_until < now:      # PENDING or expired lease\n            t.epoch += 1\n            t.owner, t.lease_until = worker, now + self.TTL\n            return t.epoch\n        return None\n\n    def heartbeat(self, worker, epoch, now):\n        t = self.task\n        if t.owner == worker and t.epoch == epoch and t.lease_until >= now:\n            t.lease_until = now + self.TTL\n            return True\n        return False\n\n    def scan(self, worker, scan_id, epoch, qty, now):\n        if scan_id in self.scans:\n            return self.results[scan_id]                # stable scan ID: replay, no second move\n        t = self.task\n        ok = t.owner == worker and t.epoch == epoch and t.lease_until >= now\n        result = \"ACCEPTED\" if ok else \"QUARANTINED_STALE_LEASE\"\n        if ok:\n            self.stock[\"shelf\"] -= qty\n            self.stock[\"tote\"] += qty                   # one custody movement per scan\n            t.progress += qty\n            t.done = t.progress == t.qty\n        self.scans.add(scan_id)\n        self.results[scan_id] = result\n        return result\n\ns = Site()\ntotal = sum(s.stock.values())\na_epoch = s.claim(\"A\", now=0)\nassert s.scan(\"A\", \"s1\", a_epoch, 1, now=5) == \"ACCEPTED\"\nassert s.scan(\"A\", \"s1\", a_epoch, 1, now=6) == \"ACCEPTED\"   # duplicate upload, same result\nassert s.stock == {\"shelf\": 9, \"tote\": 1}                   # ...and only one unit moved\n\nassert s.claim(\"B\", now=10) is None                         # A's lease is still valid\nb_epoch = s.claim(\"B\", now=100)                             # A went silent; lease expired\nassert b_epoch == 2\nassert s.heartbeat(\"A\", a_epoch, now=101) is False          # A can no longer extend\nassert s.scan(\"A\", \"s2\", a_epoch, 1, now=102) == \"QUARANTINED_STALE_LEASE\"\nassert s.scan(\"B\", \"s3\", b_epoch, 2, now=103) == \"ACCEPTED\"\nassert s.task.done and s.stock == {\"shelf\": 7, \"tote\": 3}\nassert sum(s.stock.values()) == total                       # conservation of physical stock\nprint(s.stock, s.results)\n"
+        }
+      ]
+    },
+    {
+      "id": "advanced",
+      "kind": "advanced",
+      "title": "Overload, hysteresis and other advanced details",
+      "level": "advanced",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "compare",
+          "title": "What each design protects first under overload",
+          "columns": [
+            "Delivery",
+            "Fleet",
+            "Package",
+            "Warehouse"
+          ],
+          "rows": [
+            {
+              "label": "Preserve",
+              "cells": [
+                "Order, callback, timer and state commands",
+                "Durable ingest and safety alerts",
+                "Durably accepted verified raw events; terminal and exception scans",
+                "Local custody and scans on the warehouse LAN"
+              ]
+            },
+            {
+              "label": "Shed or slow",
+              "cells": [
+                "Search ranking sources, tracking frequency, optional batching",
+                "Dashboard frequency; analytics and compaction",
+                "Polling, bulk files, optional ETA and notifications",
+                "Enterprise sync (outbox spools during WAN loss)"
+              ]
+            },
+            {
+              "label": "Hard stop",
+              "cells": [
+                "Do not accept orders that cannot be fulfilled to keep API availability green",
+                "Overflowing device buffer keeps explicit gap and drop counters",
+                "Raw store backpressure stops ACK before any loss",
+                "Without local quorum, stop custody mutations and use manual safety procedure"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "Geofence hysteresis and dwell",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "Candidate fences come from a cell index (H3, S2 or R-tree); an exact point-in-shape test decides membership. To avoid flapping at the boundary the note uses inner and outer margins widened by GPS accuracy, and requires the candidate state to persist for a dwell duration. The alert key is `(vehicle, fence, fenceVersion, transition, candidateStart)`, and a fence version change re-evaluates memberships with explicit `CONFIG_CHANGE` semantics instead of creating phantom enters and exits."
+            }
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "Carrier labels and unknown outcomes",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "Label creation persists `LABEL_REQUESTED` with a stable key `label:{package}:{generation}` before the network call. A definitive answer stores tracking and a label checksum; a timeout becomes `LABEL_UNKNOWN` and the provider is queried by the same key before any retry or carrier switch. Reprinting the same generation does not create a shipment; an address, service or weight change voids the old label and starts the next generation."
+            }
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "Cancellation depends on stage",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "Before authorization or restaurant acceptance the order is cancelled and voided without food cost. After acceptance the customer may owe a fee; after courier assignment the courier may be compensated; after pickup the outcome is resolved by evidence (delivery, return, disposal, refund), not a simple cancel. The saga commits `CANCELLING` and stable compensation commands first, and marks the terminal state only from proven results. Timeouts become UNKNOWN and reconcile."
+            }
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "Public tracking privacy",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "A tracking number alone is guessable and reusable and should not reveal recipient or address. The note uses a high-entropy signed capability or authenticated ownership, with coarse data only (city or region), expiry, revocation version, and a public projection cached separately from the internal one."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "best-practices",
+      "kind": "best-practices",
+      "title": "Checklist from the four designs",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "- Persist raw evidence before ACK; derive everything else as rebuildable projections.\n- Give every actor a fence: session generation, dispatch epoch or lease epoch.\n- Make timeouts a first-class state (`UNKNOWN`) and reconcile by a stable reference.\n- Keep a delivery or tracking outage from advancing state; show data age instead.\n- Commit state change, event, outbox and command dedupe in one transaction.\n- Separate live and backlog lanes so offline reconnect bursts cannot starve live traffic.\n- Test with shuffled, duplicated and delayed events, and kill processes at every boundary."
+        }
+      ]
+    },
+    {
+      "id": "mistakes",
+      "kind": "mistakes",
+      "title": "Common mistakes in short",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The interactive list below expands these. In short: dispatching on accept instead of on predicted readiness, trusting arrival order or device clocks for 'latest', flattening carrier events into one enum and discarding raw data, treating a timed-out external call as failure, and re-issuing a lost worker's pick without a physical count."
+        }
+      ]
+    },
+    {
+      "id": "related",
+      "kind": "related",
+      "title": "Where to go next",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Pair this lesson with the maps and tracking lesson for routing and ETA, the ride-hailing lesson for geo-indexes and matching, and the services and events lesson for sagas, outbox and idempotency. The streaming lesson in this series covers watermarks and exactly-once in more depth."
+        }
+      ]
+    }
+  ],
+  "mistakes": [
+    {
+      "id": "m1",
+      "title": "Dispatching a courier as soon as the restaurant accepts",
+      "wrong": "Earlier dispatch means faster delivery.",
+      "why": "The courier arrives before the food is ready, wasting courier time and risking food quality. The note optimizes lateness, waiting, quality, cost and fairness together.",
+      "fix": "Schedule dispatch at predicted ready time minus travel minus a buffer, with a versioned timer you can reschedule."
+    },
+    {
+      "id": "m2",
+      "title": "Using arrival order or the device clock to decide 'latest'",
+      "wrong": "The last message received is the current position or state.",
+      "why": "Retries, offline uploads and reordering mean arrival order lies, and device clocks are untrusted. Replays can also move state backwards.",
+      "fix": "Compare session generation and sequence in a conditional update, keep both event and receive time, and send late events to the history path."
+    },
+    {
+      "id": "m3",
+      "title": "Flattening carrier events into one enum and discarding the raw payload",
+      "wrong": "A universal model is enough, so raw events can be dropped after mapping.",
+      "why": "The mapping loses carrier nuance and cannot be corrected when an adapter has a bug. Raw evidence is also the audit trail.",
+      "fix": "Store raw events immutably, keep original codes in attributes, version the normalizer and fold deterministically."
+    },
+    {
+      "id": "m4",
+      "title": "Treating a timed-out external call as a failure",
+      "wrong": "If the label, refund or payment call timed out, retry or create a new one.",
+      "why": "The provider may have succeeded. A blind retry can create a second shipment or a double refund.",
+      "fix": "Persist intent with a stable key before the call, mark the outcome UNKNOWN on timeout, and query by that key before any retry."
+    },
+    {
+      "id": "m5",
+      "title": "Re-issuing a lost worker's pick or discarding stale scans",
+      "wrong": "If a lease expired, just assign the same pick again or throw away the old scans.",
+      "why": "The worker may physically hold the items. Reissuing risks a double pick and discarding hides a custody change.",
+      "fix": "Fence by lease epoch, quarantine conflicting scans for supervisor resolution and require a container or count check."
+    }
+  ],
+  "quiz": [
+    {
+      "id": "q1",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "Why does the food-delivery design schedule courier dispatch from predicted food-ready time instead of dispatching on acceptance?",
+      "options": [
+        "Because the location index only updates once the restaurant is ready",
+        "Because couriers cannot be matched before payment is captured",
+        "So the courier arrives close to when the food is ready, reducing courier waiting and food cooling",
+        "To keep the number of offer waves low"
+      ],
+      "answer": 2,
+      "explain": "The note sets dispatchAt = predictedReadyAt - predictedTravelToRestaurant - pickupBuffer so pickup arrival aligns with readiness, and it optimizes lateness, waiting, quality, cost and fairness.",
+      "wrong": {
+        "1": "Payment capture is timed to acceptance or pickup by contract; it is not what drives dispatch timing.",
+        "0": "The courier index is fed by the location stream, independent of restaurant readiness.",
+        "3": "Offer waves are bounded for other reasons; dispatch timing is about arrival alignment."
+      },
+      "hint": "Think about where the courier spends time if they arrive early."
+    },
+    {
+      "id": "q2",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "A restaurant tablet's acknowledgment of a pending order means the restaurant accepted it.",
+      "answer": false,
+      "explain": "The note states that tablet ACK does not mean acceptance; acceptance is an explicit command carrying prep duration and the task version.",
+      "hint": "Delivery to the device and a decision by the kitchen are different events."
+    },
+    {
+      "id": "q3",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "In fleet tracking, a late offline telemetry event should replace the vehicle's current position if it arrives last.",
+      "answer": false,
+      "explain": "Late data corrects history but must not pretend an old location is current; latest state advances only on a newer valid session and sequence.",
+      "hint": "Which one answers 'where is the vehicle now'?"
+    },
+    {
+      "id": "q4",
+      "type": "mcq",
+      "kind": "debug",
+      "difficulty": 2,
+      "prompt": "This offer-accept check lets a delayed accept succeed after the courier was detached and the delivery redispatched. What is missing?",
+      "code": {
+        "lang": "python",
+        "code": "def accept(delivery, courier):\n    if delivery.courier is None:\n        delivery.courier = courier\n        return 'ASSIGNED'\n    return 'REJECTED'"
+      },
+      "options": [
+        "A retry loop around the assignment",
+        "A comparison of the offer's dispatch epoch with the delivery's current epoch",
+        "A cache for the courier's location",
+        "A longer offer expiry"
+      ],
+      "answer": 1,
+      "explain": "After a detach the courier field is None again, so an old offer passes. The note bumps the dispatch epoch on every detach and rejects offers from earlier epochs.",
+      "wrong": {
+        "0": "Retrying makes more stale accepts succeed, not fewer.",
+        "2": "Location data does not identify which round of offers is current.",
+        "3": "Longer expiry widens the stale-accept window."
+      },
+      "hint": "What changes when a courier disappears and the delivery goes back to dispatching?"
+    },
+    {
+      "id": "q5",
+      "type": "multi",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "Which statements about warehouse task leases are correct according to the note? (Select all that apply.)",
+      "options": [
+        "Task completion is accepted only from the current unexpired lease epoch",
+        "Reassigning a task increments the epoch so old device scans cannot change inventory",
+        "When a worker disappears holding items, the same pick is simply reissued",
+        "Heartbeats extend only the current epoch, within a maximum duration"
+      ],
+      "answer": [
+        0,
+        1,
+        3
+      ],
+      "explain": "A lost worker with physical goods creates an exception and a count instead of a blind reissue; the other three are stated invariants.",
+      "wrong": {
+        "2": "The note requires container or count resolution first; reissuing blindly risks a double pick."
+      },
+      "hint": "Which option would be dangerous if goods are physically on a cart?"
+    },
+    {
+      "id": "q6",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 2,
+      "prompt": "A carrier webhook reports DELIVERED. Two minutes later an ARRIVED_FACILITY scan with an earlier event time arrives. What should the system do?",
+      "options": [
+        "Quarantine the shipment and notify the customer of an exception",
+        "Change the state back to IN_TRANSIT because it is the newest message",
+        "Drop it because delivered shipments accept no events",
+        "Insert it into the timeline chronologically and leave the current state DELIVERED"
+      ],
+      "answer": 3,
+      "explain": "The note inserts late events chronologically without regressing current state; terminal evidence dominates unless an explicit correction arrives.",
+      "wrong": {
+        "1": "That is the naive last-arrival rule the deterministic fold avoids.",
+        "2": "The note keeps immutable history, so the scan is retained.",
+        "0": "A late earlier scan is expected, not a contradiction needing escalation."
+      },
+      "hint": "Separate history from current state."
+    },
+    {
+      "id": "q7",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "Why is a tracking number alone not a sufficient shipment identity in the package-tracking design?",
+      "options": [
+        "Numbers can be reused, so identity also needs carrier, account/service and a generation or time window",
+        "Tracking numbers are always encrypted",
+        "Carriers never send the same number twice",
+        "Numbers change when a parcel changes facility"
+      ],
+      "answer": 0,
+      "explain": "The note defines identity as carrier plus account/service plus number plus shipment generation or time window and sends ambiguity to reconciliation.",
+      "wrong": {
+        "1": "Encryption at rest does not address reuse.",
+        "2": "The opposite is true: reuse and duplicate events happen.",
+        "3": "The number stays the same across facility scans."
+      },
+      "hint": "What happens a year later when a carrier recycles numbers?"
+    },
+    {
+      "id": "q8",
+      "type": "short",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "What single counter on a delivery makes offers from an earlier dispatch round harmless once the courier is detached and redispatched?",
+      "accept": [
+        "epoch"
+      ],
+      "modelAnswer": "The dispatch epoch. It is incremented on every atomic detach, and an accept must carry the current value.",
+      "explain": "The note: on timeout or courier cancel, atomically detach, increment epoch and redispatch; delayed accepts are rejected.",
+      "hint": "It is also the word used for the warehouse lease's fencing counter."
+    },
+    {
+      "id": "q9",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 3,
+      "prompt": "Your carrier label request times out. What does the warehouse design do next?",
+      "options": [
+        "Mark the package as shipped and reconcile later",
+        "Immediately create a second label with a new request key",
+        "Mark LABEL_UNKNOWN and query the provider by the stable request key before retrying or switching carrier",
+        "Fail the order and release inventory"
+      ],
+      "answer": 2,
+      "explain": "The note persists LABEL_REQUESTED with key label:{package}:{generation} first; on a non-definitive result it marks LABEL_UNKNOWN and queries before retry to avoid duplicate shipments.",
+      "wrong": {
+        "1": "A fresh key can create a duplicate shipment.",
+        "0": "Handoff requires physical scans, not an assumption.",
+        "3": "A timeout is ambiguous; the label may exist."
+      },
+      "hint": "The provider may have succeeded."
+    },
+    {
+      "id": "q10",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 3,
+      "prompt": "Five million vehicles each send a 250-byte compressed event every 10 seconds. What is the ingress rate before replication?",
+      "options": [
+        "About 12.5 MB/s",
+        "About 125 MB/s",
+        "About 1.25 GB/s",
+        "About 500 MB/s"
+      ],
+      "answer": 1,
+      "explain": "5,000,000 / 10 = 500,000 events/s; times 250 B = 125 MB/s, which is about 10.8 TB per day.",
+      "wrong": {
+        "0": "That is a factor of ten too low.",
+        "2": "That is a factor of ten too high.",
+        "3": "500 MB/s would need 1,000-byte events."
+      },
+      "hint": "First compute events per second."
+    },
+    {
+      "id": "q11",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 3,
+      "prompt": "In the fleet design, what is the main cost of choosing a long allowed-lateness window for the real-time alert pipeline?",
+      "options": [
+        "Device sequence numbers must be larger",
+        "More events are discarded permanently",
+        "Trip distance is computed less accurately",
+        "Alerts are delayed until the watermark passes, up to the allowed lateness"
+      ],
+      "answer": 3,
+      "explain": "A longer window improves ordered trip accuracy but delays alerts; the note therefore runs short operational and longer historical correction pipelines.",
+      "wrong": {
+        "1": "A longer window drops fewer events, not more.",
+        "2": "Longer windows improve trip accuracy.",
+        "0": "Sequence size is unrelated to the window."
+      },
+      "hint": "Alerts fire only after the watermark passes the event."
+    }
+  ],
+  "exercises": [
+    {
+      "id": "e1",
+      "title": "Recompute the capacity numbers",
+      "difficulty": 1,
+      "kind": "code",
+      "objective": "Derive request and storage rates from stated assumptions and sanity-check a design note.",
+      "concepts": [
+        "capacity estimation",
+        "unit arithmetic"
+      ],
+      "statement": "Write `delivery_numbers(orders_per_day, peak_mult, couriers, update_s, events_per_order)` returning `(orders_avg_per_s, orders_peak_per_s, location_updates_per_s, events_avg_per_s)` and `fleet_numbers(vehicles, period_s, event_bytes)` returning `(events_per_s, mb_per_s, tb_per_day)`. Use 86,400 s/day and 1 MB = 1e6 B. Check them with the notes' assumptions (20 M orders/day, 5x, 2 M couriers every 5 s, 20 events per order; 5 M vehicles every 10 s at 250 B).",
+      "starter": {
+        "lang": "python",
+        "code": "def delivery_numbers(orders_per_day, peak_mult, couriers, update_s, events_per_order):\n    pass\n\ndef fleet_numbers(vehicles, period_s, event_bytes):\n    pass"
+      },
+      "hints": [
+        "Orders per second is orders_per_day / 86400.",
+        "Location updates per second is couriers / update_s.",
+        "TB/day is events_per_s * bytes * 86400 / 1e12."
+      ],
+      "expected": "About 231 orders/s average, 1,157 peak, 400,000 location updates/s, 4,630 events/s; 500,000 events/s, 125 MB/s, 10.8 TB/day.",
+      "checklist": [
+        "Average uses 86,400",
+        "Peak multiplies the average",
+        "Courier updates are couriers / interval",
+        "Fleet TB/day is 10.8"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "def delivery_numbers(orders_per_day, peak_mult, couriers, update_s, events_per_order):\n    avg = orders_per_day / 86400\n    return avg, avg * peak_mult, couriers / update_s, avg * events_per_order\n\ndef fleet_numbers(vehicles, period_s, event_bytes):\n    eps = vehicles / period_s\n    return eps, eps * event_bytes / 1e6, eps * event_bytes * 86400 / 1e12\n\na, p, loc, ev = delivery_numbers(20_000_000, 5, 2_000_000, 5, 20)\nassert round(a) == 231 and round(p) == 1157 and loc == 400_000 and round(ev) == 4630\neps, mb, tb = fleet_numbers(5_000_000, 10, 250)\nassert eps == 500_000 and mb == 125 and round(tb, 1) == 10.8\nprint(round(a), round(p), loc, round(ev), eps, mb, round(tb, 1))"
+        }
+      ],
+      "explanation": "Plain unit arithmetic. The delivery note rounds the 1,157/s peak to 1,200; 5 x 231.5 = 1,157.",
+      "extra": "Do the same for the warehouse note and show that its 'exceeds 5,800' and 'above 60' claims are slightly high."
+    },
+    {
+      "id": "e2",
+      "title": "Fix the latest-state update",
+      "difficulty": 2,
+      "kind": "debug",
+      "objective": "Spot why a naive latest-state update regresses and repair it with session generation and sequence.",
+      "concepts": [
+        "compare-and-set",
+        "idempotent apply",
+        "session generation"
+      ],
+      "statement": "The function below is meant to keep only the newest telemetry event per vehicle. Events carry `(gen, seq)`. It is called with events in any order and with duplicates. Find the bug, fix it, and prove the fix by trying every arrival order of `[(1,1),(1,2),(1,3),(2,1),(1,2)]`; the final value must always be `(2, 1)`.",
+      "starter": {
+        "lang": "python",
+        "code": "def apply_latest(latest, ev):\n    if latest is None or ev[1] != latest[1]:\n    # BUG: accepts any event whose sequence differs\n        return ev\n    return latest"
+      },
+      "hints": [
+        "Does `!=` distinguish newer from older?",
+        "A rebooted device restarts its sequence at 1, so sequence alone is not enough.",
+        "Compare the tuple (gen, seq) and accept only when strictly greater."
+      ],
+      "expected": "Every permutation ends at (2, 1).",
+      "checklist": [
+        "Uses a strict greater-than comparison",
+        "Compares generation before sequence",
+        "Duplicates are ignored",
+        "Tested across all permutations"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "from itertools import permutations\n\ndef apply_latest(latest, ev):\n    if latest is None or ev > latest:     # tuple order: generation first, then sequence\n        return ev\n    return latest                          # old session, duplicate or older: keep current\n\nevents = [(1, 1), (1, 2), (1, 3), (2, 1), (1, 2)]\nfinals = set()\nfor order in permutations(events):\n    cur = None\n    for e in order:\n        cur = apply_latest(cur, e)\n    finals.add(cur)\nassert finals == {(2, 1)}\nprint(finals)"
+        }
+      ],
+      "explanation": "The buggy version treats any different sequence as newer, so an old event arriving after a newer one overwrites it. Tuple comparison encodes the note's rule: a newer session generation wins, then a higher sequence in the same session.",
+      "extra": "Add the note's lateness tolerance: events whose event time is far behind the current one go to history only."
+    },
+    {
+      "id": "e3",
+      "title": "Beat nearest-neighbor with 2-opt",
+      "difficulty": 3,
+      "kind": "implementation",
+      "objective": "Implement the pick-route heuristic named in the warehouse note and show it can improve a greedy route.",
+      "concepts": [
+        "route heuristics",
+        "2-opt",
+        "Manhattan distance"
+      ],
+      "statement": "Given a depot at (0,0) and picks `[(2,0),(2,5),(4,0),(4,7),(6,6),(6,7)]`, build a nearest-neighbor route (ties broken by coordinate), then improve it with 2-opt (reverse a segment whenever that shortens the closed route depot -> picks -> depot). Use Manhattan distance. Assert the improved route visits the same stops and is strictly shorter.",
+      "starter": {
+        "lang": "python",
+        "code": "def length(route, depot=(0, 0)):\n    pass\n\ndef nearest_neighbor(picks, depot=(0, 0)):\n    pass\n\ndef two_opt(route, depot=(0, 0)):\n    pass"
+      },
+      "hints": [
+        "length: sum Manhattan distances over consecutive points of [depot] + route + [depot].",
+        "2-opt: for each pair i < j, reverse route[i:j+1]; keep it if shorter; repeat until no change.",
+        "Loop until a full pass finds no improvement."
+      ],
+      "expected": "Nearest-neighbor length 30, 2-opt length 26 (a strictly shorter route over the same stops).",
+      "checklist": [
+        "Closed route including return to depot",
+        "Segment reversal, not swapping two nodes only",
+        "Loops until no improvement",
+        "Asserts same stop set"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "def length(route, depot=(0, 0)):\n    path = [depot] + route + [depot]\n    return sum(abs(a[0] - b[0]) + abs(a[1] - b[1]) for a, b in zip(path, path[1:]))\n\ndef nearest_neighbor(picks, depot=(0, 0)):\n    left, route, here = list(picks), [], depot\n    while left:\n        nxt = min(left, key=lambda p: (abs(p[0] - here[0]) + abs(p[1] - here[1]), p))\n        left.remove(nxt)\n        route.append(nxt)\n        here = nxt\n    return route\n\ndef two_opt(route, depot=(0, 0)):\n    best, improved = list(route), True\n    while improved:\n        improved = False\n        for i in range(len(best) - 1):\n            for j in range(i + 1, len(best)):\n                cand = best[:i] + best[i:j + 1][::-1] + best[j + 1:]   # reverse one segment\n                if length(cand, depot) < length(best, depot):\n                    best, improved = cand, True\n    return best\n\npicks = [(2, 0), (2, 5), (4, 0), (4, 7), (6, 6), (6, 7)]\nnn = nearest_neighbor(picks)\nopt = two_opt(nn)\nprint(length(nn), length(opt))\nassert sorted(opt) == sorted(picks)          # same stops, only the order changed\nassert length(opt) < length(nn)\n"
+        }
+      ],
+      "explanation": "Nearest-neighbor commits to the closest next stop and can leave long return legs; 2-opt repairs crossing or wasteful segments. The note applies this per zone or aisle cluster and replans unclaimed tasks.",
+      "extra": "Add one-way aisles by replacing Manhattan distance with a lookup table, and check that 2-opt still terminates."
+    },
+    {
+      "id": "e4",
+      "title": "Design the recovery for an expired lease with a pending scan",
+      "difficulty": 2,
+      "kind": "scenario",
+      "objective": "Reason through offline scans, lease epochs and custody without code.",
+      "concepts": [
+        "lease epoch",
+        "quarantine",
+        "custody conservation"
+      ],
+      "statement": "A picker scans 2 of 5 units into a tote while the handheld is offline. The task's lease expires, another picker claims it and scans the remaining 5. The first handheld reconnects with its 2 scans. List (1) what the server does with those scans, (2) what the supervisor must establish physically, and (3) which invariant would break if the scans were applied blindly.",
+      "hints": [
+        "What does the lease epoch of the late scans compare to?",
+        "Where could the 2 units physically be?",
+        "Think about the total quantity of the SKU across shelf, tote and shipped."
+      ],
+      "expected": "The scans are rejected by epoch and quarantined; a supervisor resolves where the 2 units are; blind application would break stock conservation or double-pick.",
+      "checklist": [
+        "Mentions epoch mismatch",
+        "Does not discard the scans",
+        "Requires a physical count or container check",
+        "Names conservation of quantity"
+      ],
+      "solution": [
+        {
+          "t": "md",
+          "text": "1. The scans carry the old lease epoch, so the server rejects them as stale and **quarantines** them with their stable scan IDs; they are neither applied nor deleted.\n2. A supervisor checks the first picker's tote and the shelf count to decide whether the 2 units are in the first tote, were returned, or are the same units the second picker took.\n3. Applying the 2 scans blindly could move more than the allocated quantity out of custody (a double pick), or record units in two containers, violating the rule that a unit belongs to at most one active allocation, task or container position and that stock is conserved."
+        }
+      ],
+      "explanation": "This mirrors the note: expired or reassigned leases lead to quarantine for supervisor physical resolution, and a lost worker with physical goods yields an exception and a count, not a blind reissue.",
+      "extra": "Which events would you add to the outbox so the enterprise view eventually reflects the resolution?"
+    }
+  ],
+  "interview": [
+    {
+      "id": "i1",
+      "level": 1,
+      "type": "conceptual",
+      "question": "Why do fleet-tracking designs partition the telemetry log by vehicle, and what ordering do you rely on?",
+      "hint": "What is preserved inside one partition?",
+      "answer": "Partitioning by a stable vehicle ID keeps all of a vehicle's events in one partition, so **per-vehicle arrival order** is preserved and stateful processors (latest state, trips, geofence membership) can work on local state. Across vehicles no ordering is needed. Within a vehicle, correctness still uses the device's `(session, sequence)` and event time rather than arrival order, because retries and offline uploads reorder messages.",
+      "keyPoints": [
+        "Per-vehicle order within a partition",
+        "Local state for processors",
+        "Session and sequence define dedupe and order",
+        "Tenant or cell partitioning is separate, for access and isolation"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Partition by tenant so each customer's data is together.",
+          "why": "That helps isolation and indexes but does not preserve a vehicle's order and creates hot partitions for large tenants."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What happens when one tenant's fleet is huge?",
+          "a": "Give large tenants isolated quotas or partitions; the note also uses a separate fair lane for offline backlog so a firmware bug or reconnect storm cannot flood shared ingest."
+        }
+      ]
+    },
+    {
+      "id": "i2",
+      "level": 2,
+      "type": "scenario",
+      "question": "Design courier assignment for a food-delivery order so that no order ever has two active couriers.",
+      "hint": "Where is the single point of decision, and how do stale offers die?",
+      "answer": "Keep an expiring geo index of available couriers. At the right time (predicted ready minus travel minus buffer) a zone matcher filters and scores candidates, then sends a **small offer wave** tagged with the delivery's dispatch epoch. The accept path is one transaction on the delivery and courier rows: verify both states, the epoch and eligibility, set the assignment, revoke other offers and write outbox plus dedupe. A delayed accept fails. On courier timeout or cancel, detach atomically, increment the epoch and redispatch.",
+      "keyPoints": [
+        "Single atomic accept transaction",
+        "Epoch tags on offers",
+        "Revoke other offers on assign",
+        "Detach plus epoch bump plus redispatch",
+        "Idempotent commands"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Broadcast to all nearby couriers and let the first HTTP request win.",
+          "why": "Without a transactional check of delivery state, courier state and epoch, two concurrent accepts or a stale retry can both succeed."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How would batching change this?",
+          "a": "A courier can hold multiple task IDs under a capacity and compatibility constraint; a planner simulates stops against each order's lateness and quality guardrail and stores an immutable plan version."
+        },
+        {
+          "q": "What do you do when the courier app is offline for a while?",
+          "a": "Allow a grace period, then detach atomically, bump the epoch and redispatch, as the note's failure table prescribes."
+        }
+      ]
+    },
+    {
+      "id": "i3",
+      "level": 2,
+      "type": "conceptual",
+      "question": "How do you build a trustworthy package timeline from carriers that send duplicate, late and corrected events?",
+      "hint": "Think raw store, inbox, normalizer, fold.",
+      "answer": "Verify and store each raw payload immutably before ACK, with an inbox on `(carrier account, sourceEventId)` and a payload hash (same ID with a different hash is quarantined). A versioned adapter normalizes into canonical events keyed by shipment, resolving exactly one shipment generation or quarantining ambiguity. A deterministic fold dedupes, builds the timeline by event time and source sequence, applies transition and evidence rules (terminal delivery dominates, corrections rebuild the affected window), and emits changes only when customer-meaningful fields change. Replay rebuilds projections after adapter fixes.",
+      "keyPoints": [
+        "Raw immutable before ACK",
+        "Inbox and payload hash",
+        "Versioned normalizer",
+        "Deterministic fold with precedence",
+        "Replay and reconciliation"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Sort by event time and take the last event's status.",
+          "why": "Clocks can be wrong, corrections exist and a late earlier scan or odd ordering would regress or misreport state."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What if a carrier sends no stable event ID?",
+          "a": "Use a deterministic hash of the canonical raw envelope as a fallback, knowing it cannot guarantee semantic identity, and also dedupe by a canonical fingerprint during normalization."
+        },
+        {
+          "q": "How do you keep from hammering carrier APIs?",
+          "a": "Prefer webhooks; poll adaptively by milestone with unchanged backoff, honor retry-after and rate limits, use jitter and per-carrier fairness, and stop at terminal state."
+        }
+      ]
+    },
+    {
+      "id": "i4",
+      "level": 3,
+      "type": "scenario",
+      "question": "A warehouse's WAN link is down for three hours during peak. How should handhelds, the local cell and the enterprise systems behave?",
+      "hint": "Who owns execution and custody, and what must not happen on reconnect?",
+      "answer": "The warehouse-local cell keeps operating: redundant local database, broker and identity cache continue, and a signed ordered **outbox spools** events for the enterprise. The site only accepts orders, config and inventory versions it already synchronized. Handhelds work from a bounded signed manifest, with only low-risk scans allowed offline and marked pending; packing, shipping and large adjustments need online confirmation. On recovery, exchange high-watermarks, deduplicate and reconcile. The enterprise must not reassign an order to another site without a fenced transfer or cancel acknowledgment. If local quorum fails, stop custody mutations and use a manual procedure, because split-brain inventory is worse than downtime.",
+      "keyPoints": [
+        "Local cell owns custody",
+        "Outbox spool and high-watermark exchange",
+        "Online confirmation for high-risk actions",
+        "Fenced transfer between sites",
+        "Stop mutating without quorum"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Keep accepting writes on both the enterprise and the site so nothing blocks.",
+          "why": "Dual writers risk double allocation and divergent inventory; the note explicitly prefers temporary downtime to split-brain."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How do you prove nothing was lost afterwards?",
+          "a": "Reconcile counts of physical locations, containers and packages against allocations, tasks, movements and enterprise inventory and orders."
+        }
+      ]
+    },
+    {
+      "id": "i5",
+      "level": 3,
+      "type": "coding",
+      "question": "Sketch the geofence evaluator so a vehicle parked near a boundary does not generate repeated enter and exit alerts.",
+      "hint": "Two thresholds and a time condition.",
+      "answer": "Keep a membership record per vehicle and fence with a state (`INSIDE`/`OUTSIDE`), a candidate state and `candidate_since`. Use an **inner** test with an enter margin widened by GPS accuracy to start an enter candidate, and an **outer** test with an exit margin to start an exit candidate. Only transition when the candidate persists for the fence's dwell duration, then emit an alert with key `(vehicle, fence, fenceVersion, transition, candidateStart)` upserted idempotently. Margins and sign conventions must be tested against the geometry library. A fence version change re-evaluates memberships with `CONFIG_CHANGE` semantics.",
+      "keyPoints": [
+        "Inner and outer thresholds",
+        "Accuracy-aware margin",
+        "Dwell before transition",
+        "Idempotent occurrence key",
+        "Config change semantics"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Alert whenever the point-in-polygon result changes.",
+          "why": "GPS noise near the boundary flips the result repeatedly and floods operators."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How do you find candidate fences quickly for 500,000 events per second?",
+          "a": "Index fence bounding cells (H3, S2 or an R-tree) to get candidates, then run the exact test only on those."
+        }
+      ]
+    },
+    {
+      "id": "i6",
+      "level": 2,
+      "type": "debugging",
+      "question": "Customers report that packages show 'delivered' and then flip back to 'in transit' for a few minutes. How do you investigate?",
+      "hint": "Is the flip coming from data or from the fold?",
+      "answer": "Compare the projection against the immutable timeline for one affected shipment. Likely causes: the state is set by the last arriving event rather than by evidence precedence; a duplicate or late scan is treated as a transition; or two projection processors (an old epoch after failover) are competing. Fix by making the fold deterministic with terminal-evidence dominance, adding a replay test with shuffled and duplicated events, and ensuring one processor epoch owns a shipment. Check raw to normalized lag and any quarantine for contradictory terminal scans.",
+      "keyPoints": [
+        "Inspect immutable timeline versus projection",
+        "Terminal evidence precedence",
+        "Check duplicate and late handling",
+        "Single processor epoch",
+        "Shuffle and duplicate property test"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Add a delay before notifying customers.",
+          "why": "That hides the symptom in notifications but the API and timeline would still regress."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What if the carrier really did send a correction after DELIVERED?",
+          "a": "An explicit higher-version correction, return or dispute event may change a terminal state; the timeline marks the corrected evidence and a correction notification can be sent."
+        }
+      ]
+    }
+  ],
+  "flashcards": [
+    {
+      "id": "f1",
+      "kind": "definition",
+      "front": "Dispatch time formula for a food courier",
+      "back": "dispatchAt = predictedReadyAt - predictedTravelToRestaurant - pickupBuffer, held in a durable versioned timer."
+    },
+    {
+      "id": "f2",
+      "kind": "concept",
+      "front": "How is double courier assignment prevented?",
+      "back": "A single transaction on delivery and courier checks state, epoch and eligibility; first valid accept wins and revokes other offers."
+    },
+    {
+      "id": "f3",
+      "kind": "concept",
+      "front": "When may a device delete queued telemetry?",
+      "back": "Only through the highest contiguous sequence the server ACKed after a durable append."
+    },
+    {
+      "id": "f4",
+      "kind": "definition",
+      "front": "Watermark (fleet note)",
+      "back": "maxObservedEventTime - ALLOWED_LATENESS. Longer improves historical order but delays alerts."
+    },
+    {
+      "id": "f5",
+      "kind": "concept",
+      "front": "Why is a package's tracking number not its identity?",
+      "back": "Numbers are reused. Use carrier + account/service + number + generation or time window."
+    },
+    {
+      "id": "f6",
+      "kind": "concept",
+      "front": "What does a deterministic fold guarantee?",
+      "back": "Same set of events in any arrival order gives the same timeline and state; terminal evidence does not regress."
+    },
+    {
+      "id": "f7",
+      "kind": "definition",
+      "front": "Lease epoch",
+      "back": "Counter bumped at each task claim. Scans and completions must carry the current epoch and an unexpired lease."
+    },
+    {
+      "id": "f8",
+      "kind": "concept",
+      "front": "What to do when a scan comes from an expired lease?",
+      "back": "Quarantine for supervisor physical resolution; do not apply it and do not discard it."
+    },
+    {
+      "id": "f9",
+      "kind": "concept",
+      "front": "What does an external-call timeout become?",
+      "back": "UNKNOWN: persist a stable key before the call, then query by that key and reconcile before retrying."
+    },
+    {
+      "id": "f10",
+      "kind": "definition",
+      "front": "Why is the fleet latest-state store 'high churn'?",
+      "back": "5 GB across 5 M vehicles but about 500,000 updates per second."
+    }
+  ]
+}

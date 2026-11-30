@@ -1,0 +1,1498 @@
+{
+  "id": "docker-lab-iac-cicd-security",
+  "summary": "Practise Terraform/OpenTofu, Ansible, local Kubernetes with Kustomize and Helm, CI/CD and security scanning in the repo's local Docker lab, and learn where its settings differ from production.",
+  "minutes": 50,
+  "tags": [
+    "terraform",
+    "opentofu",
+    "ansible",
+    "kubernetes",
+    "kustomize",
+    "helm",
+    "ci-cd",
+    "vault",
+    "trivy",
+    "localstack"
+  ],
+  "sources": [
+    {
+      "path": "Cloud-Learnings/docker/labs/README.md",
+      "note": "Lab structure and the table of labs with profiles"
+    },
+    {
+      "path": "Cloud-Learnings/docker/labs/lab-index.yaml",
+      "note": "Lab metadata: profile, difficulty, time, topics"
+    },
+    {
+      "path": "Cloud-Learnings/docker/labs/terraform-opentofu/README.md",
+      "note": "Prerequisite profile (the other files in this lab are generic templates)"
+    },
+    {
+      "path": "Cloud-Learnings/docker/labs/cicd/README.md",
+      "note": "Gitea, Jenkins and registry lab summary"
+    },
+    {
+      "path": "Cloud-Learnings/docker/labs/ansible/README.md",
+      "note": "Ansible lab prerequisite"
+    },
+    {
+      "path": "Cloud-Learnings/docker/labs/kubernetes-local/README.md",
+      "note": "kind/k3d lab summary"
+    },
+    {
+      "path": "Cloud-Learnings/docker/labs/security/README.md",
+      "note": "Security lab objectives, URLs, Vault setup"
+    },
+    {
+      "path": "Cloud-Learnings/docker/labs/security/tasks.md",
+      "note": "Vault, Keycloak, Trivy, Checkov, Hadolint tasks"
+    },
+    {
+      "path": "Cloud-Learnings/docker/labs/real-world-projects/README.md",
+      "note": "Capstone lab summary and start command"
+    },
+    {
+      "path": "Cloud-Learnings/docker/infrastructure/README.md",
+      "note": "Layout and usage of the infrastructure directory"
+    },
+    {
+      "path": "Cloud-Learnings/docker/infrastructure/terraform/README.md",
+      "note": "Quick start, MinIO backend, resources created"
+    },
+    {
+      "path": "Cloud-Learnings/docker/infrastructure/terraform/main.tf",
+      "note": "Provider and resources targeting LocalStack"
+    },
+    {
+      "path": "Cloud-Learnings/docker/infrastructure/terraform/variables.tf",
+      "note": "Variables with validation"
+    },
+    {
+      "path": "Cloud-Learnings/docker/infrastructure/opentofu/README.md",
+      "note": "OpenTofu usage and differences"
+    },
+    {
+      "path": "Cloud-Learnings/docker/infrastructure/opentofu/main.tf",
+      "note": "OpenTofu configuration"
+    },
+    {
+      "path": "Cloud-Learnings/docker/infrastructure/opentofu/variables.tf",
+      "note": "localstack_endpoint and project_name validation"
+    },
+    {
+      "path": "Cloud-Learnings/docker/infrastructure/ansible/README.md",
+      "note": "Docker connection and idempotency test"
+    },
+    {
+      "path": "Cloud-Learnings/docker/infrastructure/ansible/inventory",
+      "note": "Docker-connection inventory"
+    },
+    {
+      "path": "Cloud-Learnings/docker/infrastructure/ansible/playbooks/setup.yml",
+      "note": "Sample playbook"
+    },
+    {
+      "path": "Cloud-Learnings/docker/infrastructure/kubernetes/README.md",
+      "note": "Apply instructions and directory list"
+    },
+    {
+      "path": "Cloud-Learnings/docker/infrastructure/kubernetes/deployments/sample-app.yaml",
+      "note": "Deployment with probes and resources"
+    },
+    {
+      "path": "Cloud-Learnings/docker/infrastructure/kustomize/README.md",
+      "note": "Base and overlays usage"
+    },
+    {
+      "path": "Cloud-Learnings/docker/infrastructure/kustomize/overlays/staging/kustomization.yaml",
+      "note": "Staging overlay"
+    },
+    {
+      "path": "Cloud-Learnings/docker/infrastructure/kustomize/overlays/dev/kustomization.yaml",
+      "note": "Dev overlay"
+    },
+    {
+      "path": "Cloud-Learnings/docker/infrastructure/helm/README.md",
+      "note": "Helm install, upgrade, production notes"
+    },
+    {
+      "path": "Cloud-Learnings/docker/infrastructure/helm/cloud-learnings/templates/secret.yaml",
+      "note": "Placeholder secret"
+    },
+    {
+      "path": "Cloud-Learnings/docker/docker-compose.yml",
+      "note": "Profiles, networks, security and cicd services, iac CLI containers"
+    },
+    {
+      "path": "Cloud-Learnings/docker/run.sh",
+      "note": "Profile name expansion and kubernetes create commands"
+    },
+    {
+      "path": "Cloud-Learnings/docker/PORTS.md",
+      "note": "Port reference"
+    },
+    {
+      "path": "Cloud-Learnings/40-local-cloud-lab-platform/ARCHITECTURE.md",
+      "note": "40-platform components, networks, lab runner"
+    },
+    {
+      "path": "Cloud-Learnings/40-local-cloud-lab-platform/QUICKSTART.md",
+      "note": "make-based startup flow"
+    },
+    {
+      "path": "Cloud-Learnings/40-local-cloud-lab-platform/LAB_INDEX.md",
+      "note": "Lab catalog"
+    },
+    {
+      "path": "Cloud-Learnings/40-local-cloud-lab-platform/REQUIREMENTS.md",
+      "note": "Tool versions and resource needs"
+    },
+    {
+      "path": "Cloud-Learnings/40-local-cloud-lab-platform/ROADMAP.md",
+      "note": "Platform status claims"
+    },
+    {
+      "path": "Cloud-Learnings/40-local-cloud-lab-platform/docker-compose.cicd.yml",
+      "note": "Gitea and Woodpecker services"
+    },
+    {
+      "path": "Cloud-Learnings/40-local-cloud-lab-platform/projects/README.md",
+      "note": "Project ideas"
+    }
+  ],
+  "recap": {
+    "summary": "The repo's local lab lets you practise IaC, configuration management, local Kubernetes, CI/CD and security scanning with fake credentials. Idempotency, correct endpoints per environment and keeping secrets out of code are the recurring skills; lab shortcuts are not production defaults.",
+    "keyPoints": [
+      "`./run.sh start <name>` expands to compose profiles such as `core iac`.",
+      "Terraform and OpenTofu target LocalStack with fake keys; `localhost` is wrong from inside a container.",
+      "Ansible here uses the `docker` connection; check idempotency with a second run showing `changed=0`.",
+      "Kustomize overlays patch a shared base; Helm templates a chart with values.",
+      "`kubectl apply -f <dir>` needs `-R` to recurse.",
+      "Run Hadolint and Checkov before the build, Trivy on the built image.",
+      "Dev-mode Vault is in-memory and mounting docker.sock read-only is not safe."
+    ],
+    "definitions": [
+      {
+        "term": "Profile",
+        "meaning": "A named group of compose services started together."
+      },
+      {
+        "term": "Idempotent",
+        "meaning": "Repeating the operation leaves the same end state."
+      },
+      {
+        "term": "Overlay",
+        "meaning": "A Kustomize layer that patches a shared base for one environment."
+      },
+      {
+        "term": "AppRole",
+        "meaning": "A Vault auth method for applications using a role id and secret id."
+      },
+      {
+        "term": "LocalStack",
+        "meaning": "A local emulator that serves AWS APIs on port 4566."
+      }
+    ]
+  },
+  "sections": [
+    {
+      "id": "intro",
+      "kind": "intro",
+      "title": "What this lesson covers",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The repository holds a **local cloud lab**: Docker Compose *profiles* that start fake clouds (LocalStack), CI servers, secret stores and scanners on your laptop, plus labs and sample infrastructure code. This lesson ties four skills together: **Infrastructure as Code** (Terraform/OpenTofu, Ansible), **local Kubernetes** (manifests, Kustomize, Helm), **CI/CD** (Gitea with Jenkins or Woodpecker) and **security tooling** (Vault, Keycloak, Trivy, Checkov, Hadolint)."
+        },
+        {
+          "t": "md",
+          "text": "There are two related platforms in the repo. `Cloud-Learnings/docker` is driven by `./run.sh`. `Cloud-Learnings/40-local-cloud-lab-platform` is driven by `make`, has a FastAPI backend, a React dashboard and a lab runner, and uses Woodpecker instead of Jenkins."
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "text": "Several lab folders under `docker/labs/` (terraform-opentofu, cicd, ansible, kubernetes-local, real-world-projects) contain generic template files: a README with the start command, and a tasks file with placeholder steps. The concrete material lives in `docker/infrastructure/`, in `docker-compose.yml` and in the security lab. This lesson teaches from those real files.",
+          "title": "Read this before you open the labs"
+        }
+      ]
+    },
+    {
+      "id": "why",
+      "kind": "why",
+      "title": "Why practise locally",
+      "level": "beginner",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "- **No bill, no blast radius.** The repo's Terraform targets LocalStack and MinIO with fake credentials, so a bad `apply` cannot touch a real account.\n- **Fast feedback.** You can destroy and recreate an environment in minutes, which is how you learn what `plan`, `apply` and rollback really do.\n- **Same shapes as production.** Declarative files, pipelines that build and scan images, and secrets fetched at runtime are the same ideas you meet at work; only the endpoints differ."
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "text": "A local lab is a place to learn the workflow, not a template for production settings. Dev-mode Vault, `latest` image tags and default passwords are acceptable here and unacceptable in a real environment. The security sections point out each one.",
+          "title": "Lab settings are not production settings"
+        }
+      ]
+    },
+    {
+      "id": "platform",
+      "kind": "concepts",
+      "title": "The lab platform: profiles and networks",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "In `docker/docker-compose.yml` every service belongs to one or more **profiles**. `./run.sh start <name>` expands a friendly name into profiles (for example `iac` becomes `core iac`, `cicd` becomes `core cicd`, `cloud` becomes `core aws azure gcp cloud`). Start only what a lab needs; the platform's own docs estimate about 1.5 GB RAM for the CI/CD profile in the 40-platform."
+        },
+        {
+          "t": "diagram",
+          "title": "Profiles used by this lesson",
+          "direction": "LR",
+          "nodes": [
+            {
+              "id": "run",
+              "label": "./run.sh start",
+              "detail": "Maps a friendly name to compose profiles and runs docker compose with them.",
+              "group": "cli"
+            },
+            {
+              "id": "aws",
+              "label": "aws profile",
+              "detail": "LocalStack (all AWS APIs on port 4566) and MinIO, the targets for Terraform and OpenTofu.",
+              "group": "cloud"
+            },
+            {
+              "id": "iac",
+              "label": "iac profile",
+              "detail": "Long-lived CLI containers: terraform, opentofu, ansible, kubectl, helm. You docker exec into them.",
+              "group": "iac"
+            },
+            {
+              "id": "cicd",
+              "label": "cicd profile",
+              "detail": "Gitea (Git), Jenkins (CI) and a local Docker registry on port 5000.",
+              "group": "ci"
+            },
+            {
+              "id": "sec",
+              "label": "security profile",
+              "detail": "Vault and Keycloak servers, plus Trivy, Checkov and Hadolint scanner containers.",
+              "group": "security"
+            },
+            {
+              "id": "k8s",
+              "label": "kubernetes (host)",
+              "detail": "kind or k3d clusters created by ./run.sh kubernetes create; they run on your host Docker, not as a compose service.",
+              "group": "k8s"
+            }
+          ],
+          "edges": [
+            [
+              "run",
+              "aws"
+            ],
+            [
+              "run",
+              "iac"
+            ],
+            [
+              "run",
+              "cicd"
+            ],
+            [
+              "run",
+              "sec"
+            ],
+            [
+              "run",
+              "k8s"
+            ],
+            [
+              "iac",
+              "aws",
+              "applies to"
+            ],
+            [
+              "cicd",
+              "k8s",
+              "deploys to"
+            ],
+            [
+              "sec",
+              "iac",
+              "scans"
+            ]
+          ],
+          "caption": "Click a node for details. Profile names come from docker-compose.yml and run.sh."
+        },
+        {
+          "t": "md",
+          "text": "Networks are separated too: the `security_net`, `data_net` and `private_net` networks are declared `internal: true` (no outside access), while `public_net`, `ci_net` and `cloud_net` are ordinary bridges. This matters later when a container cannot reach a service by `localhost`."
+        }
+      ]
+    },
+    {
+      "id": "iac",
+      "kind": "how",
+      "title": "Terraform and OpenTofu against LocalStack",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "`docker/infrastructure/terraform/main.tf` configures the AWS provider with fake keys, skips the checks that need real AWS, and points every service endpoint at LocalStack. It then declares versioned and plain S3 buckets, an SQS queue with a dead-letter queue (`maxReceiveCount = 3`), an SNS topic subscribed to the queue, and a pay-per-request DynamoDB table."
+        },
+        {
+          "t": "code",
+          "lang": "hcl",
+          "code": "provider \"aws\" {\n  region                      = var.aws_region\n  access_key                  = \"test\"\n  secret_key                  = \"test\"\n  skip_credentials_validation = true\n  skip_metadata_api_check     = true\n  skip_requesting_account_id  = true\n\n  endpoints {\n    s3         = \"http://localhost:4566\"\n    sqs        = \"http://localhost:4566\"\n    sns        = \"http://localhost:4566\"\n    dynamodb   = \"http://localhost:4566\"",
+          "caption": "Provider block (first endpoints shown) from infrastructure/terraform/main.tf"
+        },
+        {
+          "t": "md",
+          "text": "The `opentofu/` directory builds a similar stack with different names (`cloudlab-app-data`, `cloudlab-orders`, `cloudlab-sessions`, a DynamoDB table with a global secondary index and a TTL attribute). The repo notes call OpenTofu the open-source fork with compatible HCL and mention native state encryption from OpenTofu 1.7 onward."
+        },
+        {
+          "t": "compare",
+          "title": "The two configurations in the repo",
+          "columns": [
+            "terraform/",
+            "opentofu/"
+          ],
+          "rows": [
+            {
+              "label": "CLI",
+              "cells": [
+                "`terraform` (container `cloud-learnings-terraform`)",
+                "`tofu` (container `cloud-learnings-opentofu`)"
+              ]
+            },
+            {
+              "label": "Endpoint",
+              "cells": [
+                "Hard-coded `http://localhost:4566`",
+                "`var.localstack_endpoint`, default `http://localstack:4566`"
+              ]
+            },
+            {
+              "label": "State file",
+              "cells": [
+                "`terraform.tfstate` (local backend)",
+                "`/workspace/opentofu.tfstate` (local backend)"
+              ]
+            },
+            {
+              "label": "Naming",
+              "cells": [
+                "`{project}-{env}-data` with an `environment` variable limited to lab, dev, staging, prod",
+                "`{project_name}-...`, project name validated by a regex"
+              ]
+            },
+            {
+              "label": "Minimum version",
+              "cells": [
+                "`>= 1.5`",
+                "`>= 1.6.0`"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "reveal",
+          "prompt": "You exec into the terraform container and run `terraform apply` with `main.tf` unchanged. Why would the provider fail to reach LocalStack, and what does the OpenTofu config do differently?",
+          "hint": "What does `localhost` mean inside a container?",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "Inside a container, `localhost` is that container itself, and LocalStack runs in a different container. The Terraform file's endpoints are correct when you run Terraform **on the host**, where port 4566 is published. The OpenTofu config reads the endpoint from a variable whose default is the service name `localstack`, which resolves on the shared Docker network. Override the variable (or use the host) to match where you run the CLI."
+            }
+          ]
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "# A tiny declarative \"plan/apply\": compare desired state with actual state.\ndef plan(desired, actual):\n    actions = []\n    for name, spec in desired.items():\n        if name not in actual:\n            actions.append((\"create\", name))\n        elif actual[name] != spec:\n            actions.append((\"update\", name))\n    for name in actual:\n        if name not in desired:\n            actions.append((\"destroy\", name))\n    return sorted(actions)\n\ndef apply(desired, actual):\n    actions = plan(desired, actual)\n    for op, name in actions:\n        if op == \"destroy\":\n            del actual[name]\n        else:\n            actual[name] = dict(desired[name])\n    return actions\n\ndesired = {\n    \"app-data\": {\"versioning\": True},\n    \"app-logs\": {\"versioning\": False},\n}\nactual = {\"old-bucket\": {\"versioning\": False}}\n\nfirst = apply(desired, actual)\nsecond = apply(desired, actual)          # idempotent: nothing left to do\nprint(first, second)\nassert first == [(\"create\", \"app-data\"), (\"create\", \"app-logs\"), (\"destroy\", \"old-bucket\")]\nassert second == []\ndesired[\"app-logs\"][\"versioning\"] = True\nassert plan(desired, actual) == [(\"update\", \"app-logs\")]",
+          "caption": "A toy plan/apply showing why a second apply should change nothing (a model, not Terraform)"
+        },
+        {
+          "t": "callout",
+          "tone": "tip",
+          "text": "The Terraform README also shows an S3 backend pointed at MinIO (port 9001 is MinIO's S3 API in this repo, 9002 its console). Backend argument names have changed between Terraform releases, so check the docs for your installed version before copying that block.",
+          "title": "Remote state locally"
+        }
+      ]
+    },
+    {
+      "id": "ansible",
+      "kind": "how",
+      "title": "Ansible against containers",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Ansible applies **configuration** to existing machines. In this repo the managed machines are containers: the inventory uses the `docker` connection instead of SSH, so each host entry names a container (`cloud-learnings-postgres`, `cloud-learnings-redis`, `cloud-learnings-nginx-toolbox`)."
+        },
+        {
+          "t": "code",
+          "lang": "yaml",
+          "code": "[docker_containers]\n# These use Docker exec connection — no SSH needed\npostgres    ansible_connection=docker ansible_docker_extra_args=\"--user root\" container_name=cloud-learnings-postgres\nredis       ansible_connection=docker ansible_docker_extra_args=\"--user root\" container_name=cloud-learnings-redis\nnginx       ansible_connection=docker ansible_docker_extra_args=\"--user root\" container_name=cloud-learnings-nginx-toolbox\n\n[all:vars]\nansible_python_interpreter=/usr/bin/python3",
+          "caption": "docker/infrastructure/ansible/inventory (INI format)",
+          "file": "Cloud-Learnings/docker/infrastructure/ansible/inventory"
+        },
+        {
+          "t": "md",
+          "text": "`playbooks/setup.yml` pings PostgreSQL, then creates a schema and a table with `IF NOT EXISTS`, and writes a row with `ON CONFLICT ... DO UPDATE`. Each follow-up task has `when: pg_ping is success`, so the play degrades safely when the database is down. These SQL forms are written to be repeatable, which is what idempotency needs."
+        },
+        {
+          "t": "callout",
+          "tone": "tip",
+          "text": "The Ansible README's test for idempotency: run the playbook twice and read the recap. The second run should show `changed=0`. Do this check yourself rather than trusting the claim; tasks that run raw SQL or shell commands are the ones most likely to report `changed` every time.",
+          "title": "Prove idempotency"
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "text": "In `docker-compose.yml` the `ansible` service joins `private_net` and mounts only `./infrastructure/ansible`. The `docker` connection needs access to a Docker daemon, so check how your run reaches the target containers before debugging the playbook itself.",
+          "title": "Check connectivity first"
+        }
+      ]
+    },
+    {
+      "id": "k8s",
+      "kind": "how",
+      "title": "Local Kubernetes: manifests, Kustomize and Helm",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "`./run.sh kubernetes create kind` (or `k3d`) makes a local cluster; `kubectl apply` then deploys manifests. The sample Deployment in `infrastructure/kubernetes/deployments/sample-app.yaml` runs two `nginx:alpine` replicas with resource requests and limits plus separate liveness and readiness probes."
+        },
+        {
+          "t": "code",
+          "lang": "yaml",
+          "code": "          resources:\n            requests:\n              memory: \"32Mi\"\n              cpu: \"50m\"\n            limits:\n              memory: \"128Mi\"\n              cpu: \"200m\"\n          livenessProbe:\n            httpGet:\n              path: /\n              port: 80\n            initialDelaySeconds: 5\n            periodSeconds: 10\n          readinessProbe:\n            httpGet:\n              path: /\n              port: 80\n            initialDelaySeconds: 3\n            periodSeconds: 5",
+          "caption": "Container resources and probes (excerpt) from sample-app.yaml",
+          "file": "Cloud-Learnings/docker/infrastructure/kubernetes/deployments/sample-app.yaml"
+        },
+        {
+          "t": "md",
+          "text": "**Kustomize** keeps one `base/` and small `overlays/`. The dev overlay sets `namePrefix: dev-`, namespace `cloud-learnings-dev`, one replica and `LOG_LEVEL: DEBUG`; staging uses `staging-`, two replicas and larger CPU and memory. Overlay patches change only the fields they name."
+        },
+        {
+          "t": "code",
+          "lang": "yaml",
+          "code": "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\n\nnamespace: cloud-learnings-staging\n\nbases:\n  - ../../base\n\nnamePrefix: staging-\n\npatches:\n  - path: replica-patch.yaml\n  - path: resource-patch.yaml\n\ncommonLabels:\n  environment: staging",
+          "caption": "infrastructure/kustomize/overlays/staging/kustomization.yaml",
+          "file": "Cloud-Learnings/docker/infrastructure/kustomize/overlays/staging/kustomization.yaml"
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import copy\n\ndef merge(base, patch):\n    \"\"\"Recursive merge for mappings; lists of named items merge by name.\"\"\"\n    out = copy.deepcopy(base)\n    for key, val in patch.items():\n        if isinstance(val, dict) and isinstance(out.get(key), dict):\n            out[key] = merge(out[key], val)\n        elif isinstance(val, list) and isinstance(out.get(key), list) \\\n                and all(isinstance(v, dict) and \"name\" in v for v in val + out[key]):\n            by_name = {v[\"name\"]: v for v in out[key]}\n            for item in val:\n                by_name[item[\"name\"]] = merge(by_name.get(item[\"name\"], {}), item)\n            out[key] = list(by_name.values())\n        else:\n            out[key] = val\n    return out\n\nbase = {\"replicas\": 1, \"containers\": [\n    {\"name\": \"sample-api\", \"image\": \"api:latest\",\n     \"resources\": {\"requests\": {\"cpu\": \"100m\", \"memory\": \"128Mi\"}}}]}\nstaging_patch = {\"replicas\": 2, \"containers\": [\n    {\"name\": \"sample-api\",\n     \"resources\": {\"requests\": {\"cpu\": \"200m\", \"memory\": \"256Mi\"}}}]}\n\nstaging = merge(base, staging_patch)\nprint(staging)\nassert staging[\"replicas\"] == 2\nassert staging[\"containers\"][0][\"image\"] == \"api:latest\"     # untouched field kept\nassert staging[\"containers\"][0][\"resources\"][\"requests\"][\"cpu\"] == \"200m\"\nassert base[\"replicas\"] == 1                                  # base is not modified",
+          "caption": "A toy overlay merge: patched fields change, everything else is kept (a model of the idea, not kustomize itself)"
+        },
+        {
+          "t": "compare",
+          "title": "Kustomize or Helm in this repo",
+          "columns": [
+            "Kustomize",
+            "Helm"
+          ],
+          "rows": [
+            {
+              "label": "Model",
+              "cells": [
+                "Plain YAML base plus patches per environment",
+                "Templated chart plus `values.yaml` and `--set` overrides"
+              ]
+            },
+            {
+              "label": "Preview",
+              "cells": [
+                "`kubectl kustomize overlays/dev`",
+                "`helm install ... --dry-run --debug`"
+              ]
+            },
+            {
+              "label": "Apply",
+              "cells": [
+                "`kubectl apply -k overlays/dev`",
+                "`helm install` / `helm upgrade` / `helm uninstall`"
+              ]
+            },
+            {
+              "label": "Secrets",
+              "cells": [
+                "Not covered by the repo's overlays",
+                "`secret.yaml` holds a placeholder `CHANGE_ME` password; the README says to use Sealed Secrets or External Secrets Operator in production"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "text": "`kubectl apply -f <directory>` is **not recursive** unless you add `-R` (Kubernetes docs). The kubernetes README says `kubectl apply -f infrastructure/kubernetes/`, but that directory contains only subdirectories (`configmaps/`, `deployments/`), so use `-R` or point at one subdirectory.",
+          "title": "A directory is not recursive"
+        }
+      ]
+    },
+    {
+      "id": "cicd",
+      "kind": "how",
+      "title": "CI/CD stacks in the repo",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Continuous integration builds and tests every change; continuous delivery moves a verified build toward running. The repo gives you two local stacks to practise on."
+        },
+        {
+          "t": "compare",
+          "title": "Two CI/CD stacks",
+          "columns": [
+            "docker/ (run.sh)",
+            "40-local-cloud-lab-platform (make)"
+          ],
+          "rows": [
+            {
+              "label": "Start",
+              "cells": [
+                "`./run.sh start cicd`",
+                "`make start-cicd`"
+              ]
+            },
+            {
+              "label": "Git server",
+              "cells": [
+                "Gitea on port 3002 (SSH 2222)",
+                "Gitea (the cicd compose file's setup notes use port 18080)"
+              ]
+            },
+            {
+              "label": "CI engine",
+              "cells": [
+                "Jenkins on port 8090",
+                "Woodpecker server and agent (v2.2.0); needs a Gitea OAuth application"
+              ]
+            },
+            {
+              "label": "Registry",
+              "cells": [
+                "Local registry on port 5000: `docker push localhost:5000/myimage:tag`",
+                "Not listed in the cicd compose header"
+              ]
+            },
+            {
+              "label": "Image tags",
+              "cells": [
+                "Mostly `latest`",
+                "Pinned, for example `gitea/gitea:1.21`, `hashicorp/vault:1.15`"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "text": "The 40-platform lab `13-cicd/gitea-setup` describes a pipeline that lints, tests and builds a Docker image. Only 30 of the 164 labs listed in its LAB_INDEX.md exist as directories with a `lab.yaml`; check a lab exists before planning around it.",
+          "title": "Not every listed lab exists"
+        }
+      ]
+    },
+    {
+      "id": "pipeline-flow",
+      "kind": "how",
+      "title": "A secure image pipeline, step by step",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "This section is background that combines the repo's tools into one flow; the repo does not define this exact pipeline. Order matters: cheap static checks first, expensive steps later, and the registry only receives images that passed."
+        },
+        {
+          "t": "stepper",
+          "title": "From commit to deployable image",
+          "diagram": {
+            "direction": "LR",
+            "nodes": [
+              {
+                "id": "commit",
+                "label": "Commit",
+                "detail": "A push to Gitea triggers the CI server.",
+                "group": "src"
+              },
+              {
+                "id": "lint",
+                "label": "Lint and IaC scan",
+                "detail": "Hadolint on Dockerfiles, Checkov on Terraform: fast, no build needed.",
+                "group": "scan"
+              },
+              {
+                "id": "test",
+                "label": "Test",
+                "detail": "Unit and integration tests run before an image is built.",
+                "group": "build"
+              },
+              {
+                "id": "build",
+                "label": "Build image",
+                "detail": "Build once; tag the result with something unique such as the commit id.",
+                "group": "build"
+              },
+              {
+                "id": "trivy",
+                "label": "Image scan",
+                "detail": "Trivy scans the built image for known vulnerabilities; fail on the severities you decide.",
+                "group": "scan"
+              },
+              {
+                "id": "push",
+                "label": "Push",
+                "detail": "Only passing images reach the registry.",
+                "group": "reg"
+              },
+              {
+                "id": "deploy",
+                "label": "Deploy",
+                "detail": "Apply with Kustomize or Helm; keep the previous version for rollback.",
+                "group": "run"
+              }
+            ],
+            "edges": [
+              [
+                "commit",
+                "lint"
+              ],
+              [
+                "lint",
+                "test"
+              ],
+              [
+                "test",
+                "build"
+              ],
+              [
+                "build",
+                "trivy"
+              ],
+              [
+                "trivy",
+                "push"
+              ],
+              [
+                "push",
+                "deploy"
+              ]
+            ]
+          },
+          "steps": [
+            {
+              "title": "Trigger",
+              "text": "A commit lands in the Git server and the CI server starts a run.",
+              "highlight": [
+                "commit"
+              ]
+            },
+            {
+              "title": "Fail fast",
+              "text": "Lint Dockerfiles and scan IaC first; they need no running code.",
+              "highlight": [
+                "lint"
+              ]
+            },
+            {
+              "title": "Prove behaviour",
+              "text": "Run tests, then build the image exactly once.",
+              "highlight": [
+                "test",
+                "build"
+              ]
+            },
+            {
+              "title": "Gate",
+              "text": "Scan the built image and stop the run on findings above your threshold.",
+              "highlight": [
+                "trivy"
+              ]
+            },
+            {
+              "title": "Publish and release",
+              "text": "Push the passing image, then deploy it with a plan to roll back.",
+              "highlight": [
+                "push",
+                "deploy"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "security",
+      "kind": "concepts",
+      "title": "The security toolkit",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The security lab (`./run.sh start security`) starts Vault and Keycloak and keeps scanner containers running so you can `docker exec` into them."
+        },
+        {
+          "t": "tabs",
+          "tabs": [
+            {
+              "label": "Vault",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "Vault stores secrets and issues access by policy. The lab walks through the KV v2 engine (versions, `-field=`), then **AppRole** auth: write a policy for `secret/data/myapp/*` with `read`, create a role bound to it, fetch a role id and secret id, and log in with both."
+                },
+                {
+                  "t": "code",
+                  "lang": "bash",
+                  "code": "export VAULT_ADDR=http://localhost:8200\nexport VAULT_TOKEN=dev-root-token\nvault status\nvault kv put secret/myapp/config db_password=\"mysecretpassword\" api_key=\"abc123\"\nvault kv get -field=db_password secret/myapp/config\nvault kv get -version=1 secret/myapp/config",
+                  "caption": "Commands from the security lab (shown, not run). These are fake lab values."
+                }
+              ]
+            },
+            {
+              "label": "Keycloak",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "Keycloak provides identity (OIDC). The lab creates a realm, an OpenID Connect client with a redirect URI, and a test user through the admin console on port 8180. The compose file runs it with `start-dev` and an in-memory H2 database."
+                }
+              ]
+            },
+            {
+              "label": "Scanners",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "- **Trivy** scans images: `trivy image --severity HIGH,CRITICAL nginx:alpine`.\n- **Checkov** scans IaC; the container mounts `./infrastructure` read-only at `/workspace`.\n- **Hadolint** lints Dockerfiles; it mounts `./apps` read-only.\n\nAll three are started as idle containers (`tail -f /dev/null`) and you run the tool with `docker exec`."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "text": "The compose file starts Vault with `server -dev` and states that dev mode keeps data in memory, so it is lost on restart. The lab's first step, `vault secrets enable -path=secret kv-v2`, is also unnecessary in dev mode: the Vault docs say a KV v2 engine is already mounted at `secret/`.",
+          "title": "Dev mode is a learning mode"
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import re\n\n# Toy secret finder. Real scanners use many more rules plus entropy checks.\nRULES = {\n    \"password-assignment\": re.compile(r\"(?i)\\b(password|passwd|secret|api[_-]?key|token)\\b\\s*[:=]\\s*[\\\"']?([^\\s\\\"'$]{6,})\"),\n}\nALLOWED_VALUE = re.compile(r\"^(\\$\\{.*\\}|CHANGE_ME|<.*>)$\")\n\ndef findings(lines):\n    out = []\n    for no, line in enumerate(lines, 1):\n        for rule, rx in RULES.items():\n            m = rx.search(line)\n            if m and not ALLOWED_VALUE.match(m.group(2)):\n                out.append((no, rule))\n    return out\n\nsample = [\n    'DB_HOST = \"postgres\"',\n    'password = \"hunter2hunter2\"',\n    'api_key: ${API_KEY}',\n    'token=abc123def456',\n    'secret: CHANGE_ME',\n]\nprint(findings(sample))\nassert findings(sample) == [(2, \"password-assignment\"), (4, \"password-assignment\")]",
+          "caption": "A toy hard-coded-secret finder; real scanners use many more rules and entropy checks"
+        },
+        {
+          "t": "reveal",
+          "prompt": "The Helm chart ships `database-url: \"postgresql://appuser:CHANGE_ME@...\"` in `secret.yaml`. Name two safer ways to supply it in a real cluster.",
+          "hint": "The chart's README has a production-notes list.",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "The README suggests replacing the Secret template with **Sealed Secrets** or **External Secrets Operator**. The template's own comment also names Vault. In all cases the real value is created outside the chart and never committed to Git."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "hardening",
+      "kind": "advanced",
+      "title": "Hardening the lab itself",
+      "level": "advanced",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Reading the compose file as a reviewer turns up risks worth recognising, because the same patterns appear in real CI setups."
+        },
+        {
+          "t": "md",
+          "text": "- **Docker socket mounts.** Trivy, Jenkins and (in the 40-platform) Traefik mount `/var/run/docker.sock` with `:ro`. OWASP's Docker cheat sheet says read-only mounting does not make the Docker API read-only, and that socket access is effectively root on the host.\n- **Floating tags.** The `docker/` compose file uses `latest` for many images; the 40-platform pins versions. Pinned tags make a scan result and a rebuild reproducible.\n- **Open registration.** Gitea is started with `DISABLE_REGISTRATION: \"false\"`, fine on localhost, wrong on a shared host."
+        },
+        {
+          "t": "expand",
+          "title": "A review checklist for any CI container",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "1. Does it need the Docker socket? Prefer a rootless or remote build service.\n2. Is every image tag pinned (ideally by digest)?\n3. Which networks is it on, and are they `internal`?\n4. Where do its credentials come from, and can they rotate?\n5. Who can register or log in?"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "project",
+      "kind": "example",
+      "title": "Putting it together: a capstone outline",
+      "level": "advanced",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The `real-world-projects` lab is described as end-to-end projects: a 3-tier app, CI/CD and a multi-cloud simulation, started with `./run.sh start cloud`. The 40-platform's `projects/README.md` lists six project ideas, but only that README exists in the directory today. Use this outline as your own plan."
+        },
+        {
+          "t": "md",
+          "text": "1. **Provision** buckets, a queue and a table with OpenTofu against LocalStack.\n2. **Configure** the data containers with Ansible and confirm the second run reports `changed=0`.\n3. **Package** the app and lint the Dockerfile with Hadolint.\n4. **Pipeline:** scan, build, scan the image, push to the local registry.\n5. **Deploy** with an environment overlay or a Helm values file; inject secrets from Vault, not from Git.\n6. **Tear down** and prove a clean state, as the lab's cleanup task asks."
+        }
+      ]
+    },
+    {
+      "id": "mistakes",
+      "kind": "mistakes",
+      "title": "Common mistakes",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The five mistakes below come up repeatedly with these tools; see the interactive list for the fixes. The two most expensive are treating lab settings as production settings and assuming `localhost` means the same thing inside every container."
+        }
+      ]
+    },
+    {
+      "id": "best-practices",
+      "kind": "best-practices",
+      "title": "Best practices",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "- Run `plan` or `--dry-run` before every apply and read the diff.\n- Keep IaC, manifests and playbooks in Git; keep secrets out of them.\n- Pin tool and image versions.\n- Scan early (IaC and Dockerfiles) and again at the artifact (the built image).\n- Prove idempotency with a second run.\n- Know where each CLI runs, host or container, and set endpoints to match.\n- Finish every exercise with a cleanup and a check for clean state."
+        }
+      ]
+    },
+    {
+      "id": "related",
+      "kind": "related",
+      "title": "Where to go next",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "This lesson builds on Docker images and Compose and on Infrastructure as Code. Continue with the CI/CD and GitOps lesson and the cloud security lesson. For commands per profile see `Cloud-Learnings/docker/labs/README.md` and `Cloud-Learnings/docker/PORTS.md`."
+        }
+      ]
+    }
+  ],
+  "mistakes": [
+    {
+      "id": "m1",
+      "title": "Treating lab settings as production",
+      "wrong": "Dev-mode Vault with a known root token, `latest` tags and default passwords are fine to copy into a real environment.",
+      "why": "These are fake values and in-memory defaults made for a laptop; dev-mode Vault loses its data on restart and the token is public in the repo.",
+      "fix": "Use real auth methods and policies, persistent storage, pinned image versions and secrets injected at runtime."
+    },
+    {
+      "id": "m2",
+      "title": "Assuming idempotency without checking",
+      "wrong": "A playbook is idempotent because the README says so.",
+      "why": "Idempotency belongs to each task. Raw SQL or shell tasks can report `changed` on every run even when nothing meaningful changed.",
+      "fix": "Run the playbook twice and read the recap; fix any task that still reports changes."
+    },
+    {
+      "id": "m3",
+      "title": "Using localhost from inside a container",
+      "wrong": "An endpoint that works from the host (`http://localhost:4566`) will work unchanged inside the Terraform container.",
+      "why": "Inside a container `localhost` is the container itself, not LocalStack.",
+      "fix": "Use the service name on the shared network (as the OpenTofu variable default does) or run the CLI on the host."
+    },
+    {
+      "id": "m4",
+      "title": "Expecting kubectl apply -f to recurse",
+      "wrong": "`kubectl apply -f infrastructure/kubernetes/` applies everything beneath that directory.",
+      "why": "Directories are processed non-recursively unless `-R` is given.",
+      "fix": "Add `-R`, or apply one subdirectory at a time, and check the output lists the objects you expect."
+    },
+    {
+      "id": "m5",
+      "title": "Believing a read-only socket mount is safe",
+      "wrong": "Mounting `/var/run/docker.sock:ro` stops a container from changing Docker.",
+      "why": "The flag does not make the Docker API read-only; anything that can talk to the socket can still create containers.",
+      "fix": "Avoid the socket for CI jobs where possible, or isolate those jobs and treat them as fully trusted."
+    }
+  ],
+  "quiz": [
+    {
+      "id": "q1",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "Which start command does the Ansible lab README give as its prerequisite?",
+      "options": [
+        "`./run.sh start aws`",
+        "`./run.sh start cicd`",
+        "`./run.sh start iac`",
+        "`./run.sh start security`"
+      ],
+      "answer": 2,
+      "explain": "The ansible lab README lists `./run.sh start iac`; the iac profile holds the terraform, opentofu, ansible, kubectl and helm CLI containers.",
+      "wrong": {
+        "0": "`aws` starts LocalStack, the Terraform lab's target, not the Ansible lab.",
+        "1": "`cicd` starts Gitea, Jenkins and the registry.",
+        "3": "`security` starts Vault, Keycloak and the scanners."
+      },
+      "hint": "Which profile contains the Ansible CLI container?"
+    },
+    {
+      "id": "q2",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "True or false: the Terraform configuration in `infrastructure/terraform` needs real AWS credentials.",
+      "answer": false,
+      "hint": "Look at the provider block.",
+      "explain": "It sets `access_key` and `secret_key` to `test`, skips credential and account checks, and points its endpoints at LocalStack."
+    },
+    {
+      "id": "q3",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "True or false: data written to the lab's dev-mode Vault survives a container restart.",
+      "answer": false,
+      "hint": "Read the comment above the vault service.",
+      "explain": "The compose file states that dev mode stores data in memory, so it is lost on restart."
+    },
+    {
+      "id": "q4",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 2,
+      "prompt": "You exec into `cloud-learnings-terraform` and run `terraform apply` using `main.tf` unchanged, whose endpoints are `http://localhost:4566`. What most likely happens?",
+      "options": [
+        "It works, because port 4566 is published on the host",
+        "The provider cannot connect, because `localhost` inside the container is the container itself",
+        "Terraform silently falls back to real AWS",
+        "It works, because all containers share one network namespace"
+      ],
+      "answer": 1,
+      "explain": "LocalStack is a separate container. Inside the Terraform container nothing listens on 4566, so connections to `localhost:4566` fail.",
+      "wrong": {
+        "0": "Published ports are reachable from the host, not from `localhost` inside another container.",
+        "2": "The provider is explicitly configured with local endpoints; it does not fall back to real AWS.",
+        "3": "Containers have separate network namespaces unless `network_mode: host` or a shared namespace is configured, which this service does not use."
+      },
+      "hint": "What does `localhost` resolve to inside a container?"
+    },
+    {
+      "id": "q5",
+      "type": "multi",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "Select all statements that are true about the repo's Kustomize setup.",
+      "options": [
+        "The dev overlay uses `namePrefix: dev-`",
+        "Staging runs two replicas and larger CPU and memory",
+        "Overlay patches replace the whole base Deployment file",
+        "Both overlays point at `../../base`"
+      ],
+      "answer": [
+        0,
+        1,
+        3
+      ],
+      "explain": "Dev prefixes names with `dev-`, staging patches replicas to 2 and raises resources, and both list `../../base`. Patches override only the fields they specify.",
+      "wrong": {
+        "2": "The README states patches use strategic merge and only override specified fields."
+      },
+      "hint": "Open the two overlay kustomization files."
+    },
+    {
+      "id": "q6",
+      "type": "short",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "Which Ansible connection type does the repo's inventory use instead of SSH to reach containers?",
+      "accept": [
+        "docker"
+      ],
+      "modelAnswer": "The `docker` connection (`ansible_connection=docker`), which runs commands inside a named container.",
+      "explain": "Each inventory host sets `ansible_connection=docker` and a `container_name`.",
+      "hint": "Look at the first line of each host entry."
+    },
+    {
+      "id": "q7",
+      "type": "mcq",
+      "kind": "debug",
+      "difficulty": 2,
+      "prompt": "This command from the security lab is meant to save a Checkov report into the mounted reports folder. What is wrong?",
+      "code": {
+        "lang": "bash",
+        "code": "docker exec -it cloud-learnings-checkov checkov -d /workspace -o json > /reports/checkov-report.json"
+      },
+      "options": [
+        "`>` is handled by the host shell, so it writes to a host path `/reports/...`, not the container's mount",
+        "Checkov cannot produce JSON output",
+        "`-d` must point at a file, not a directory",
+        "The `/workspace` mount is empty"
+      ],
+      "answer": 0,
+      "explain": "Shell redirection happens before `docker exec` runs, on your host. The container's `/reports` is the host's `./reports/security-scans` folder, so redirect there, and drop `-it` when capturing output.",
+      "wrong": {
+        "1": "The same lab shows `-o json` as the way to produce JSON output.",
+        "2": "`-d` takes a directory; the lab uses it that way.",
+        "3": "The compose file mounts `./infrastructure` at `/workspace` read-only, so it is not empty."
+      },
+      "hint": "Which process interprets the `>` character?"
+    },
+    {
+      "id": "q8",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 3,
+      "prompt": "A playbook's second run shows `changed=3`. What is the best next step?",
+      "options": [
+        "Ignore it, since the first run succeeded",
+        "Add `ignore_errors: true` to every task",
+        "Run it until the number reaches zero",
+        "Find the tasks that report changed and make them state-aware or give them an accurate `changed_when`"
+      ],
+      "answer": 3,
+      "explain": "A second run that still changes things means some tasks are not idempotent. Locate them and fix the cause; the repo's README expects `changed=0` on the second run.",
+      "wrong": {
+        "0": "The point of the two-run test is that the second result matters.",
+        "1": "`ignore_errors` hides failures; it does not affect `changed`.",
+        "2": "Repeating the run only hides the non-idempotent behaviour."
+      },
+      "hint": "What does the README say the second run should show?"
+    },
+    {
+      "id": "q9",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 3,
+      "prompt": "What does mounting `/var/run/docker.sock:ro` into a CI container guarantee?",
+      "options": [
+        "The container can only read Docker state",
+        "The container cannot build images",
+        "Nothing about the API: a process that can reach the socket can still create and change containers",
+        "The socket file cannot be deleted, so it is safe"
+      ],
+      "answer": 2,
+      "explain": "OWASP's Docker cheat sheet notes that a read-only mount does not make the Docker API read-only, and that socket access is effectively root on the host.",
+      "wrong": {
+        "0": "`ro` applies to the file mount, not to the API requests sent through it.",
+        "1": "Building images is an API call and remains possible.",
+        "3": "Deletion is not the risk; API access is."
+      },
+      "hint": "Think about what the socket is: an API endpoint."
+    },
+    {
+      "id": "q10",
+      "type": "mcq",
+      "kind": "debug",
+      "difficulty": 3,
+      "prompt": "You run the command below and it reports that no objects were passed to apply. Why?",
+      "code": {
+        "lang": "bash",
+        "code": "kubectl apply -f infrastructure/kubernetes/"
+      },
+      "options": [
+        "The directory contains only subdirectories and `-f` does not recurse without `-R`",
+        "kubectl needs `--force` to apply a directory",
+        "The manifests use `apps/v1`, which is unsupported",
+        "ConfigMaps cannot be applied from a directory"
+      ],
+      "answer": 0,
+      "explain": "`infrastructure/kubernetes/` holds a README and the `configmaps/` and `deployments/` subdirectories only. Without `-R` kubectl looks at top-level files, so it finds no objects.",
+      "wrong": {
+        "1": "`--force` is for replacing resources, not for reading directories.",
+        "2": "`apps/v1` is the normal API group for Deployments.",
+        "3": "ConfigMaps apply from files in a directory like any other object."
+      },
+      "hint": "Check the flag that controls directory recursion."
+    }
+  ],
+  "exercises": [
+    {
+      "id": "e1",
+      "title": "Match each lab to a profile",
+      "difficulty": 1,
+      "kind": "concept",
+      "objective": "Find the start command a lab needs from the repo files.",
+      "concepts": [
+        "profiles",
+        "run.sh"
+      ],
+      "statement": "Using the README of each lab directory under `Cloud-Learnings/docker/labs`, write the `./run.sh start ...` command for: terraform-opentofu, cicd, ansible, kubernetes-local, security, real-world-projects. Then explain why the Terraform lab also needs the `iac` profile.",
+      "hints": [
+        "Each lab README has a Prerequisites block.",
+        "The Terraform and OpenTofu CLI containers are defined in a different profile than LocalStack.",
+        "Compare `labs/README.md`'s table with the lab README."
+      ],
+      "expected": "aws, cicd, iac, core, security and cloud respectively. Terraform also needs `iac` because the `terraform` and `opentofu` CLI containers are in that profile, while LocalStack is in `aws`.",
+      "checklist": [
+        "Six commands listed",
+        "You noticed the lab README says only `aws` but the lab table lists `aws,iac`",
+        "You can name the container each profile adds"
+      ],
+      "solution": [
+        {
+          "t": "md",
+          "text": "- terraform-opentofu: `./run.sh start aws` (plus `iac` for the CLI containers)\n- cicd: `./run.sh start cicd`\n- ansible: `./run.sh start iac`\n- kubernetes-local: `./run.sh start core` (and `./run.sh kubernetes create kind`)\n- security: `./run.sh start security`\n- real-world-projects: `./run.sh start cloud`"
+        }
+      ],
+      "explanation": "Profiles are the unit of startup. The README of a lab gives the minimum; check the compose file to see which profile a tool lives in.",
+      "extra": "Run `./run.sh --help` yourself (it only prints help) and list the profile names it shows."
+    },
+    {
+      "id": "e2",
+      "title": "Render an environment overlay",
+      "difficulty": 2,
+      "kind": "implementation",
+      "objective": "Model how an overlay changes a base without copying it.",
+      "concepts": [
+        "Kustomize",
+        "overlays"
+      ],
+      "statement": "Complete `render(base, name_prefix, replicas)` so it returns a copy of `base` with `metadata.name` prefixed and `spec.replicas` set, leaving every other field untouched and not modifying `base`.",
+      "starter": {
+        "lang": "python",
+        "code": "import copy\n\ndef render(base, name_prefix, replicas):\n    # return a new dict\n    ...\n\nbase = {\"metadata\": {\"name\": \"sample-api\"}, \"spec\": {\"replicas\": 1, \"image\": \"api:1\"}}\ndev = render(base, \"dev-\", 1)\nstaging = render(base, \"staging-\", 2)\nassert dev[\"metadata\"][\"name\"] == \"dev-sample-api\"\nassert staging[\"spec\"][\"replicas\"] == 2\nassert staging[\"spec\"][\"image\"] == \"api:1\"\nassert base[\"metadata\"][\"name\"] == \"sample-api\"\nprint(\"ok\")"
+      },
+      "hints": [
+        "Copy first so the base is safe.",
+        "Use `copy.deepcopy`.",
+        "Assign the two fields on the copy and return it."
+      ],
+      "expected": "All asserts pass and `ok` is printed.",
+      "checklist": [
+        "Base is unchanged",
+        "Name is prefixed",
+        "Replicas changed",
+        "Other fields kept"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import copy\n\ndef render(base, name_prefix, replicas):\n    out = copy.deepcopy(base)\n    out[\"metadata\"][\"name\"] = name_prefix + out[\"metadata\"][\"name\"]\n    out[\"spec\"][\"replicas\"] = replicas\n    return out\n\nbase = {\"metadata\": {\"name\": \"sample-api\"}, \"spec\": {\"replicas\": 1, \"image\": \"api:1\"}}\ndev = render(base, \"dev-\", 1)\nstaging = render(base, \"staging-\", 2)\nassert dev[\"metadata\"][\"name\"] == \"dev-sample-api\"\nassert staging[\"spec\"][\"replicas\"] == 2\nassert staging[\"spec\"][\"image\"] == \"api:1\"\nassert base[\"metadata\"][\"name\"] == \"sample-api\"\nprint(\"ok\")"
+        }
+      ],
+      "explanation": "An overlay is a function of the base. A shallow copy would let the nested dict be shared and mutated.",
+      "extra": "Add a `namespace` argument and a list of environment variables to merge by name."
+    },
+    {
+      "id": "e3",
+      "title": "Design a pipeline with security gates",
+      "difficulty": 3,
+      "kind": "design",
+      "objective": "Place each security tool at a sensible stage and justify it.",
+      "concepts": [
+        "CI/CD",
+        "Trivy",
+        "Checkov",
+        "Hadolint",
+        "Vault"
+      ],
+      "statement": "For the repo's sample API image, design a pipeline from commit to deploy using Gitea, a CI server, the local registry, Hadolint, Checkov, Trivy and Vault. List the stages in order, what fails the run, where each secret comes from, and how you roll back.",
+      "hints": [
+        "Which checks need no build output?",
+        "What should the registry receive?",
+        "Where does a database password live at runtime?"
+      ],
+      "expected": "Static checks before build, an image scan after build, push only on success, secrets pulled from Vault at deploy/run time, and a rollback path by redeploying the previous tag.",
+      "checklist": [
+        "Hadolint and Checkov run before the build",
+        "Trivy runs on the built image",
+        "Only passing images are pushed",
+        "No secret in Git, the image or pipeline logs",
+        "Rollback names the previous immutable tag"
+      ],
+      "solution": [
+        {
+          "t": "md",
+          "text": "1. Trigger on push. 2. Hadolint the Dockerfile and Checkov the IaC. 3. Run tests. 4. Build once with a unique tag. 5. Trivy the image; fail on the agreed severities. 6. Push to the registry. 7. Deploy with a Kustomize overlay or Helm values, with runtime secrets from Vault. 8. Roll back by redeploying the previous tag (`helm upgrade` with the old tag, or re-apply the previous overlay)."
+        }
+      ],
+      "explanation": "Cheap checks first, artifact checks after the build, and immutable tags make rollback and audit simple.",
+      "extra": "Decide what to do when Trivy reports a HIGH finding with no available fix."
+    },
+    {
+      "id": "e4",
+      "title": "Why did kubectl apply do nothing?",
+      "difficulty": 2,
+      "kind": "debug",
+      "objective": "Diagnose a non-recursive directory apply.",
+      "concepts": [
+        "kubectl",
+        "manifests"
+      ],
+      "statement": "The kubernetes README says `kubectl apply -f infrastructure/kubernetes/`. List the real contents of `Cloud-Learnings/docker/infrastructure/kubernetes/`, explain why that command finds no objects, and write two working alternatives.",
+      "hints": [
+        "List the directory.",
+        "Which flag makes -f recurse?",
+        "You can also apply one subdirectory."
+      ],
+      "expected": "Only `configmaps/` and `deployments/` exist (plus the README). Use `-R`, or apply each subdirectory.",
+      "checklist": [
+        "You listed the real directories",
+        "You named `-R`",
+        "You noted the README lists directories that do not exist"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "bash",
+          "code": "kubectl apply -R -f infrastructure/kubernetes/\n# or one directory at a time\nkubectl apply -f infrastructure/kubernetes/configmaps/\nkubectl apply -f infrastructure/kubernetes/deployments/",
+          "caption": "Shown, not run"
+        }
+      ],
+      "explanation": "Without `-R`, `-f <dir>` only reads files directly inside that directory.",
+      "extra": "Use `kubectl apply --dry-run=client -R -f infrastructure/kubernetes/` to preview first."
+    }
+  ],
+  "interview": [
+    {
+      "id": "i1",
+      "level": 1,
+      "type": "conceptual",
+      "question": "What does idempotent mean for configuration management and IaC, and how do you check it?",
+      "hint": "Think about running the same thing twice.",
+      "answer": "An operation is **idempotent** if applying it repeatedly leaves the system in the same state as applying it once. Declarative tools compare desired and actual state and act only on the difference. Check it by running twice: Terraform's second `plan` should show no changes, and an Ansible second run should report `changed=0`.",
+      "keyPoints": [
+        "Same end state however many runs",
+        "Desired versus actual comparison",
+        "Verify with a second run",
+        "Raw command tasks are the usual offenders"
+      ],
+      "commonWrong": [
+        {
+          "answer": "It means the run never fails.",
+          "why": "Idempotency is about repeated application, not about success."
+        }
+      ],
+      "followups": [
+        {
+          "q": "Which kind of Ansible task often breaks it?",
+          "a": "Shell, command or raw SQL tasks that cannot tell whether they changed anything; use state-aware modules or an accurate `changed_when`."
+        },
+        {
+          "q": "Is an SQL upsert idempotent?",
+          "a": "Its end state is repeatable (same row after each run), which is the property the repo's `ON CONFLICT ... DO UPDATE` task uses."
+        }
+      ]
+    },
+    {
+      "id": "i2",
+      "level": 1,
+      "type": "conceptual",
+      "question": "How do Terraform and OpenTofu relate, based on the repo's configs?",
+      "hint": "Look at the two directories.",
+      "answer": "OpenTofu is the open-source fork with compatible HCL. The repo's `opentofu/` directory is a separate configuration run with the `tofu` CLI; the notes mention native state encryption from OpenTofu 1.7. The provider, resource types and syntax are the same.",
+      "keyPoints": [
+        "Compatible HCL",
+        "Different CLI (`tofu`)",
+        "Separate directories and state files in the repo",
+        "State encryption noted for OpenTofu 1.7+"
+      ],
+      "commonWrong": [
+        {
+          "answer": "OpenTofu uses a different configuration language.",
+          "why": "The repo notes say the HCL is identical."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How would you migrate?",
+          "a": "The 40-platform lab index lists an OpenTofu Migration lab; in general, back up state first and run `plan` to confirm no diff."
+        }
+      ]
+    },
+    {
+      "id": "i3",
+      "level": 2,
+      "type": "scenario",
+      "question": "A team needs dev, staging and production deployments of one service. Would you use Kustomize or Helm?",
+      "hint": "Compare how each models variation.",
+      "answer": "Both fit. **Kustomize** keeps plain YAML and small patches per environment, with no templating language. **Helm** gives parameterised charts, versioned releases and `upgrade`/`uninstall`. Pick Kustomize for light per-environment differences on your own manifests; pick Helm when you need a distributable, configurable package or release management. They can be combined.",
+      "keyPoints": [
+        "Patches versus templates",
+        "Release lifecycle with Helm",
+        "Preview commands for both",
+        "Secrets handled outside either"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Helm is always better because it is more popular.",
+          "why": "Popularity is not a requirement; choose from how much variation and packaging you need."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How do you review a change before applying?",
+          "a": "`kubectl kustomize overlays/dev` or `helm install --dry-run --debug`."
+        },
+        {
+          "q": "Where do secrets go?",
+          "a": "Outside the chart or overlay: Sealed Secrets, External Secrets Operator or Vault."
+        }
+      ]
+    },
+    {
+      "id": "i4",
+      "level": 2,
+      "type": "debugging",
+      "question": "`tofu apply` fails with connection refused to LocalStack. What do you check?",
+      "hint": "Where is the CLI running?",
+      "answer": "Check where the CLI runs and what the endpoint says. From the host, `localhost:4566` works if the `aws` profile is up. From the CLI container, `localhost` is the container, so use the service name `localstack` on the shared network (as the `localstack_endpoint` default does). Also confirm LocalStack is running with `./run.sh status`.",
+      "keyPoints": [
+        "Host versus container",
+        "Service-name DNS on a shared network",
+        "Confirm the aws profile is running",
+        "Check the endpoint variable"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Disable the provider's checks.",
+          "why": "The skip flags are already set; the problem is network addressing."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What if the container is on an internal network?",
+          "a": "Internal networks have no outside access, but containers on the same network still reach each other; check both are attached."
+        }
+      ]
+    },
+    {
+      "id": "i5",
+      "level": 2,
+      "type": "conceptual",
+      "question": "How do you keep secrets out of IaC, manifests and images?",
+      "hint": "Where should the value be created and read?",
+      "answer": "Never commit real values. Create them in a secret store (Vault, a cloud secret manager) or an operator (Sealed Secrets, External Secrets), give each workload a narrow policy (for example AppRole with read on one path), inject at runtime, and scan repositories for hard-coded secrets.",
+      "keyPoints": [
+        "Secret store with policies",
+        "Runtime injection",
+        "Placeholders only in repos",
+        "Secret scanning in CI"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Base64 in a Kubernetes Secret is encrypted.",
+          "why": "Base64 is an encoding, not protection."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What is AppRole?",
+          "a": "A Vault auth method where an application logs in with a role id and secret id and receives a token limited by policy."
+        }
+      ]
+    },
+    {
+      "id": "i6",
+      "level": 3,
+      "type": "scenario",
+      "question": "Design CI for container images that is safe to run on a shared build host.",
+      "hint": "Think about the Docker socket, tags and who can trigger builds.",
+      "answer": "Run lint and IaC scans first, build once, scan the image, and push only passing, uniquely tagged images. Avoid mounting the Docker socket (a read-only mount does not make the API read-only); use rootless or remote builders and isolate jobs. Pin base image versions, restrict who can register or trigger, and keep credentials in a secret store.",
+      "keyPoints": [
+        "Gates before push",
+        "Socket risk",
+        "Pinned tags",
+        "Isolation and access control",
+        "Credentials from a secret store"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Mount the socket read-only and it is safe.",
+          "why": "The API remains fully usable by anything that can reach the socket."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How do you handle a HIGH finding with no fix?",
+          "a": "Record an explicit, time-limited exception with an owner, or switch base image; do not silently lower the gate."
+        },
+        {
+          "q": "How do you make rollback easy?",
+          "a": "Keep immutable tags and redeploy the previous one."
+        }
+      ]
+    }
+  ],
+  "flashcards": [
+    {
+      "id": "f1",
+      "kind": "concept",
+      "front": "What does `./run.sh start iac` give you?",
+      "back": "The CLI containers for terraform, opentofu, ansible, kubectl and helm (profile `iac`, started with `core`)."
+    },
+    {
+      "id": "f2",
+      "kind": "concept",
+      "front": "Why does the lab's Terraform use access key `test`?",
+      "back": "It targets LocalStack, which accepts fake credentials; the provider skips real-AWS checks."
+    },
+    {
+      "id": "f3",
+      "kind": "definition",
+      "front": "Idempotent",
+      "back": "Applying the operation repeatedly gives the same end state as applying it once."
+    },
+    {
+      "id": "f4",
+      "kind": "concept",
+      "front": "How does the repo's Ansible reach containers?",
+      "back": "`ansible_connection=docker` with a `container_name`, not SSH."
+    },
+    {
+      "id": "f5",
+      "kind": "concept",
+      "front": "Kustomize in one line",
+      "back": "One shared base plus small overlays whose patches override only the fields they name."
+    },
+    {
+      "id": "f6",
+      "kind": "concept",
+      "front": "Command to preview a Helm install",
+      "back": "`helm install <name> ./chart --dry-run --debug`"
+    },
+    {
+      "id": "f7",
+      "kind": "concept",
+      "front": "Why not mount docker.sock even with :ro?",
+      "back": "The flag does not make the Docker API read-only; socket access is effectively host root."
+    },
+    {
+      "id": "f8",
+      "kind": "definition",
+      "front": "Dev-mode Vault",
+      "back": "A throwaway server (`server -dev`) with an in-memory store and a known root token; never for production."
+    },
+    {
+      "id": "f9",
+      "kind": "concept",
+      "front": "Where should Checkov and Hadolint run in a pipeline?",
+      "back": "Early, before the build, since they read files; Trivy runs after the build on the image."
+    },
+    {
+      "id": "f10",
+      "kind": "concept",
+      "front": "Does `kubectl apply -f dir/` recurse?",
+      "back": "No. Add `-R` to process subdirectories."
+    }
+  ]
+}

@@ -1,0 +1,1172 @@
+{
+  "id": "docker-lab-debugging-and-broken-scenarios",
+  "summary": "Practise a symptom-to-cause debugging loop on the repo's Docker lab: exit codes, logs, DNS, health checks and queues, with checks of the practice notes against the real Compose file.",
+  "minutes": 45,
+  "tags": [
+    "docker",
+    "debugging",
+    "troubleshooting",
+    "docker compose",
+    "dns",
+    "exit codes"
+  ],
+  "sources": [
+    {
+      "path": "Cloud-Learnings/docker/labs/linux-debugging/README.md",
+      "note": "Lab scope: logs, processes, network, filesystem (the task files are generic placeholders)"
+    },
+    {
+      "path": "Cloud-Learnings/docker/labs/broken-labs/README.md",
+      "note": "Broken environments lab overview"
+    },
+    {
+      "path": "Cloud-Learnings/docker/practice/broken-scenarios/broken-container/problem.md",
+      "note": "broken-container scenario: missing DATABASE_URL"
+    },
+    {
+      "path": "Cloud-Learnings/docker/practice/broken-scenarios/broken-dns/problem.md",
+      "note": "broken-dns scenario: db.internal versus container name"
+    },
+    {
+      "path": "Cloud-Learnings/docker/practice/broken-scenarios/broken-db/problem.md",
+      "note": "broken-db scenario: healthy container, failing endpoints"
+    },
+    {
+      "path": "Cloud-Learnings/docker/practice/broken-scenarios/broken-queue/problem.md",
+      "note": "broken-queue scenario: messages not draining"
+    },
+    {
+      "path": "Cloud-Learnings/docker/practice/broken-scenarios/broken-pipeline/problem.md",
+      "note": "Jenkinsfile bugs"
+    },
+    {
+      "path": "Cloud-Learnings/docker/practice/broken-scenarios/broken-kubernetes/problem.md",
+      "note": "Deployment manifest bugs"
+    },
+    {
+      "path": "Cloud-Learnings/docker/TROUBLESHOOTING.md",
+      "note": "Quick diagnosis, restarts, ports, memory, volumes"
+    },
+    {
+      "path": "Cloud-Learnings/docker/docker-compose.yml",
+      "note": "Real container names, networks and environment"
+    },
+    {
+      "path": "Cloud-Learnings/docker/run.sh",
+      "note": "Profile resolution and start command"
+    },
+    {
+      "path": "Cloud-Learnings/docker/apps/sample-api/app.py",
+      "note": "/health and /api/v1/items behaviour"
+    },
+    {
+      "path": "Cloud-Learnings/docker/apps/event-consumer/consumer.py",
+      "note": "Queue name, RABBITMQ_URL and retry logic"
+    },
+    {
+      "path": "Cloud-Learnings/docker/PORTS.md",
+      "note": "Port table"
+    },
+    {
+      "path": "Cloud-Learnings/docker/README.md",
+      "note": "Profiles and run.sh commands"
+    }
+  ],
+  "recap": {
+    "summary": "Debug from the outside in: state, logs, configuration, network, then change one thing and re-test. Exit codes, container names and what 'localhost' means inside a container explain most lab failures, and a green status badge is not proof that a dependency works.",
+    "keyPoints": [
+      "Loop: symptom, state (`docker ps -a`), logs, config (`env`), network (resolve from inside), fix one thing, re-test.",
+      "An uncaught KeyError for a missing env var exits with status 1; above 128 means killed by signal (137 = SIGKILL, 143 = SIGTERM).",
+      "Docker DNS on a user-defined network resolves container names and network aliases only.",
+      "Inside a container, `localhost` is the container itself; use the Compose service name instead.",
+      "Options such as `-e` must come before the image name in `docker run`.",
+      "In this lab containers are named `cloud-learnings-<service>` because Compose sets container_name.",
+      "sample-api `/health` always says healthy; the real signal is `dependencies.postgres`.",
+      "A queue that does not drain needs the consumer count and consumer logs, not just the depth."
+    ],
+    "definitions": [
+      {
+        "term": "Exit code",
+        "meaning": "The status a container's main process returns; 0 is success, above 128 means killed by signal (code - 128)."
+      },
+      {
+        "term": "Restart policy",
+        "meaning": "Docker setting deciding whether a stopped container is restarted; the default is `no`."
+      },
+      {
+        "term": "Network alias",
+        "meaning": "An extra DNS name for a container on one user-defined network."
+      },
+      {
+        "term": "Embedded DNS",
+        "meaning": "Docker's built-in resolver on user-defined networks, answering for container names and aliases."
+      },
+      {
+        "term": "Compose profile",
+        "meaning": "A label that lets `docker compose` start only a chosen subset of services."
+      }
+    ]
+  },
+  "sections": [
+    {
+      "id": "intro",
+      "kind": "intro",
+      "title": "Debugging containers: what this lab is",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Debugging a container is a loop: **observe a symptom, collect evidence, change one thing, re-test**. The repository's Docker lab environment gives you a safe place to practise it. It is one Compose project named `cloud-learnings-lab`, driven by `./run.sh`, with deliberately broken setups to diagnose.\n\nThe debugging material lives in four places: `labs/linux-debugging` (logs, processes, network, filesystem), `labs/broken-labs` (broken environments), seven write-ups in `practice/broken-scenarios/` (container, db, dns, kubernetes, pipeline, queue, terraform), and `TROUBLESHOOTING.md`."
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "text": "The two lab folders (`linux-debugging`, `broken-labs`) currently contain a short README plus generic placeholder checklists, so they teach little on their own. This lesson is built from the scenario write-ups, `TROUBLESHOOTING.md`, `docker-compose.yml` and the sample apps. Where a write-up disagrees with those files, a *Check the notes* callout says so. The repo may have been updated since this lesson was written, so re-check before relying on it.",
+          "title": "How to read this lesson"
+        }
+      ]
+    },
+    {
+      "id": "why",
+      "kind": "why",
+      "title": "Why practise on broken systems",
+      "level": "beginner",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "- **Real incidents start as a vague symptom** (\"it keeps restarting\", \"500 on every request\"), not as a root cause. Practising the path from symptom to cause is the skill.\n- **Most container failures are configuration, not code:** a missing environment variable, a name that does not resolve, a wrong port, a wrong credential.\n- **Status lights lie.** A container can be `running` and still be useless, as the database scenario below shows. You learn to read evidence, not badges.\n- **Interviews** ask \"walk me through debugging X\" far more often than they ask for command flags."
+        }
+      ]
+    },
+    {
+      "id": "lab-environment",
+      "kind": "concepts",
+      "title": "The lab environment you are debugging",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "`./run.sh` wraps `docker compose` with the project name `cloud-learnings-lab`. `./run.sh start <profile>` turns a friendly profile name into a list of Compose profiles; for example `data` becomes `core data`, so Traefik, the dashboard and the toolbox come up with the databases.\n\nEvery service sets an explicit `container_name`, so containers are called `cloud-learnings-<service>` (for example `cloud-learnings-postgres`), not the Compose default `<project>-<service>-1`."
+        },
+        {
+          "t": "code",
+          "lang": "bash",
+          "code": "./run.sh doctor     # Checks prerequisites, ports, memory, disk\n./run.sh status     # Shows container status\n./run.sh logs       # Shows all logs\n./run.sh validate   # Runs health checks against running services",
+          "caption": "The four quick-diagnosis commands from TROUBLESHOOTING.md",
+          "file": "Cloud-Learnings/docker/TROUBLESHOOTING.md"
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "text": "Several scenario notes use Compose-default names such as `cloud-learnings-lab-sample-api-1` and `cloud-learnings-lab-postgres-1`. In `docker-compose.yml` the real names are `cloud-learnings-sample-api` and `cloud-learnings-postgres`, so those commands fail with \"No such container\". Run `docker ps --format '{{.Names}}'` first and copy the names you actually see.",
+          "title": "Check the notes: container names"
+        },
+        {
+          "t": "md",
+          "text": "**The seven scenario write-ups** (from `practice/broken-scenarios/`):\n\n| Scenario | Needs | What is broken (per the note) |\n|---|---|---|\n| broken-container | Docker only | App needs `DATABASE_URL`, which is not provided |\n| broken-dns | Docker only | App resolves `db.internal`, the container is named `broken-db` |\n| broken-db | `data apps` | sample-api returns 500s on database endpoints |\n| broken-queue | `messaging apps` | Messages pile up; consumer shows as running |\n| broken-pipeline | `cicd` | Four bugs in a Jenkinsfile |\n| broken-kubernetes | local cluster | Three bugs in a Deployment manifest |\n| broken-terraform | `aws iac` | Three bugs in a Terraform config |"
+        }
+      ]
+    },
+    {
+      "id": "method",
+      "kind": "how",
+      "title": "A debugging loop that works every time",
+      "level": "beginner",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Work from the outside in. Each step narrows the problem and tells you which step to take next. Change **one** thing at a time and re-run the original symptom to confirm the fix; the commands for each step come in the next section."
+        },
+        {
+          "t": "stepper",
+          "title": "The loop, applied to a container",
+          "diagram": {
+            "direction": "LR",
+            "nodes": [
+              {
+                "id": "symptom",
+                "label": "Symptom",
+                "detail": "Write down the exact error text and how to reproduce it.",
+                "group": "start"
+              },
+              {
+                "id": "state",
+                "label": "State",
+                "detail": "Is it running, restarting or exited? What exit code and restart count?",
+                "group": "evidence"
+              },
+              {
+                "id": "logs",
+                "label": "Logs",
+                "detail": "The last lines before the failure usually name the cause.",
+                "group": "evidence"
+              },
+              {
+                "id": "config",
+                "label": "Config",
+                "detail": "Environment variables, ports, mounts and image the container really got.",
+                "group": "evidence"
+              },
+              {
+                "id": "network",
+                "label": "Network",
+                "detail": "Does the name resolve and does the port answer from inside the container?",
+                "group": "evidence"
+              },
+              {
+                "id": "fix",
+                "label": "Fix and verify",
+                "detail": "Change one thing, then re-test the original symptom.",
+                "group": "action"
+              }
+            ],
+            "edges": [
+              [
+                "symptom",
+                "state"
+              ],
+              [
+                "state",
+                "logs"
+              ],
+              [
+                "logs",
+                "config"
+              ],
+              [
+                "config",
+                "network"
+              ],
+              [
+                "network",
+                "fix"
+              ],
+              [
+                "fix",
+                "symptom",
+                "re-test"
+              ]
+            ]
+          },
+          "steps": [
+            {
+              "title": "Start from the symptom",
+              "text": "Reproduce it and copy the exact message. 'It is broken' cannot be debugged; `Name or service not known` can.",
+              "highlight": [
+                "symptom"
+              ]
+            },
+            {
+              "title": "Check state",
+              "text": "`docker ps -a` shows `Up`, `Restarting (1)` or `Exited (n)`. The number is the exit code and it already narrows the search.",
+              "highlight": [
+                "state"
+              ]
+            },
+            {
+              "title": "Read the logs",
+              "text": "`docker logs --tail=100 <container>`. A Python traceback or a 'connection refused' line is often the whole answer.",
+              "highlight": [
+                "logs"
+              ]
+            },
+            {
+              "title": "Inspect configuration",
+              "text": "Compare what the container received (`env`, ports, networks) with what the app expects.",
+              "highlight": [
+                "config"
+              ]
+            },
+            {
+              "title": "Test the network",
+              "text": "Resolve and connect from inside the container, because that is the vantage point of the failing app.",
+              "highlight": [
+                "network"
+              ]
+            },
+            {
+              "title": "Fix one thing and verify",
+              "text": "Apply a single change, then repeat the first step. If the symptom is gone, you are done; if it changed, you learned something.",
+              "highlight": [
+                "fix",
+                "symptom"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "read-container",
+      "kind": "concepts",
+      "title": "Reading a container: logs, processes, network, filesystem",
+      "level": "beginner",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The `linux-debugging` lab names four areas: logs, processes, network and filesystem. Commands marked *(repo)* appear in `TROUBLESHOOTING.md` or a scenario note; the rest are standard Docker CLI commands added for completeness. Container names are the real ones from `docker-compose.yml`."
+        },
+        {
+          "t": "tabs",
+          "tabs": [
+            {
+              "label": "Logs",
+              "blocks": [
+                {
+                  "t": "code",
+                  "lang": "bash",
+                  "code": "docker logs --tail=100 cloud-learnings-postgres        # (repo) last 100 lines\n./run.sh logs postgres                                  # (repo) follow one service\ndocker inspect --format '{{.State.Health.Status}}' cloud-learnings-postgres   # (repo) health state",
+                  "caption": "Start here: logs and health"
+                }
+              ]
+            },
+            {
+              "label": "Processes",
+              "blocks": [
+                {
+                  "t": "code",
+                  "lang": "bash",
+                  "code": "docker stats --no-stream                                # (repo) CPU and memory per container\ndocker top cloud-learnings-postgres                     # processes inside the container\ndocker inspect --format '{{.State.ExitCode}} {{.State.OOMKilled}}' cloud-learnings-postgres",
+                  "caption": "Is it using too much memory, and how did it last exit?"
+                }
+              ]
+            },
+            {
+              "label": "Network",
+              "blocks": [
+                {
+                  "t": "code",
+                  "lang": "bash",
+                  "code": "lsof -i :5432                                           # (repo) who owns a port on the host\ndocker port cloud-learnings-postgres                    # published ports of a container\ndocker network inspect cloud-learnings-data             # members of a network\ndocker exec cloud-learnings-sample-api nslookup postgres   # (repo form) resolve from inside",
+                  "caption": "Names resolve inside the container, so test from inside (the image must contain the tool)"
+                }
+              ]
+            },
+            {
+              "label": "Filesystem",
+              "blocks": [
+                {
+                  "t": "code",
+                  "lang": "bash",
+                  "code": "docker exec cloud-learnings-postgres ls -la /docker-entrypoint-initdb.d   # the mounted init scripts\ndocker diff cloud-learnings-postgres                    # files changed since the image\ndocker volume rm cloud-learnings-postgres-data          # (repo) reset one service's data",
+                  "caption": "What is mounted, what changed, and how to reset"
+                },
+                {
+                  "t": "callout",
+                  "tone": "warn",
+                  "text": "Remove a volume only after stopping the container that uses it; the repo's reset recipe is `docker stop`, then `docker volume rm`, then `./run.sh start data`."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "t": "md",
+          "text": "An **exit code** is the status the main process returns when it stops. Docker reports it as `Exited (n)`. Codes above 128 mean \"killed by signal (n - 128)\". The function below decodes them."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import signal\n\ndef explain_exit(code):\n    docker_run = {\n        125: \"docker run itself failed (daemon or flag problem)\",\n        126: \"command found but cannot be executed\",\n        127: \"command not found in the image\",\n    }\n    if code == 0:\n        return \"clean exit\"\n    if code in docker_run:\n        return docker_run[code]\n    if code > 128:\n        try:\n            return \"killed by %s (128+%d)\" % (signal.Signals(code - 128).name, code - 128)\n        except ValueError:\n            return \"status above 128 but not a known signal\"\n    return \"application exited with an error\"\n\nassert explain_exit(0) == \"clean exit\"\nassert explain_exit(1) == \"application exited with an error\"\nassert explain_exit(127).startswith(\"command not found\")\nassert explain_exit(137) == \"killed by SIGKILL (128+9)\"\nassert explain_exit(143) == \"killed by SIGTERM (128+15)\"\nassert explain_exit(255) == \"status above 128 but not a known signal\"\nprint(\"exit-code decoder ok\")",
+          "caption": "Decoding exit codes (125-127 are the documented docker run codes)"
+        },
+        {
+          "t": "callout",
+          "tone": "tip",
+          "text": "Exit code 137 is SIGKILL, which is often the kernel's out-of-memory killer but can also be `docker kill`. Confirm with `State.OOMKilled` before changing memory limits."
+        }
+      ]
+    },
+    {
+      "id": "example-container",
+      "kind": "example",
+      "title": "Worked example: the container that will not stay up",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "**Scenario (broken-container):** `docker ps` shows `Restarting (1) 3 seconds ago` for an image `myapp`. The note builds a small Python app that reads a required variable, and starts it without providing it."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import os\nimport sys\n\n# This app requires a required environment variable\nDB_URL = os.environ[\"DATABASE_URL\"]  # Will fail if not set\nprint(f\"Connecting to: {DB_URL}\")",
+          "caption": "The start of the app in the note (the rest is a sleep loop)",
+          "file": "Cloud-Learnings/docker/practice/broken-scenarios/broken-container/problem.md",
+          "run": false
+        },
+        {
+          "t": "code",
+          "lang": "bash",
+          "code": "docker ps -a | grep broken-app\ndocker logs broken-app\ndocker inspect broken-app | jq '.[0].State'",
+          "caption": "Diagnose (from the note)",
+          "file": "Cloud-Learnings/docker/practice/broken-scenarios/broken-container/problem.md"
+        },
+        {
+          "t": "md",
+          "text": "The log shows `KeyError: 'DATABASE_URL'`. An uncaught exception makes Python exit with status 1, which matches `Restarting (1)`. You can reproduce exactly that, without Docker, by running Python with an empty environment:"
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import subprocess, sys\n\nchild = 'import os\\nDB_URL = os.environ[\"DATABASE_URL\"]\\nprint(DB_URL)'\nresult = subprocess.run([sys.executable, \"-I\", \"-c\", child], env={}, capture_output=True, text=True)\nassert result.returncode == 1\nassert \"KeyError: 'DATABASE_URL'\" in result.stderr\nprint(\"exit status\", result.returncode, \"-\", result.stderr.strip().splitlines()[-1])",
+          "caption": "A missing required variable: traceback plus exit status 1"
+        },
+        {
+          "t": "reveal",
+          "prompt": "The note's fix passes DATABASE_URL=postgresql://labuser:labpassword123@localhost:5432/labdb. Would that URL work for a real app inside a container?",
+          "hint": "What does localhost mean inside a container?",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "No. Each container has its own network namespace, so `localhost` is the container itself, not your laptop and not the Postgres container. The demo app only prints the URL, so it stays up. In the lab's Compose file the real sample-api uses the service name: `postgresql://labuser:labpassword123@postgres:5432/labdb`."
+            }
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "text": "The note starts the container with plain `docker run -d`. Docker's default restart policy is `no`, so a crash would leave it as `Exited (1)` rather than `Restarting (1)`. Add `--restart=on-failure` (or `unless-stopped`, as the lab's Compose services use) to reproduce the restart loop the note describes. This follows Docker's documented defaults; I did not run Docker to confirm.",
+          "title": "Check the notes: the restart loop"
+        }
+      ]
+    },
+    {
+      "id": "example-dns",
+      "kind": "example",
+      "title": "Worked example: a name that does not resolve",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "**Scenario (broken-dns):** the app logs `Could not connect to database: Name or service not known` for `db.internal`. Both containers run on a user-defined network `broken-net`, and the database container is named `broken-db`.\n\nOn a user-defined network Docker's embedded DNS answers for **container names** and **network aliases**. It does not know the name `db.internal` unless you give it one."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "class Network:\n    \"\"\"Toy model of the name table Docker's embedded DNS keeps for one network.\"\"\"\n    def __init__(self, name):\n        self.name = name\n        self.names = {}\n\n    def connect(self, container, aliases=()):\n        self.names[container] = container\n        for alias in aliases:\n            self.names[alias] = container\n\n    def resolve(self, name):\n        if name not in self.names:\n            raise LookupError(\"Name or service not known: \" + name)\n        return self.names[name]\n\nnet = Network(\"broken-net\")\nnet.connect(\"broken-db\")\nnet.connect(\"broken-app\")\n\ntry:\n    net.resolve(\"db.internal\")\n    raise AssertionError(\"should not resolve yet\")\nexcept LookupError as exc:\n    assert \"db.internal\" in str(exc)\n\nassert net.resolve(\"broken-db\") == \"broken-db\"      # fix 1: use the real container name\nnet.connect(\"broken-db\", aliases=[\"db.internal\"])   # fix 2: add a network alias\nassert net.resolve(\"db.internal\") == \"broken-db\"\nprint(\"alias fix ok\")",
+          "caption": "Why db.internal fails and how an alias fixes it"
+        },
+        {
+          "t": "md",
+          "text": "The note offers three fixes: change the connection string to `broken-db`; add an alias with `docker network connect --alias`; or start the database with `--hostname db.internal`. The first two follow directly from how Docker DNS works. I have not verified that `--hostname` makes a name resolvable for *other* containers, so prefer the alias."
+        },
+        {
+          "t": "code",
+          "lang": "bash",
+          "code": "# Fix without recreating containers: re-attach with an alias\ndocker network disconnect broken-net broken-db\ndocker network connect --alias db.internal broken-net broken-db\ndocker exec broken-app nslookup db.internal",
+          "caption": "Alias fix. The disconnect first is a safe sequence: it briefly drops the container off this network."
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "text": "In the note's setup, `-e POSTGRES_PASSWORD=labpassword123` is written **after** the image name (`postgres:16-alpine -e ...`). Everything after the image is passed to the container as arguments, not parsed by Docker, so the variable is never set and the database container will not start as intended. Put options before the image: `docker run -d --name broken-db --network broken-net -e POSTGRES_PASSWORD=labpassword123 postgres:16-alpine`. Option 3 in the note repeats the same ordering.",
+          "title": "Check the notes: option order"
+        }
+      ]
+    },
+    {
+      "id": "example-compose",
+      "kind": "example",
+      "title": "Worked example: healthy but useless, and a queue that never drains",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "**broken-db:** sample-api answers `/health` with 200, yet database endpoints fail. The clue in the note (\"what does the response body say?\") is the lesson. In `apps/sample-api/app.py` the status is computed as `\"healthy\" if (db_ok or True) else \"degraded\"`, so it is **always** `healthy`. The truth is in the body: `dependencies.postgres` is `connected` or `unavailable`."
+        },
+        {
+          "t": "code",
+          "lang": "bash",
+          "code": "curl -s http://localhost:8000/health\n# {\"status\":\"healthy\", ..., \"dependencies\":{\"postgres\":\"unavailable\",\"redis\":\"connected\"}}   <- the field that matters\ndocker logs --tail 50 cloud-learnings-sample-api\ndocker exec cloud-learnings-sample-api env | grep -i db",
+          "caption": "Read the body, then the logs, then the environment (output shape shown as an illustration)"
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "text": "As read at the time of writing, the note's expectations do not match the code: the list endpoint is `/api/v1/items` (not `/items`); when no database pool exists it returns one mock item instead of a 500; the health body has no `database` key; and the manual check uses user `appuser` and database `appdb`, while the postgres service creates `labuser` and `labdb`. Also, the Compose file contains no injected DATABASE_URL bug, so you must create the fault yourself.",
+          "title": "Check the notes: broken-db"
+        },
+        {
+          "t": "md",
+          "text": "**broken-queue:** ten messages sit in `lab.orders` and the depth does not fall. Facts from the repo that narrow it down:\n\n- The consumer reads the fixed queue `lab.orders` and connects with the single variable **`RABBITMQ_URL`** (Compose sets `amqp://admin:adminpassword123@rabbitmq:5672/`), not host and port variables.\n- On a connection failure it logs a `Waiting for RabbitMQ` warning, retries with growing delays, gives up after about 60 seconds, and exits.\n- The RabbitMQ user is `admin` (set by `RABBITMQ_DEFAULT_USER`); the note's `guest:guest` curl credentials will not match."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "def diagnose(samples):\n    \"\"\"samples: (messages, consumers) pairs read a few seconds apart, oldest first.\"\"\"\n    first_messages = samples[0][0]\n    last_messages, last_consumers = samples[-1]\n    if last_messages == 0:\n        return \"empty\"\n    if last_consumers == 0:\n        return \"no consumer attached: check consumer logs and RABBITMQ_URL\"\n    if last_messages < first_messages:\n        return \"draining\"\n    return \"consumer attached but not making progress: check its logs for errors\"\n\nassert diagnose([(10, 0), (10, 0), (10, 0)]).startswith(\"no consumer attached\")\nassert diagnose([(10, 1), (6, 1), (2, 1)]) == \"draining\"\nassert diagnose([(10, 1), (10, 1)]).startswith(\"consumer attached but not\")\nassert diagnose([(3, 1), (0, 1)]) == \"empty\"\nprint(\"queue triage ok\")",
+          "caption": "Depth alone is not enough: pair it with the consumer count"
+        },
+        {
+          "t": "reveal",
+          "prompt": "Queue depth is stuck at 10 and `docker ps` shows the consumer as running. Which three things do you check, in order?",
+          "hint": "Start with what the consumer says about itself.",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "1. **Consumer logs** (`docker logs cloud-learnings-event-consumer`): look for `Consumer ready` versus repeated `Waiting for RabbitMQ`.\n2. **Consumers on the queue** (management UI at `localhost:15672`, or the `consumers` field of the queue in the management API): zero means it is not attached.\n3. **Its environment** (`docker exec ... env | grep RABBIT`): is `RABBITMQ_URL` pointing at `rabbitmq`, with the right user?"
+            }
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "text": "The note starts the stack with `./run.sh start messaging apps`. In `run.sh`, `start` passes only the first argument to `cmd_start`, so `apps` is ignored and no event-consumer is created. If you do not see a consumer container, start the profiles together with `docker compose --project-name cloud-learnings-lab --profile messaging --profile apps up -d` from the `docker/` directory.",
+          "title": "Check the notes: starting two profiles"
+        }
+      ]
+    },
+    {
+      "id": "mistakes",
+      "kind": "mistakes",
+      "title": "Common debugging mistakes",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The interactive list below covers five habits that waste time: removing the container before reading its logs, trusting a status badge, using `localhost` for service-to-service traffic, putting options after the image name, and copying commands without checking names against the running stack."
+        }
+      ]
+    },
+    {
+      "id": "best-practices",
+      "kind": "best-practices",
+      "title": "Habits that make debugging faster",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "- Put every Docker option **before** the image name, and give containers explicit names so commands in notes and runbooks stay valid.\n- Pair every status check with a body check: a 200 or `running` is a starting point, not a verdict.\n- Test from the vantage point of the failing app: resolve names and open ports **from inside** the container.\n- Change one thing at a time, and write down what the logs said before and after.\n- Check a note's commands against the real Compose file before trusting them; this lesson found several mismatches.\n- Next steps: the cloud troubleshooting playbook applies the same loop to managed services, and the networking, data and messaging lab covers the services these scenarios depend on."
+        }
+      ]
+    },
+    {
+      "id": "advanced",
+      "kind": "advanced",
+      "title": "Going deeper",
+      "level": "advanced",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "expand",
+          "title": "Memory, OOM and port conflicts (from TROUBLESHOOTING.md)",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "- **OOMKilled:** Docker Desktop has a default memory limit. The repo recommends at least 8 GB for heavy profiles (Docker Desktop, Settings, Resources). Check usage with `./run.sh resources` or `docker stats --no-stream`.\n- **Port already allocated:** `lsof -i :5432` finds the owner. Either stop it or change the port in `.env` (for example `POSTGRES_PORT=5433`), then `./run.sh stop && ./run.sh start <profile>`.\n- **Starting everything:** the repo's guide is 4 GB for `core` only, 6 GB for core plus one profile, 8 GB for core, cloud and data, 12 GB for core, observability and security, and 16 GB or more for all."
+            }
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "The pipeline and Kubernetes scenarios",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "**broken-pipeline** lists four Jenkinsfile bugs: `pytest` is not installed, the `docker` CLI is absent from the `python:3.12-slim` agent, pushing to an HTTP registry needs `insecure-registries` in the daemon configuration, and `archiveArtifacts` with `allowEmptyArchive: false` fails when no XML exists.\n\n**broken-kubernetes** lists three manifest bugs: a missing Secret referenced by `secretKeyRef`, a readiness probe on a path nginx does not serve, and a very small memory limit."
+            },
+            {
+              "t": "callout",
+              "tone": "warn",
+              "text": "Details to double-check in those notes: the pipeline note sends you to Gitea at `localhost:3000`, but in `PORTS.md` and Compose port 3000 is the Homepage dashboard and Gitea is on `3002`. In the Kubernetes note a Pod whose Secret does not exist is normally reported as `CreateContainerConfigError`, not `CrashLoopBackOff` (Kubernetes behaviour, not run here). Both notes tell you to apply or copy a manifest or `.tf` file that is not in the repo; the directory holds only `problem.md`.",
+              "title": "Check the notes"
+            }
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "A fault you can create yourself: a password that changed after first start",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "The official Postgres image applies `POSTGRES_PASSWORD` only when it initialises an **empty** data directory. In this lab the data lives in the named volume `cloud-learnings-postgres-data`. If you change `POSTGRES_PASSWORD` in `.env` after the first start, the app is handed the new password but the database keeps the old one, producing `password authentication failed`.\n\nTo practise: start `data apps`, change the password, `docker compose ... up -d`, read the sample-api logs, then fix it by restoring the old value or resetting the volume as described in `TROUBLESHOOTING.md`."
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "mistakes": [
+    {
+      "id": "m1",
+      "title": "Removing the container before reading its logs",
+      "wrong": "The container keeps dying, so remove it and start again.",
+      "why": "Logs belong to the container, so `docker rm` throws away the only evidence of why it failed.",
+      "fix": "Read `docker logs` and the exit code first; remove and recreate only after you know the cause."
+    },
+    {
+      "id": "m2",
+      "title": "Trusting a status badge",
+      "wrong": "`running` or an HTTP 200 from /health means the dependencies work.",
+      "why": "sample-api returns `healthy` whatever the database state; the `dependencies` object holds the real answer.",
+      "fix": "Read the response body, logs and dependency fields, and test the dependency directly."
+    },
+    {
+      "id": "m3",
+      "title": "Using localhost between containers",
+      "wrong": "Point DATABASE_URL at localhost:5432 because it works from my laptop.",
+      "why": "Inside a container, localhost is that container; the database is a different container with its own address.",
+      "fix": "Use the service name on a shared network, for example `postgres:5432`."
+    },
+    {
+      "id": "m4",
+      "title": "Putting options after the image name",
+      "wrong": "`docker run ... postgres:16-alpine -e POSTGRES_PASSWORD=x` sets the variable.",
+      "why": "Everything after the image is passed to the container as arguments, so the variable is never set.",
+      "fix": "Write all Docker options first, then the image, then the command."
+    },
+    {
+      "id": "m5",
+      "title": "Copying names from a note without checking",
+      "wrong": "Run `docker logs cloud-learnings-lab-sample-api-1` exactly as written.",
+      "why": "Explicit container_name values in Compose replace the default project-service-index names.",
+      "fix": "List real names with `docker ps --format '{{.Names}}'` and check the Compose file."
+    }
+  ],
+  "quiz": [
+    {
+      "id": "q1",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "A Python app does `DB_URL = os.environ[\"DATABASE_URL\"]` and the variable is not set. What happens?",
+      "options": [
+        "Python uses an empty string and keeps running",
+        "Python raises KeyError, the process exits with status 1 and the container stops",
+        "The container exits with status 0 after printing a warning",
+        "Docker injects the variable from the host environment"
+      ],
+      "answer": 1,
+      "explain": "Indexing os.environ with a missing key raises an uncaught KeyError, and Python exits with status 1. That is why the note's container shows Restarting (1).",
+      "wrong": {
+        "0": "os.environ[...] raises KeyError; only os.environ.get returns a default.",
+        "2": "An uncaught exception gives a non-zero status.",
+        "3": "Docker never copies host environment variables into a container unless you pass them."
+      },
+      "hint": "Indexing versus .get()."
+    },
+    {
+      "id": "q2",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "On a user-defined Docker network, any hostname you choose, such as db.internal, resolves to a container once both are attached to the network.",
+      "answer": false,
+      "explain": "Embedded DNS answers for container names and network aliases. A made-up name needs an alias.",
+      "hint": "What names does the embedded DNS know about?"
+    },
+    {
+      "id": "q3",
+      "type": "mcq",
+      "kind": "debug",
+      "difficulty": 2,
+      "prompt": "This command is meant to start Postgres with a password. What is wrong with it?",
+      "code": {
+        "lang": "bash",
+        "code": "docker run -d --name broken-db --network broken-net postgres:16-alpine -e POSTGRES_PASSWORD=labpassword123"
+      },
+      "options": [
+        "--network must come after the image name",
+        "POSTGRES_PASSWORD is not a valid variable for the postgres image",
+        "-d cannot be combined with --name",
+        "-e is placed after the image name, so it is passed to the container as an argument instead of setting the variable"
+      ],
+      "answer": 3,
+      "explain": "docker run takes options first, then IMAGE, then the command and its arguments. The -e after the image never reaches Docker.",
+      "wrong": {
+        "0": "Options such as --network come before the image.",
+        "1": "POSTGRES_PASSWORD is the documented variable of the official image.",
+        "2": "-d and --name are routinely used together."
+      },
+      "hint": "Where do docker run options have to appear?"
+    },
+    {
+      "id": "q4",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 2,
+      "prompt": "Ten messages are stuck in the RabbitMQ queue lab.orders, the depth is not falling, `docker ps` shows the consumer as running, and the queue's consumer count is 0. What is the most likely cause?",
+      "options": [
+        "The consumer is not attached to the queue, for example its connection setting is wrong or it is still retrying",
+        "The binding from lab.events to lab.orders is missing",
+        "The messages' TTL expired",
+        "RabbitMQ has run out of memory and discards messages"
+      ],
+      "answer": 0,
+      "explain": "Zero consumers means nothing is reading the queue. Check the consumer logs and RABBITMQ_URL.",
+      "wrong": {
+        "1": "Messages are in the queue, so they were routed there.",
+        "2": "The TTL on lab.orders is 24 hours, and expired messages would leave the queue, not sit in it.",
+        "3": "There is no evidence of that, and a memory alarm blocks publishers rather than silently dropping queued messages."
+      },
+      "hint": "Which number in the scenario points at the consumer?"
+    },
+    {
+      "id": "q5",
+      "type": "multi",
+      "kind": "scenario",
+      "difficulty": 2,
+      "prompt": "The app on network broken-net looks up db.internal, but the database container is named broken-db. Which changes make the lookup succeed? Select all that apply.",
+      "options": [
+        "Change the connection string to use broken-db",
+        "Attach the database to broken-net with the alias db.internal",
+        "Add db.internal to /etc/hosts on your laptop",
+        "Publish port 5432 to the host with -p 5432:5432"
+      ],
+      "answer": [
+        0,
+        1
+      ],
+      "explain": "Docker's DNS resolves container names and aliases on the shared network.",
+      "wrong": {
+        "2": "A container does not read the host's /etc/hosts.",
+        "3": "Published ports affect access from the host; they do not create DNS names between containers."
+      },
+      "hint": "Which changes affect the DNS data containers see?"
+    },
+    {
+      "id": "q6",
+      "type": "tf",
+      "kind": "scenario",
+      "difficulty": 2,
+      "prompt": "If sample-api's /health returns HTTP 200, you can conclude the database connection works.",
+      "answer": false,
+      "explain": "The handler sets status to healthy regardless of the database; check dependencies.postgres in the body.",
+      "hint": "Read the body, not only the status code."
+    },
+    {
+      "id": "q7",
+      "type": "short",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "In the lab's Compose file the services set container_name. What is the container name of the PostgreSQL service?",
+      "accept": [
+        "cloud-learnings-postgres"
+      ],
+      "modelAnswer": "cloud-learnings-postgres",
+      "explain": "Each service is named cloud-learnings-<service>, so Postgres is cloud-learnings-postgres.",
+      "hint": "Prefix plus service name."
+    },
+    {
+      "id": "q8",
+      "type": "mcq",
+      "kind": "code",
+      "difficulty": 3,
+      "prompt": "A container exits with status 137. What does this snippet print, and what does it tell you?",
+      "code": {
+        "lang": "python",
+        "code": "import signal\nprint(signal.Signals(137 - 128).name)"
+      },
+      "options": [
+        "SIGTERM: a graceful stop was requested",
+        "SIGINT: the user pressed Ctrl-C",
+        "SIGKILL: the process was killed, often by the out-of-memory killer, so check State.OOMKilled",
+        "SIGHUP: the terminal closed"
+      ],
+      "answer": 2,
+      "explain": "137 is 128 plus 9, and signal 9 is SIGKILL.",
+      "wrong": {
+        "0": "SIGTERM is 15, giving exit status 143.",
+        "1": "SIGINT is 2, giving 130.",
+        "3": "SIGHUP is 1, giving 129."
+      },
+      "hint": "Subtract 128 and look up the signal number."
+    },
+    {
+      "id": "q9",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 3,
+      "prompt": "sample-api is configured with DATABASE_URL=postgresql://labuser:labpassword123@localhost:5432/labdb and logs connection refused, although the Postgres container is healthy. Why?",
+      "options": [
+        "Postgres only accepts connections from the host machine",
+        "Inside the sample-api container localhost is the container itself; it should use the service name postgres on a shared network",
+        "Port 5432 is reserved by Docker and cannot be used",
+        "The password must be URL-encoded"
+      ],
+      "answer": 1,
+      "explain": "Containers have their own network namespace. Compose passes @postgres:5432 for this reason.",
+      "wrong": {
+        "0": "Containers on the same network connect by service name.",
+        "2": "Docker does not reserve 5432.",
+        "3": "labpassword123 contains no characters that need encoding."
+      },
+      "hint": "What does localhost refer to inside a container?"
+    }
+  ],
+  "exercises": [
+    {
+      "id": "e1",
+      "title": "Pick the first command",
+      "difficulty": 1,
+      "kind": "concept",
+      "objective": "Match common symptoms to the first diagnostic command.",
+      "concepts": [
+        "docker logs",
+        "docker ps",
+        "port conflicts"
+      ],
+      "statement": "For each symptom name the first command you would run and what you hope to learn.\n\n1. `docker ps` shows `Restarting (1) 3 seconds ago`.\n2. sample-api returns 500 but its container is healthy.\n3. `Bind for 0.0.0.0:5432 failed: port is already allocated`.\n4. After `docker run -d`, the container is gone from `docker ps`.",
+      "hints": [
+        "Which command shows why a process stopped?",
+        "Port errors need a tool that shows who holds the port on the host.",
+        "A stopped container is hidden from plain docker ps."
+      ],
+      "expected": "1 and 2 start with logs, 3 with a port lookup, 4 with listing all containers.",
+      "checklist": [
+        "Each symptom has a command",
+        "You said what evidence the command gives",
+        "You used the lab's container naming"
+      ],
+      "solution": [
+        {
+          "t": "md",
+          "text": "1. `docker logs --tail=100 <container>`, then `docker inspect` for the exit code; expect a traceback.\n2. `docker logs --tail 50 cloud-learnings-sample-api`, then `docker exec cloud-learnings-sample-api env | grep -i db`.\n3. `lsof -i :5432` to find the owner; stop it or set `POSTGRES_PORT=5433` in `.env` and restart.\n4. `docker ps -a` to see `Exited (n)`, then `docker logs <container>`."
+        }
+      ],
+      "explanation": "Each command answers the next question in the loop: what state is it in, and why. These are the commands in TROUBLESHOOTING.md and the scenario notes.",
+      "extra": "Add a second command for each symptom if the first is inconclusive."
+    },
+    {
+      "id": "e2",
+      "title": "Repair the broken DNS setup",
+      "difficulty": 2,
+      "kind": "debug",
+      "objective": "Find two problems in the broken-dns setup and fix the name resolution without recreating the database.",
+      "concepts": [
+        "docker run option order",
+        "network alias",
+        "embedded DNS"
+      ],
+      "statement": "The setup below is adapted from the broken-dns note. Find what is wrong with the `broken-db` command, and write the commands that make `db.internal` resolvable from `broken-app`.",
+      "starter": {
+        "lang": "bash",
+        "code": "docker network create broken-net\ndocker run -d --name broken-db --network broken-net postgres:16-alpine -e POSTGRES_PASSWORD=labpassword123\ndocker run -d --name broken-app --network broken-net alpine \\\n  sh -c \"while true; do nslookup db.internal; sleep 5; done\""
+      },
+      "hints": [
+        "Look at where -e sits relative to the image name.",
+        "Docker DNS knows container names and aliases.",
+        "An alias is attached when a container joins a network."
+      ],
+      "expected": "The database gets its variable; `nslookup db.internal` inside broken-app returns the database's address.",
+      "checklist": [
+        "-e is before the image name",
+        "An alias db.internal is added for broken-db",
+        "You verify with nslookup from inside broken-app",
+        "You clean up the containers and network"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "bash",
+          "code": "docker network create broken-net\ndocker run -d --name broken-db --network broken-net \\\n  -e POSTGRES_PASSWORD=labpassword123 postgres:16-alpine\ndocker run -d --name broken-app --network broken-net alpine \\\n  sh -c \"while true; do nslookup db.internal; sleep 5; done\"\n\ndocker network disconnect broken-net broken-db\ndocker network connect --alias db.internal broken-net broken-db\ndocker exec broken-app nslookup db.internal\n\ndocker stop broken-app broken-db && docker rm broken-app broken-db\ndocker network rm broken-net"
+        }
+      ],
+      "explanation": "The first bug is option order. The second is that db.internal is not a name Docker knows; an alias adds it. Changing the application's connection string to broken-db is an equally valid fix.",
+      "extra": "Fix it a third way by changing the connection string, and note which fix needs no change to the network."
+    },
+    {
+      "id": "e3",
+      "title": "Write a runbook for a queue that does not drain",
+      "difficulty": 3,
+      "kind": "scenario",
+      "objective": "Turn the broken-queue symptoms into an ordered runbook with the evidence each step gives.",
+      "concepts": [
+        "RabbitMQ consumers",
+        "RABBITMQ_URL",
+        "container logs"
+      ],
+      "statement": "Ten messages are stuck in `lab.orders`, and the consumer container shows as running. Write a five-step runbook. For each step give the command or page, the evidence that would point at the cause, and the fix that follows. Use the real container names and the facts about the consumer from the lesson.",
+      "hints": [
+        "Start with logs and the consumer count.",
+        "Check how the consumer finds RabbitMQ.",
+        "The fix must not lose messages."
+      ],
+      "expected": "Steps cover logs, consumer count, environment, connectivity from the consumer, and a no-message-loss fix.",
+      "checklist": [
+        "Logs come first",
+        "The consumer count is checked",
+        "RABBITMQ_URL is inspected",
+        "The fix is an environment or configuration change"
+      ],
+      "solution": [
+        {
+          "t": "md",
+          "text": "1. `docker logs --tail 30 cloud-learnings-event-consumer`: `Consumer ready` is good; repeated `Waiting for RabbitMQ` means it cannot connect.\n2. Management UI (`localhost:15672`, user `admin`) or the queue's `consumers` field: 0 means no consumer attached.\n3. `docker exec cloud-learnings-event-consumer env | grep RABBIT`: `RABBITMQ_URL` should use host `rabbitmq` and the admin credentials.\n4. Check both containers share a network: `docker network inspect cloud-learnings-private`.\n5. Fix the environment (override `RABBITMQ_URL` in Compose or `.env`) and recreate only the consumer; queued messages stay in the durable queue."
+        }
+      ],
+      "explanation": "The runbook goes from the consumer's own account of itself to the shared network and finally the configuration, never touching the queue contents, so nothing is lost.",
+      "extra": "Add a step that explains what happens to the 10 messages if the consumer rejects one with requeue disabled."
+    },
+    {
+      "id": "e4",
+      "title": "Classify a container from its inspect data",
+      "difficulty": 3,
+      "kind": "implementation",
+      "objective": "Encode the lesson's triage rules as a small function.",
+      "concepts": [
+        "exit codes",
+        "restart count",
+        "OOMKilled"
+      ],
+      "statement": "Write `classify(status, exit_code, restart_count, oom_killed)` returning one of: `healthy`, `oom`, `command-not-found`, `not-executable`, `docker-run-failed`, `sigkill`, `sigterm`, `exited-cleanly`, `crash-loop`, `app-error`. Check OOM first, then a running status, then the special exit codes.",
+      "starter": {
+        "lang": "python",
+        "code": "def classify(status, exit_code, restart_count, oom_killed):\n    # status is 'running', 'restarting' or 'exited'\n    raise NotImplementedError\n"
+      },
+      "hints": [
+        "Order the checks: oom, then running, then exit code.",
+        "Use a dict for 125, 126, 127, 137, 143.",
+        "crash-loop is restarting or three or more restarts."
+      ],
+      "expected": "All the asserts in the solution pass.",
+      "checklist": [
+        "OOM is checked before the exit code",
+        "Special codes map correctly",
+        "A fallback separates crash-loop from app-error"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "def classify(status, exit_code, restart_count, oom_killed):\n    special = {\n        125: \"docker-run-failed\",\n        126: \"not-executable\",\n        127: \"command-not-found\",\n        137: \"sigkill\",\n        143: \"sigterm\",\n    }\n    if oom_killed:\n        return \"oom\"\n    if status == \"running\":\n        return \"healthy\"\n    if exit_code in special:\n        return special[exit_code]\n    if exit_code == 0:\n        return \"exited-cleanly\"\n    if status == \"restarting\" or restart_count >= 3:\n        return \"crash-loop\"\n    return \"app-error\"\n\nassert classify(\"running\", 0, 0, False) == \"healthy\"\nassert classify(\"exited\", 137, 0, True) == \"oom\"\nassert classify(\"exited\", 137, 0, False) == \"sigkill\"\nassert classify(\"exited\", 127, 0, False) == \"command-not-found\"\nassert classify(\"exited\", 0, 0, False) == \"exited-cleanly\"\nassert classify(\"restarting\", 1, 5, False) == \"crash-loop\"\nassert classify(\"exited\", 1, 0, False) == \"app-error\"\nprint(\"classify ok\")"
+        }
+      ],
+      "explanation": "OOM must be checked first because a kernel kill also appears as exit 137. A running container with an old restart count is treated as healthy here; real tooling would also check health status.",
+      "extra": "Add a `health` argument and return `unhealthy` for running containers whose health check fails."
+    }
+  ],
+  "interview": [
+    {
+      "id": "i1",
+      "level": 1,
+      "type": "debugging",
+      "question": "A container keeps restarting. How do you find out why?",
+      "hint": "State, logs, then configuration.",
+      "answer": "Start with `docker ps -a` for the status and restart count, then `docker logs --tail=100 <container>` for the last output before it died. `docker inspect` gives the exit code and whether it was OOM-killed. Typical causes in the lab: a missing environment variable, a port conflict, too little memory, a missing config file. Change one thing and re-test.",
+      "keyPoints": [
+        "Check state and exit code first",
+        "Read the last lines of the logs",
+        "Inspect environment and mounts",
+        "Common causes: env var, port, memory, config",
+        "Change one thing at a time"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Delete and recreate it.",
+          "why": "That destroys the logs and fixes nothing if the cause is configuration."
+        }
+      ],
+      "followups": [
+        {
+          "q": "The logs are empty. What next?",
+          "a": "The process may fail before logging, so check the exit code (126/127 mean the command could not run), the image entrypoint and the mounted files."
+        }
+      ]
+    },
+    {
+      "id": "i2",
+      "level": 1,
+      "type": "conceptual",
+      "question": "How do two containers find each other by name, and why does localhost not work?",
+      "hint": "Think about network namespaces and Docker's DNS.",
+      "answer": "On a user-defined network Docker runs an embedded DNS that resolves container names and network aliases for containers attached to that network. Each container has its own network namespace, so localhost inside one is itself. In Compose you use the service name, for example `postgres:5432`, and the two services must share a network.",
+      "keyPoints": [
+        "User-defined networks have embedded DNS",
+        "Names and aliases are resolvable, not arbitrary hostnames",
+        "localhost is the container itself",
+        "Both containers must share a network"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Publish the port and use localhost.",
+          "why": "Published ports are for the host; between containers localhost still refers to itself."
+        }
+      ],
+      "followups": [
+        {
+          "q": "The name does not resolve. What do you check?",
+          "a": "That both containers are attached to the same network (`docker network inspect`), and that the name is the service name or an alias rather than an invented hostname."
+        }
+      ]
+    },
+    {
+      "id": "i3",
+      "level": 2,
+      "type": "debugging",
+      "question": "An API returns 500 on database endpoints, but its health endpoint returns 200. How do you proceed?",
+      "hint": "What does the health body say?",
+      "answer": "A 200 status does not prove dependencies work. Read the body for dependency fields, then the logs for the real error, then compare the environment (DATABASE_URL: host, user, password, database) with what the database actually has. Test the connection and DNS from inside the API container. In the lab, sample-api reports `healthy` regardless and exposes `dependencies.postgres`.",
+      "keyPoints": [
+        "Do not trust the status code alone",
+        "Read body and logs",
+        "Compare DATABASE_URL with the database's real settings",
+        "Test DNS and connectivity from inside the container"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Restart the database.",
+          "why": "The scenario forbids it and it hides a configuration fault."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How should a health endpoint be designed?",
+          "a": "Separate liveness (process is up) from readiness (dependencies reachable) and return a failing status when a required dependency is down."
+        }
+      ]
+    },
+    {
+      "id": "i4",
+      "level": 2,
+      "type": "scenario",
+      "question": "Messages pile up in a queue while the consumer container shows as running. What do you check?",
+      "hint": "Consumer count and its own logs.",
+      "answer": "Check the consumer's logs, the number of consumers attached to the queue, and the consumer's connection settings. In the lab it connects through `RABBITMQ_URL` to the fixed queue `lab.orders` and gives up after about 60 seconds of failed connects. Fix the configuration and recreate only the consumer; the durable queue keeps the messages.",
+      "keyPoints": [
+        "Logs of the consumer",
+        "Consumers on the queue",
+        "Connection settings",
+        "Queue name matches",
+        "Fix without losing messages"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Purge the queue.",
+          "why": "That loses the messages, which the scenario forbids."
+        }
+      ],
+      "followups": [
+        {
+          "q": "A message always fails to parse. What should the consumer do?",
+          "a": "Reject it without requeue so it dead-letters; requeueing a poison message makes it loop forever. The lab's consumer does this for invalid JSON."
+        }
+      ]
+    },
+    {
+      "id": "i5",
+      "level": 3,
+      "type": "conceptual",
+      "question": "What do exit codes 1, 127, 137 and 143 tell you?",
+      "hint": "Signals add 128.",
+      "answer": "1 is a generic application error. 127 means the command was not found in the image (125 is a docker run failure, 126 a command that cannot be executed). Above 128 means killed by signal (code - 128): 137 is SIGKILL, often the OOM killer, so check `State.OOMKilled`; 143 is SIGTERM, a normal stop request.",
+      "keyPoints": [
+        "1 is an app error",
+        "125-127 are docker run and command problems",
+        "Above 128 is signal plus 128",
+        "137 is SIGKILL, check OOMKilled",
+        "143 is SIGTERM"
+      ],
+      "commonWrong": [
+        {
+          "answer": "137 always means out of memory.",
+          "why": "docker kill also sends SIGKILL; confirm with OOMKilled."
+        }
+      ],
+      "followups": [
+        {
+          "q": "Why does docker stop sometimes give 137?",
+          "a": "It sends SIGTERM, waits for the grace period and then SIGKILL; a process that ignores SIGTERM ends with 137."
+        }
+      ]
+    },
+    {
+      "id": "i6",
+      "level": 3,
+      "type": "scenario",
+      "question": "You changed the database password in the environment file and restarted, yet authentication still fails with the new password. Why?",
+      "hint": "When does the database image apply the password?",
+      "answer": "The official Postgres image applies POSTGRES_PASSWORD only when it initialises an empty data directory. The data volume already holds a database with the old password, so the new value is ignored. Restore the old value, change the password in SQL with ALTER USER, or reset the volume if the data is disposable (in the lab: stop the container, remove its named volume, start again).",
+      "keyPoints": [
+        "Init variables apply on first start only",
+        "State lives in the volume",
+        "Options: revert, ALTER USER, or reset the volume",
+        "Resetting destroys data"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Rebuild the image.",
+          "why": "The password is not baked into the image; it lives in the data volume."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How is this avoided in production?",
+          "a": "Use a secret manager and change credentials in the database itself, with application rollout coordinated."
+        }
+      ]
+    }
+  ],
+  "flashcards": [
+    {
+      "id": "f1",
+      "kind": "concept",
+      "front": "What does `Restarting (1)` tell you?",
+      "back": "The container's process exited with status 1 and a restart policy is bringing it back. Read `docker logs` for the cause."
+    },
+    {
+      "id": "f2",
+      "kind": "definition",
+      "front": "Exit code 137",
+      "back": "128 + 9: killed by SIGKILL, often the out-of-memory killer. Check `State.OOMKilled`."
+    },
+    {
+      "id": "f3",
+      "kind": "definition",
+      "front": "Exit code 143",
+      "back": "128 + 15: SIGTERM, a normal stop request."
+    },
+    {
+      "id": "f4",
+      "kind": "concept",
+      "front": "What does Docker's embedded DNS resolve?",
+      "back": "Container names and network aliases on a user-defined network, not arbitrary hostnames."
+    },
+    {
+      "id": "f5",
+      "kind": "concept",
+      "front": "How do you give a running container an extra DNS name?",
+      "back": "Attach it to the network with an alias: `docker network connect --alias NAME NETWORK CONTAINER`."
+    },
+    {
+      "id": "f6",
+      "kind": "concept",
+      "front": "Why is `localhost:5432` wrong inside sample-api?",
+      "back": "localhost is the container itself. Use the service name, `postgres:5432`."
+    },
+    {
+      "id": "f7",
+      "kind": "concept",
+      "front": "What are the lab's container names?",
+      "back": "`cloud-learnings-<service>`, for example `cloud-learnings-postgres`, because Compose sets container_name."
+    },
+    {
+      "id": "f8",
+      "kind": "concept",
+      "front": "Where must `-e` go in `docker run`?",
+      "back": "Before the image name. Anything after the image is passed to the container as arguments."
+    },
+    {
+      "id": "f9",
+      "kind": "concept",
+      "front": "Why is sample-api `/health` misleading?",
+      "back": "It always returns `healthy`; read `dependencies.postgres` for the real database state."
+    },
+    {
+      "id": "f10",
+      "kind": "concept",
+      "front": "How do you free a port that is already allocated?",
+      "back": "Find the owner with `lsof -i :PORT`, stop it, or change the port in `.env` and restart."
+    }
+  ]
+}

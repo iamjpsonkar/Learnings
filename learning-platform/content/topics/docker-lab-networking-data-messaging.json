@@ -1,0 +1,1566 @@
+{
+  "id": "docker-lab-networking-data-messaging",
+  "summary": "Use the Docker lab's networks, PostgreSQL, MySQL, MongoDB, Redis, RabbitMQ, Redpanda and MinIO: who can reach whom, host versus container addresses, dead letters, and S3-style storage.",
+  "minutes": 55,
+  "tags": [
+    "docker",
+    "networking",
+    "databases",
+    "rabbitmq",
+    "kafka",
+    "redis",
+    "minio",
+    "object storage"
+  ],
+  "sources": [
+    {
+      "path": "Cloud-Learnings/docker/labs/docker-networking/README.md",
+      "note": "Lab scope (the task files are generic placeholders)"
+    },
+    {
+      "path": "Cloud-Learnings/docker/labs/databases/README.md",
+      "note": "Objectives, service URLs and credentials"
+    },
+    {
+      "path": "Cloud-Learnings/docker/labs/databases/commands.md",
+      "note": "Connection and CRUD commands for the four databases"
+    },
+    {
+      "path": "Cloud-Learnings/docker/labs/databases/solution.md",
+      "note": "Transaction, EXPLAIN, aggregation and pub/sub examples"
+    },
+    {
+      "path": "Cloud-Learnings/docker/labs/databases/troubleshooting.md",
+      "note": "Authentication errors"
+    },
+    {
+      "path": "Cloud-Learnings/docker/labs/messaging/README.md",
+      "note": "RabbitMQ and Redpanda lab scope"
+    },
+    {
+      "path": "Cloud-Learnings/docker/labs/minio-object-storage/README.md",
+      "note": "MinIO lab scope and profile"
+    },
+    {
+      "path": "Cloud-Learnings/docker/LABS.md",
+      "note": "MinIO task list"
+    },
+    {
+      "path": "Cloud-Learnings/docker/PORTS.md",
+      "note": "Host ports and credentials"
+    },
+    {
+      "path": "Cloud-Learnings/docker/docker-compose.yml",
+      "note": "Networks, service names, ports, listeners, environment"
+    },
+    {
+      "path": "Cloud-Learnings/docker/ARCHITECTURE.md",
+      "note": "Network layout overview"
+    },
+    {
+      "path": "Cloud-Learnings/docker/configs/rabbitmq/definitions.json",
+      "note": "RabbitMQ exchanges, queues and bindings"
+    },
+    {
+      "path": "Cloud-Learnings/docker/configs/postgres/init/01-init.sql",
+      "note": "Seed schema and indexes"
+    },
+    {
+      "path": "Cloud-Learnings/docker/apps/event-consumer/consumer.py",
+      "note": "Ack, nack and prefetch behaviour"
+    },
+    {
+      "path": "Cloud-Learnings/docker/apps/event-producer/producer.py",
+      "note": "Publishing to lab.events"
+    }
+  ],
+  "recap": {
+    "summary": "Containers reach each other by service name on a shared network, and you reach them from the host through published ports. The lab provides four databases, a RabbitMQ topology with a dead-letter path, a Kafka-compatible Redpanda broker and S3-compatible MinIO.",
+    "keyPoints": [
+      "Two containers resolve each other by name only if they share a network; internal networks have no outside connectivity.",
+      "Host address is localhost plus the published port; container address is the service name plus the container port.",
+      "Redpanda advertises two listeners: `redpanda:9093` inside the network and `localhost:9092` for the host.",
+      "RabbitMQ topic bindings: `*` is exactly one word, `#` is zero or more; `order.*` routes to `lab.orders`.",
+      "Reject with requeue=False to dead-letter an unprocessable message; requeue=True loops forever.",
+      "A queue deletes a message after ack; a log keeps it and each group tracks an offset.",
+      "MinIO's S3 API is on host port 9001 (container 9000) and the console on 9002.",
+      "Init scripts and password variables apply only when a database volume is empty."
+    ],
+    "definitions": [
+      {
+        "term": "Internal network",
+        "meaning": "A Docker network with no connectivity to the outside; services on it can still talk to each other."
+      },
+      {
+        "term": "Exchange",
+        "meaning": "The RabbitMQ entry point that routes published messages to queues by bindings."
+      },
+      {
+        "term": "Dead-letter queue",
+        "meaning": "A queue that receives messages that were rejected without requeue or expired."
+      },
+      {
+        "term": "Consumer group offset",
+        "meaning": "A position in a log that records how far a consumer group has read."
+      },
+      {
+        "term": "Presigned URL",
+        "meaning": "A time-limited URL, signed by the server, that grants access to one object."
+      }
+    ]
+  },
+  "sections": [
+    {
+      "id": "intro",
+      "kind": "intro",
+      "title": "What this lab covers",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The lab environment runs real services in Docker so you can learn how applications connect to them: seven Docker **networks**, four **databases** (PostgreSQL, MySQL, MongoDB, Redis), two **message brokers** (RabbitMQ and Redpanda, which speaks the Kafka protocol) and **MinIO** for S3-compatible object storage. Everything is one Compose project, started by profile: `./run.sh start data`, `./run.sh start messaging`, `./run.sh start aws` (MinIO lives in the `aws` profile)."
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "text": "In the repository the `docker-networking`, `messaging` and `minio-object-storage` lab folders are a short README plus the same generic placeholder checklist; only `databases` has real commands. This lesson therefore draws the service names, ports, networks and broker topology from `docker-compose.yml`, `PORTS.md`, `configs/rabbitmq/definitions.json` and the sample apps. Items I added from general knowledge are in sections marked *supplement* or labelled as such. Commands are shown, not run.",
+          "title": "How to read this lesson"
+        }
+      ]
+    },
+    {
+      "id": "why",
+      "kind": "why",
+      "title": "Why these four building blocks",
+      "level": "beginner",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "- **Networking** decides whether two services can find each other at all; most \"connection refused\" and \"name not known\" errors are network questions.\n- **Databases** hold state. Knowing what each engine is for (relational, document, cache) is a standard interview topic.\n- **Messaging** decouples producers from consumers and adds failure modes (retries, poison messages) you must design for.\n- **Object storage** is where files, backups and artifacts live in nearly every cloud system."
+        }
+      ]
+    },
+    {
+      "id": "networks",
+      "kind": "concepts",
+      "title": "The lab's networks",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "`docker-compose.yml` declares seven bridge networks. A service can reach another **by name** only if they share a network. Three of them are declared `internal: true` (`private_net`, `data_net`, `security_net`), which in Docker means no connectivity to the outside world; the others are ordinary bridges."
+        },
+        {
+          "t": "diagram",
+          "title": "Who is attached to which network",
+          "direction": "LR",
+          "nodes": [
+            {
+              "id": "traefik",
+              "label": "traefik",
+              "detail": "Reverse proxy; only on public_net.",
+              "group": "svc"
+            },
+            {
+              "id": "sample-api",
+              "label": "sample-api",
+              "detail": "Bridges public_net, data_net and observability_net, so it can reach the databases.",
+              "group": "svc"
+            },
+            {
+              "id": "adminer",
+              "label": "adminer",
+              "detail": "Database UI; on public_net (browser side) and data_net (database side).",
+              "group": "svc"
+            },
+            {
+              "id": "postgres",
+              "label": "postgres",
+              "detail": "Database; only on data_net.",
+              "group": "svc"
+            },
+            {
+              "id": "toolbox",
+              "label": "nginx-toolbox",
+              "detail": "Debug container on public_net and private_net.",
+              "group": "svc"
+            },
+            {
+              "id": "rabbitmq",
+              "label": "rabbitmq",
+              "detail": "Broker on private_net and public_net.",
+              "group": "svc"
+            },
+            {
+              "id": "consumer",
+              "label": "event-consumer",
+              "detail": "Consumer; only on private_net.",
+              "group": "svc"
+            },
+            {
+              "id": "minio",
+              "label": "minio",
+              "detail": "Object storage on cloud_net and public_net.",
+              "group": "svc"
+            },
+            {
+              "id": "public",
+              "label": "public_net",
+              "detail": "Ordinary bridge; ports of the user-facing services.",
+              "group": "net"
+            },
+            {
+              "id": "private",
+              "label": "private_net (internal)",
+              "detail": "Internal: no outside connectivity.",
+              "group": "net"
+            },
+            {
+              "id": "data",
+              "label": "data_net (internal)",
+              "detail": "Internal: databases live here.",
+              "group": "net"
+            },
+            {
+              "id": "cloud",
+              "label": "cloud_net",
+              "detail": "Bridge used by the cloud emulator services.",
+              "group": "net"
+            }
+          ],
+          "edges": [
+            [
+              "traefik",
+              "public"
+            ],
+            [
+              "sample-api",
+              "public"
+            ],
+            [
+              "sample-api",
+              "data"
+            ],
+            [
+              "adminer",
+              "public"
+            ],
+            [
+              "adminer",
+              "data"
+            ],
+            [
+              "postgres",
+              "data"
+            ],
+            [
+              "toolbox",
+              "public"
+            ],
+            [
+              "toolbox",
+              "private"
+            ],
+            [
+              "rabbitmq",
+              "private"
+            ],
+            [
+              "rabbitmq",
+              "public"
+            ],
+            [
+              "consumer",
+              "private"
+            ],
+            [
+              "minio",
+              "cloud"
+            ],
+            [
+              "minio",
+              "public"
+            ]
+          ],
+          "caption": "Edges mean 'is attached to'. Memberships are read from docker-compose.yml."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "NETWORKS = {\n    \"traefik\": [\"public_net\"],\n    \"nginx-toolbox\": [\"public_net\", \"private_net\"],\n    \"postgres\": [\"data_net\"],\n    \"adminer\": [\"public_net\", \"data_net\"],\n    \"sample-api\": [\"public_net\", \"data_net\", \"observability_net\"],\n    \"rabbitmq\": [\"private_net\", \"public_net\"],\n    \"event-consumer\": [\"private_net\"],\n    \"redpanda\": [\"private_net\", \"public_net\"],\n    \"redpanda-console\": [\"public_net\", \"private_net\"],\n}\n\ndef shared(a, b):\n    return sorted(set(NETWORKS[a]) & set(NETWORKS[b]))\n\ndef can_resolve(a, b):\n    return bool(shared(a, b))\n\nassert can_resolve(\"sample-api\", \"postgres\")           # share data_net\nassert can_resolve(\"adminer\", \"postgres\")\nassert can_resolve(\"event-consumer\", \"rabbitmq\")       # share private_net\nassert can_resolve(\"redpanda-console\", \"redpanda\")\nassert not can_resolve(\"traefik\", \"postgres\")          # no common network\nassert not can_resolve(\"nginx-toolbox\", \"postgres\")\nassert shared(\"sample-api\", \"adminer\") == [\"data_net\", \"public_net\"]\nprint(\"reachability model ok\")",
+          "caption": "Two containers can resolve each other only if they share a network (subset of the lab, from the Compose file)"
+        },
+        {
+          "t": "callout",
+          "tone": "tip",
+          "text": "`nginx-toolbox` sits on both `public_net` and `private_net`, so it is a useful vantage point. Check which tools its image provides first: `docker exec cloud-learnings-nginx-toolbox which curl dig nc`."
+        }
+      ]
+    },
+    {
+      "id": "addresses",
+      "kind": "concepts",
+      "title": "Two ways to reach a service: host versus container",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The same service has two addresses. From your laptop you use `localhost` plus the **published** port (the left side of `\"5432:5432\"`). From another container you use the **service name** plus the **container** port (the right side). Published ports can be changed in `.env`; container ports cannot."
+        },
+        {
+          "t": "compare",
+          "title": "Same service, two addresses",
+          "columns": [
+            "From the host (published)",
+            "From a container on a shared network"
+          ],
+          "rows": [
+            {
+              "label": "PostgreSQL",
+              "cells": [
+                "`localhost:5432`",
+                "`postgres:5432`"
+              ]
+            },
+            {
+              "label": "Redis",
+              "cells": [
+                "`localhost:6379`",
+                "`redis:6379`"
+              ]
+            },
+            {
+              "label": "RabbitMQ AMQP",
+              "cells": [
+                "`localhost:5672`",
+                "`rabbitmq:5672`"
+              ]
+            },
+            {
+              "label": "Redpanda Kafka API",
+              "cells": [
+                "`localhost:9092`",
+                "`redpanda:9093`"
+              ]
+            },
+            {
+              "label": "Redpanda schema registry",
+              "cells": [
+                "`localhost:8084`",
+                "`http://redpanda:8081`"
+              ]
+            },
+            {
+              "label": "MinIO S3 API",
+              "cells": [
+                "`localhost:9001`",
+                "`minio:9000`"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "text": "`PORTS.md` says all ports are bound to `127.0.0.1` by default. The Compose file publishes them as `\"${POSTGRES_PORT:-5432}:5432\"`, with no host address, and Docker's default is to bind all interfaces. Check what is actually bound with `docker port cloud-learnings-postgres`, and treat the fake lab credentials as reachable by anything that can reach your machine.",
+          "title": "Check the notes: localhost-only claim"
+        },
+        {
+          "t": "md",
+          "text": "**Redpanda shows why two addresses matter.** Its start command defines two listeners: `internal://0.0.0.0:9093` advertised as `redpanda:9093`, and `external://0.0.0.0:9092` advertised as `localhost:9092`. A Kafka-protocol client connects to a bootstrap address, then reconnects to whatever address the broker **advertises**. A container using `redpanda:9092` would be told to reconnect to `localhost:9092`, which inside the container is itself."
+        },
+        {
+          "t": "reveal",
+          "prompt": "Which address does the event-consumer container use for RabbitMQ, and why not `localhost:5672`?",
+          "hint": "Look at the RABBITMQ_URL value in Compose.",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "It uses `rabbitmq:5672` (`amqp://admin:adminpassword123@rabbitmq:5672/`). Inside the consumer container `localhost` is the container itself. It reaches RabbitMQ by name because both are attached to `private_net`."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "databases",
+      "kind": "how",
+      "title": "Four databases, four jobs",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The `data` profile starts PostgreSQL, MySQL, MongoDB, Redis, plus Adminer (`localhost:8081`) and Redis Commander (`localhost:8082`, `admin`/`admin`). All four databases sit on `data_net` and seed themselves from an init folder on first start. The credentials are fake, lab-only defaults from `.env`."
+        },
+        {
+          "t": "compare",
+          "title": "The data profile at a glance",
+          "columns": [
+            "PostgreSQL",
+            "MySQL",
+            "MongoDB",
+            "Redis"
+          ],
+          "rows": [
+            {
+              "label": "Image",
+              "cells": [
+                "`postgres:16-alpine`",
+                "`mysql:8.0`",
+                "`mongo:7.0`",
+                "`redis:7-alpine`"
+              ]
+            },
+            {
+              "label": "Host port",
+              "cells": [
+                "5432",
+                "3306",
+                "27017",
+                "6379"
+              ]
+            },
+            {
+              "label": "Model",
+              "cells": [
+                "Relational (SQL)",
+                "Relational (SQL)",
+                "Documents (JSON-like)",
+                "In-memory key-value"
+              ]
+            },
+            {
+              "label": "Seed data",
+              "cells": [
+                "`configs/postgres/init`: schema `app` with users, orders, items",
+                "`configs/mysql/init`: products, customers, orders",
+                "`configs/mongo/init`: users, events, products",
+                "None; started with a password and append-only persistence"
+              ]
+            },
+            {
+              "label": "Login (lab defaults)",
+              "cells": [
+                "`labuser` / `labpassword123`, db `labdb`",
+                "`labuser` / `labpassword123`, db `labdb`",
+                "`admin` / `adminpassword123`",
+                "password `redispassword123`"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "text": "The official database images run the scripts in `/docker-entrypoint-initdb.d` only when the data directory is empty, so edits to the init scripts have no effect once the named volume exists. Reset by stopping the service and removing its volume (see the advanced section). This is documented image behaviour rather than something the repo states.",
+          "title": "Supplement: init scripts run once"
+        }
+      ]
+    },
+    {
+      "id": "db-hands-on",
+      "kind": "code",
+      "title": "Hands-on with each database",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "tabs",
+          "tabs": [
+            {
+              "label": "PostgreSQL",
+              "blocks": [
+                {
+                  "t": "code",
+                  "lang": "bash",
+                  "code": "docker exec -it cloud-learnings-postgres psql -U labuser -d labdb\n# inside psql:  \\dt app.*   \\d app.users   \\l   \\q\n\n# Backup and restore\ndocker exec cloud-learnings-postgres pg_dump -U labuser labdb > backup.sql\ndocker exec -i cloud-learnings-postgres psql -U labuser -d labdb < backup.sql",
+                  "caption": "Connect, then back up and restore (from commands.md)",
+                  "file": "Cloud-Learnings/docker/labs/databases/commands.md"
+                },
+                {
+                  "t": "code",
+                  "lang": "sql",
+                  "code": "BEGIN;\n\nINSERT INTO app.users(username, email) VALUES('dave', 'dave@example.local');\nINSERT INTO app.orders(user_id, amount, status)\n  SELECT id, 49.99, 'pending' FROM app.users WHERE username='dave';\n\n-- Check before committing\nSELECT u.username, o.amount, o.status\nFROM app.users u JOIN app.orders o ON u.id = o.user_id\nWHERE u.username='dave';\n\nCOMMIT;",
+                  "caption": "A transaction: nothing is visible to others until COMMIT; ROLLBACK undoes it (from solution.md)",
+                  "file": "Cloud-Learnings/docker/labs/databases/solution.md"
+                },
+                {
+                  "t": "callout",
+                  "tone": "note",
+                  "text": "`solution.md` expects `EXPLAIN ANALYZE` on `app.users` by email to show an Index Scan on `idx_users_email`, which the init script does create. With only three seeded rows the planner may still choose a sequential scan, so read your own plan rather than matching the note."
+                }
+              ]
+            },
+            {
+              "label": "MySQL",
+              "blocks": [
+                {
+                  "t": "code",
+                  "lang": "bash",
+                  "code": "docker exec -it cloud-learnings-mysql mysql -u labuser -plabpassword123 labdb",
+                  "caption": "Connect (from commands.md)",
+                  "file": "Cloud-Learnings/docker/labs/databases/commands.md"
+                },
+                {
+                  "t": "code",
+                  "lang": "sql",
+                  "code": "SHOW TABLES;\nDESCRIBE products;\nEXPLAIN SELECT * FROM products WHERE category='widgets';\nSHOW GRANTS FOR 'labuser'@'%';",
+                  "caption": "Inspect schema, plan and privileges (from commands.md and tasks.md)",
+                  "file": "Cloud-Learnings/docker/labs/databases/commands.md"
+                }
+              ]
+            },
+            {
+              "label": "MongoDB",
+              "blocks": [
+                {
+                  "t": "code",
+                  "lang": "bash",
+                  "code": "docker exec -it cloud-learnings-mongo mongosh -u admin -p adminpassword123 --authenticationDatabase admin",
+                  "caption": "Connect; the admin user lives in the admin database (from commands.md)",
+                  "file": "Cloud-Learnings/docker/labs/databases/commands.md"
+                },
+                {
+                  "t": "code",
+                  "lang": "javascript",
+                  "code": "db.events.aggregate([\n  // Stage 1: Filter unprocessed\n  { $match: { processed: false } },\n  // Stage 2: Group by type and count\n  { $group: { _id: \"$type\", count: { $sum: 1 }, latest: { $max: \"$timestamp\" } } },\n  // Stage 3: Sort by count\n  { $sort: { count: -1 } }\n])",
+                  "caption": "An aggregation pipeline runs stage by stage (from solution.md)",
+                  "file": "Cloud-Learnings/docker/labs/databases/solution.md"
+                }
+              ]
+            },
+            {
+              "label": "Redis",
+              "blocks": [
+                {
+                  "t": "code",
+                  "lang": "bash",
+                  "code": "docker exec -it cloud-learnings-redis redis-cli -a redispassword123\n# SETEX tempkey 60 \"value\"     TTL tempkey\n# HSET user:1 name \"Alice\" age 30     HGETALL user:1\n# ZADD leaderboard 100 alice 200 bob  ZRANGE leaderboard 0 -1 WITHSCORES\n# Pub/Sub: SUBSCRIBE events   (terminal 1)   PUBLISH events \"order.created:ORD-001\"   (terminal 2)",
+                  "caption": "Strings, expiry, hashes, sorted sets and pub/sub (from commands.md and solution.md)",
+                  "file": "Cloud-Learnings/docker/labs/databases/commands.md"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "t": "md",
+          "text": "Redis keys can expire. A common pattern is **cache-aside**: look in the cache, and on a miss read the database and store the result with a time-to-live. The repo's sample-api is configured with both a `DATABASE_URL` and a `REDIS_URL`. The model below uses a fake clock so it is deterministic."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "class FakeClock:\n    def __init__(self):\n        self.now = 0\n    def advance(self, seconds):\n        self.now += seconds\n\nclass TTLCache:\n    def __init__(self, clock):\n        self.clock = clock\n        self.data = {}\n    def setex(self, key, ttl, value):\n        self.data[key] = (value, self.clock.now + ttl)\n    def get(self, key):\n        item = self.data.get(key)\n        if item is None:\n            return None\n        value, expires_at = item\n        if self.clock.now >= expires_at:\n            del self.data[key]\n            return None\n        return value\n    def ttl(self, key):\n        # Redis returns -2 when the key does not exist\n        return -2 if self.get(key) is None else self.data[key][1] - self.clock.now\n\nclock = FakeClock()\ncache = TTLCache(clock)\ndb_calls = []\n\ndef load_user(user_id):\n    value = cache.get(\"user:%d\" % user_id)\n    if value is None:\n        db_calls.append(user_id)               # cache miss: read the database\n        value = {\"id\": user_id, \"name\": \"alice\"}\n        cache.setex(\"user:%d\" % user_id, 60, value)\n    return value\n\nload_user(1); load_user(1)\nassert db_calls == [1]                         # second call was a cache hit\nassert cache.ttl(\"user:1\") == 60\nclock.advance(61)\nassert cache.ttl(\"user:1\") == -2               # expired\nload_user(1)\nassert db_calls == [1, 1]                      # miss again after expiry\nprint(\"cache-aside ok\")",
+          "caption": "Cache-aside with a TTL (a model of Redis SETEX and TTL, not Redis itself)"
+        },
+        {
+          "t": "expand",
+          "title": "Database connection errors and fixes (from the lab)",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "| Error | Cause | Fix |\n|---|---|---|\n| `FATAL: password authentication failed` | Wrong password | Use `labpassword123` |\n| `Connection refused` | Wrong port or service not running | Check the port and `./run.sh start data` |\n| `FATAL: database does not exist` | Wrong database name | Use `labdb` |\n| `role \"username\" does not exist` | Wrong user | Use `labuser` |\n| MongoDB `Authentication failed` | Wrong auth database | Add `?authSource=admin` to the URI |\n| Redis `NOAUTH Authentication required` | No password sent | `redis-cli -a redispassword123` or `AUTH` |"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "rabbitmq",
+      "kind": "concepts",
+      "title": "RabbitMQ: exchanges, queues and dead letters",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "RabbitMQ producers publish to an **exchange**; **bindings** route each message to queues by its **routing key**. The lab loads its topology from `configs/rabbitmq/definitions.json` at start: a topic exchange `lab.events`, a fanout exchange `lab.fanout`, a direct exchange `lab.dlx`, and queues `lab.orders`, `lab.notifications` and `lab.dead-letters`. The management UI is at `localhost:15672` (user `admin`, from `RABBITMQ_DEFAULT_USER`)."
+        },
+        {
+          "t": "diagram",
+          "title": "The lab's RabbitMQ topology",
+          "direction": "LR",
+          "nodes": [
+            {
+              "id": "producer",
+              "label": "event-producer",
+              "detail": "Publishes JSON events to lab.events using the event type as routing key; messages are persistent.",
+              "group": "app"
+            },
+            {
+              "id": "events",
+              "label": "lab.events (topic)",
+              "detail": "Topic exchange; routes by pattern.",
+              "group": "broker"
+            },
+            {
+              "id": "orders",
+              "label": "lab.orders",
+              "detail": "Bound with order.*. Has a dead-letter exchange and a 24 h message TTL.",
+              "group": "broker"
+            },
+            {
+              "id": "notifs",
+              "label": "lab.notifications",
+              "detail": "Bound with notification.*.",
+              "group": "broker"
+            },
+            {
+              "id": "consumer",
+              "label": "event-consumer",
+              "detail": "Reads lab.orders with prefetch 5.",
+              "group": "app"
+            },
+            {
+              "id": "dlx",
+              "label": "lab.dlx (direct)",
+              "detail": "Receives dead-lettered messages with routing key dead.",
+              "group": "broker"
+            },
+            {
+              "id": "dead",
+              "label": "lab.dead-letters",
+              "detail": "Holds messages that were rejected or expired.",
+              "group": "broker"
+            }
+          ],
+          "edges": [
+            [
+              "producer",
+              "events",
+              "order.created"
+            ],
+            [
+              "events",
+              "orders",
+              "order.*"
+            ],
+            [
+              "events",
+              "notifs",
+              "notification.*"
+            ],
+            [
+              "orders",
+              "consumer",
+              "deliver"
+            ],
+            [
+              "orders",
+              "dlx",
+              "rejected or expired"
+            ],
+            [
+              "dlx",
+              "dead",
+              "dead"
+            ]
+          ]
+        },
+        {
+          "t": "md",
+          "text": "A topic pattern splits the routing key on dots. `*` matches **exactly one** word and `#` matches **zero or more**. This function implements those rules and the lab's two bindings."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "def topic_match(pattern, key):\n    p, k = pattern.split(\".\"), key.split(\".\")\n    def rec(i, j):\n        if i == len(p):\n            return j == len(k)\n        if p[i] == \"#\":\n            return any(rec(i + 1, jj) for jj in range(j, len(k) + 1))\n        if j == len(k):\n            return False\n        return (p[i] == \"*\" or p[i] == k[j]) and rec(i + 1, j + 1)\n    return rec(0, 0)\n\nBINDINGS = [(\"order.*\", \"lab.orders\"), (\"notification.*\", \"lab.notifications\")]\n\ndef route(key):\n    return [queue for pattern, queue in BINDINGS if topic_match(pattern, key)]\n\nassert route(\"order.created\") == [\"lab.orders\"]\nassert route(\"notification.email\") == [\"lab.notifications\"]\nassert route(\"order\") == []                    # * needs exactly one word\nassert route(\"order.created.eu\") == []         # * does not span two words\nassert topic_match(\"order.#\", \"order.created.eu\")\nassert topic_match(\"order.#\", \"order\")         # # may match zero words\nprint(\"topic routing ok\")",
+          "caption": "Topic routing with the lab's bindings (from definitions.json)"
+        },
+        {
+          "t": "stepper",
+          "title": "Life of one message",
+          "diagram": {
+            "direction": "LR",
+            "nodes": [
+              {
+                "id": "producer",
+                "label": "event-producer",
+                "detail": "Publishes to lab.events.",
+                "group": "app"
+              },
+              {
+                "id": "events",
+                "label": "lab.events",
+                "detail": "Routes by key.",
+                "group": "broker"
+              },
+              {
+                "id": "orders",
+                "label": "lab.orders",
+                "detail": "Queue.",
+                "group": "broker"
+              },
+              {
+                "id": "consumer",
+                "label": "event-consumer",
+                "detail": "Processes or rejects.",
+                "group": "app"
+              },
+              {
+                "id": "dlx",
+                "label": "lab.dlx",
+                "detail": "Dead-letter exchange.",
+                "group": "broker"
+              },
+              {
+                "id": "dead",
+                "label": "lab.dead-letters",
+                "detail": "Dead-letter queue.",
+                "group": "broker"
+              }
+            ],
+            "edges": [
+              [
+                "producer",
+                "events"
+              ],
+              [
+                "events",
+                "orders"
+              ],
+              [
+                "orders",
+                "consumer"
+              ],
+              [
+                "consumer",
+                "dlx",
+                "nack, no requeue"
+              ],
+              [
+                "dlx",
+                "dead"
+              ]
+            ]
+          },
+          "steps": [
+            {
+              "title": "Publish",
+              "text": "The producer sends JSON with routing key `order.created` to `lab.events`, marked persistent.",
+              "highlight": [
+                "producer",
+                "events"
+              ]
+            },
+            {
+              "title": "Route",
+              "text": "The binding `order.*` matches, so the message lands in `lab.orders`.",
+              "highlight": [
+                "events",
+                "orders"
+              ]
+            },
+            {
+              "title": "Deliver",
+              "text": "The consumer receives it. It uses `basic_qos(prefetch_count=5)`, so up to five unacknowledged messages are in flight.",
+              "highlight": [
+                "orders",
+                "consumer"
+              ]
+            },
+            {
+              "title": "Success",
+              "text": "After processing it sends an `ack`, and RabbitMQ removes the message.",
+              "highlight": [
+                "consumer"
+              ]
+            },
+            {
+              "title": "Invalid JSON",
+              "text": "The consumer rejects it with `requeue=False`. Because `lab.orders` has a dead-letter exchange, it goes to `lab.dlx` and on to `lab.dead-letters`.",
+              "highlight": [
+                "consumer",
+                "dlx",
+                "dead"
+              ]
+            },
+            {
+              "title": "Other errors",
+              "text": "For any other exception the consumer rejects with `requeue=True`, so the message returns to the queue and is delivered again.",
+              "highlight": [
+                "consumer",
+                "orders"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import json\nfrom collections import deque\n\norders = deque(['{\"order_id\": 1}', \"not json\", '{\"order_id\": 2}'])\ndead_letters = []\nprocessed = []\n\nwhile orders:\n    body = orders.popleft()\n    try:\n        processed.append(json.loads(body)[\"order_id\"])\n    except ValueError:\n        dead_letters.append(body)      # nack(requeue=False): goes to the dead-letter queue\n\nassert processed == [1, 2]\nassert dead_letters == [\"not json\"]\n\ndef requeue_always(queue, limit):\n    deliveries = 0\n    while queue and deliveries < limit:\n        body = queue.popleft()\n        deliveries += 1\n        try:\n            json.loads(body)\n        except ValueError:\n            queue.append(body)         # nack(requeue=True): back into the queue\n    return deliveries\n\nassert requeue_always(deque([\"not json\"]), 50) == 50   # never finishes by itself\nprint(\"dead-letter model ok\")",
+          "caption": "Why rejecting with requeue=False matters for a message that can never succeed"
+        }
+      ]
+    },
+    {
+      "id": "streaming",
+      "kind": "concepts",
+      "title": "Redpanda and the Kafka model",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Redpanda is a Kafka-compatible broker; the lab runs it in single-node developer mode (`--mode=dev-container`, `--smp=1`, `--memory=512M`). Where RabbitMQ is a **queue** (a message is delivered to one consumer and removed after the ack), a Kafka-style **log** keeps messages and each consumer group tracks its own **offset**."
+        },
+        {
+          "t": "compare",
+          "title": "RabbitMQ versus a Kafka-style log",
+          "columns": [
+            "RabbitMQ (queue)",
+            "Redpanda (log)"
+          ],
+          "rows": [
+            {
+              "label": "After consumption",
+              "cells": [
+                "Message is removed after ack",
+                "Message stays; consumers move an offset"
+              ]
+            },
+            {
+              "label": "Several independent readers",
+              "cells": [
+                "Needs one queue per reader (bindings)",
+                "Each consumer group reads everything"
+              ]
+            },
+            {
+              "label": "Replay",
+              "cells": [
+                "Not by default",
+                "Reset the group's offset"
+              ]
+            },
+            {
+              "label": "Lab ports (host)",
+              "cells": [
+                "5672 AMQP, 15672 management",
+                "9092 Kafka API, 9644 admin, 8083 console, 8084 schema registry"
+              ]
+            },
+            {
+              "label": "In-network address",
+              "cells": [
+                "`rabbitmq:5672`",
+                "`redpanda:9093`"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "from collections import deque\n\n# Queue: each message goes to exactly one consumer and is gone afterwards\nqueue = deque([\"m1\", \"m2\", \"m3\", \"m4\"])\nreceived = {\"c1\": [], \"c2\": []}\nturn = 0\nwhile queue:\n    received[\"c1\" if turn % 2 == 0 else \"c2\"].append(queue.popleft())\n    turn += 1\nassert received == {\"c1\": [\"m1\", \"m3\"], \"c2\": [\"m2\", \"m4\"]}\nassert not queue\n\n# Log: messages are kept; every consumer group has its own offset\nlog = [\"m1\", \"m2\", \"m3\", \"m4\"]\noffsets = {\"billing\": 0, \"audit\": 0}\n\ndef poll(group, n):\n    start = offsets[group]\n    batch = log[start:start + n]\n    offsets[group] += len(batch)\n    return batch\n\nassert poll(\"billing\", 2) == [\"m1\", \"m2\"]\nassert poll(\"audit\", 4) == [\"m1\", \"m2\", \"m3\", \"m4\"]   # independent of billing\nassert poll(\"billing\", 2) == [\"m3\", \"m4\"]\noffsets[\"billing\"] = 0                                # replay from the start\nassert poll(\"billing\", 1) == [\"m1\"]\nassert len(log) == 4                                  # nothing was deleted\nprint(\"queue versus log ok\")",
+          "caption": "Queue versus log (a simplified model: real Kafka also splits topics into partitions)"
+        },
+        {
+          "t": "code",
+          "lang": "bash",
+          "code": "docker exec -it cloud-learnings-redpanda rpk topic create orders\ndocker exec -it cloud-learnings-redpanda rpk topic produce orders\ndocker exec -it cloud-learnings-redpanda rpk topic consume orders",
+          "caption": "Supplement: the rpk CLI inside the Redpanda container (the repo's healthcheck uses rpk; check `rpk --help` for your version)"
+        }
+      ]
+    },
+    {
+      "id": "object-storage",
+      "kind": "example",
+      "title": "MinIO: S3-compatible object storage",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "**Object storage** keeps whole objects (files plus metadata) in buckets, addressed by key, over an HTTP API. MinIO implements the S3 API, so the AWS CLI can talk to it by changing the endpoint. In the lab the S3 API is published on **host port 9001** (mapped to container port 9000) and the web console on **9002**. The default credentials in Compose are `minioadmin` and `minioadmin123`. The `LABS.md` tasks are: buckets in the console, uploads with `mc`, bucket policies, presigned URLs, lifecycle rules, MinIO as a Terraform backend, and versioning."
+        },
+        {
+          "t": "code",
+          "lang": "bash",
+          "code": "# Supplement: AWS CLI against MinIO (fake lab credentials)\nexport AWS_ACCESS_KEY_ID=minioadmin AWS_SECRET_ACCESS_KEY=minioadmin123\naws --endpoint-url http://localhost:9001 s3 mb s3://demo\naws --endpoint-url http://localhost:9001 s3 cp ./hello.txt s3://demo/hello.txt\naws --endpoint-url http://localhost:9001 s3 ls s3://demo\n\n# Supplement: the MinIO client, mc\nmc alias set local http://localhost:9001 minioadmin minioadmin123\nmc version enable local/demo\nmc ls local/demo",
+          "caption": "Commands added from general knowledge; the repo lists the tasks but not these commands. Verify against `aws s3 help` and `mc --help`."
+        },
+        {
+          "t": "reveal",
+          "prompt": "PORTS.md lists the MinIO S3 API on 9001. What address does another container use?",
+          "hint": "Compare the two sides of the port mapping in Compose.",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "The mapping is `\"${MINIO_PORT:-9001}:9000\"`, so 9001 is the **host** port. Another container on `cloud_net` or `public_net` uses `minio:9000`."
+            }
+          ]
+        },
+        {
+          "t": "md",
+          "text": "A **presigned URL** gives temporary access to one object without sharing credentials: the server signs the method, path and expiry. This toy version shows the idea; real S3 and MinIO use AWS Signature Version 4, not this scheme."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import hmac\nimport hashlib\n\nSECRET = b\"lab-only-demo-secret\"\n\ndef sign(method, path, expires_at):\n    message = (\"%s\\n%s\\n%d\" % (method, path, expires_at)).encode()\n    return hmac.new(SECRET, message, hashlib.sha256).hexdigest()\n\ndef verify(method, path, expires_at, signature, now):\n    if now > expires_at:\n        return \"expired\"\n    if not hmac.compare_digest(sign(method, path, expires_at), signature):\n        return \"bad signature\"\n    return \"ok\"\n\nsig = sign(\"GET\", \"/demo/report.csv\", 1000)\nassert verify(\"GET\", \"/demo/report.csv\", 1000, sig, now=999) == \"ok\"\nassert verify(\"GET\", \"/demo/report.csv\", 1000, sig, now=1001) == \"expired\"\nassert verify(\"GET\", \"/demo/other.csv\", 1000, sig, now=999) == \"bad signature\"\nassert verify(\"PUT\", \"/demo/report.csv\", 1000, sig, now=999) == \"bad signature\"\nprint(\"presigned-url idea ok\")",
+          "caption": "A signature binds one method, path and expiry (toy HMAC model, not SigV4)"
+        }
+      ]
+    },
+    {
+      "id": "mistakes",
+      "kind": "mistakes",
+      "title": "Common mistakes",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Five recurring traps: using `localhost` between containers, mixing up host and container ports (and Redpanda's two listeners), using the wrong credentials, requeueing a message that can never succeed, and expecting an environment change or init script to affect an existing database volume."
+        }
+      ]
+    },
+    {
+      "id": "best-practices",
+      "kind": "best-practices",
+      "title": "Working habits",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "- Write down, per service, both addresses: host port for you, service name and container port for other containers.\n- Reject unprocessable messages without requeue and route them to a dead-letter queue you can inspect.\n- Give consumers the connection string by one environment variable and log it with the password removed, as the repo's apps do.\n- Treat object-store credentials and presigned URLs as secrets with an expiry.\n- Next steps: the system design lesson on services and events builds on the messaging ideas here."
+        }
+      ]
+    },
+    {
+      "id": "advanced",
+      "kind": "advanced",
+      "title": "Going deeper",
+      "level": "advanced",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "expand",
+          "title": "Traefik routing in the lab",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "Traefik runs with the Docker provider, `exposedbydefault=false` and `providers.docker.network=cloud-learnings-public`, with the entrypoint `web` on port 80 and the dashboard on 8080. A container is routed only if it sets `traefik.enable: \"true\"` and a router rule label. For example sample-api uses the rule ``PathPrefix(`/api`)`` to port 8000 and Homepage uses ``Host(`localhost`) && PathPrefix(`/`)`` to port 3000."
+            }
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "Internal networks and published ports",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "`internal: true` restricts a network's external access, so the databases (only on `data_net`) cannot open connections to the outside. sample-api is attached to `public_net` and `data_net`, which is how it reaches the databases while staying reachable from the host.\n\nI could not run Docker here to confirm how published ports behave for a container attached only to an internal network. If `psql -h localhost` from your laptop does not connect, that is worth checking; the lab's own commands use `docker exec`, which does not depend on published ports."
+            }
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "Persistence, resets and memory",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "Data lives in named volumes such as `cloud-learnings-postgres-data`. To reset one service: `docker stop cloud-learnings-postgres`, `docker volume rm cloud-learnings-postgres-data`, `./run.sh start data`. `docker compose --project-name cloud-learnings-lab down -v` removes all project volumes.\n\nThe repo's RAM guide: 4 GB for `core` only; 6 GB for core plus one profile (data or aws); 8 GB for core, cloud and data; 16 GB or more for everything. `redpanda-console` waits for the Redpanda health check (`depends_on` with `service_healthy`), and the `event-producer` declares `lab.events` with `passive=True`, so the exchange must already exist from `definitions.json`."
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "mistakes": [
+    {
+      "id": "m1",
+      "title": "Using localhost between containers",
+      "wrong": "Set RABBITMQ_URL or DATABASE_URL to localhost because it works from my laptop.",
+      "why": "Inside a container, localhost is that container itself.",
+      "fix": "Use the service name and container port on a shared network, for example `rabbitmq:5672`."
+    },
+    {
+      "id": "m2",
+      "title": "Mixing host and container ports",
+      "wrong": "Use 9001 for MinIO or 9092 for Redpanda from inside another container.",
+      "why": "9001 and 9092 are host-side addresses; MinIO listens on 9000 inside, and Redpanda advertises localhost:9092 on its external listener.",
+      "fix": "Use `minio:9000` and `redpanda:9093` from containers."
+    },
+    {
+      "id": "m3",
+      "title": "Assuming RabbitMQ's default guest account",
+      "wrong": "Call the management API with guest:guest.",
+      "why": "The lab sets RABBITMQ_DEFAULT_USER and RABBITMQ_DEFAULT_PASS, so the user is admin.",
+      "fix": "Read the credentials from Compose or `.env` before scripting against the API."
+    },
+    {
+      "id": "m4",
+      "title": "Requeueing a message that can never succeed",
+      "wrong": "Reject every failure with requeue so no message is lost.",
+      "why": "A poison message returns to the queue and fails again forever, blocking progress.",
+      "fix": "Reject with requeue=False and dead-letter it, as the consumer does for invalid JSON."
+    },
+    {
+      "id": "m5",
+      "title": "Expecting init settings to re-apply",
+      "wrong": "Change POSTGRES_PASSWORD or the init SQL and restart to get a new setup.",
+      "why": "The image initialises only an empty data directory; the named volume keeps the old state.",
+      "fix": "Revert the change, alter the user in SQL, or reset the volume if the data is disposable."
+    }
+  ],
+  "quiz": [
+    {
+      "id": "q1",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "From the sample-api container, which address reaches the lab's PostgreSQL service?",
+      "options": [
+        "localhost:5432",
+        "postgres:5432",
+        "127.0.0.1:5433",
+        "cloud-learnings-lab:5432"
+      ],
+      "answer": 1,
+      "explain": "Containers on the shared data_net resolve the service name postgres and use the container port 5432.",
+      "wrong": {
+        "0": "localhost inside sample-api is the sample-api container.",
+        "2": "127.0.0.1 is again the container itself.",
+        "3": "That is the Compose project name, not a service."
+      },
+      "hint": "Use the service name."
+    },
+    {
+      "id": "q2",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "In this lab the MinIO S3 API is published on host port 9000.",
+      "answer": false,
+      "explain": "Compose maps host 9001 to container 9000; 9000 is the container-side port.",
+      "hint": "Compare the two sides of the mapping."
+    },
+    {
+      "id": "q3",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "A message with routing key order.created is published to the exchange lab.events. Using the bindings in definitions.json, where does it go?",
+      "options": [
+        "lab.notifications only",
+        "lab.dead-letters",
+        "lab.orders only",
+        "Both lab.orders and lab.notifications"
+      ],
+      "answer": 2,
+      "explain": "The binding order.* sends it to lab.orders. notification.* does not match, and lab.dead-letters only receives dead-lettered messages.",
+      "wrong": {
+        "0": "That queue is bound with notification.*.",
+        "1": "Dead letters arrive only via lab.dlx after a reject or expiry.",
+        "3": "Only one binding matches the key."
+      },
+      "hint": "Match the key to the binding patterns."
+    },
+    {
+      "id": "q4",
+      "type": "multi",
+      "kind": "scenario",
+      "difficulty": 2,
+      "prompt": "In this lab, which situations lead to a message in lab.dead-letters? Select all that apply.",
+      "options": [
+        "The consumer rejects an unparseable message with requeue=False",
+        "A message sits in lab.orders longer than its 24 hour TTL",
+        "The consumer acknowledges a message after processing",
+        "A message is routed to lab.notifications"
+      ],
+      "answer": [
+        0,
+        1
+      ],
+      "explain": "lab.orders has a dead-letter exchange, so rejected-without-requeue and expired messages are dead-lettered.",
+      "wrong": {
+        "2": "An ack removes the message normally.",
+        "3": "lab.notifications has no dead-letter arguments."
+      },
+      "hint": "Which queue has the dead-letter arguments?"
+    },
+    {
+      "id": "q5",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "Because data_net is declared internal, sample-api cannot connect to postgres.",
+      "answer": false,
+      "explain": "Internal restricts access to the outside. sample-api is attached to data_net, so it reaches postgres by name.",
+      "hint": "Is sample-api on data_net?"
+    },
+    {
+      "id": "q6",
+      "type": "short",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "What type is the lab.events exchange, the type that supports patterns such as order.* in bindings?",
+      "accept": [
+        "topic"
+      ],
+      "modelAnswer": "topic",
+      "explain": "definitions.json declares lab.events as a topic exchange.",
+      "hint": "One word, also a synonym for 'subject'."
+    },
+    {
+      "id": "q7",
+      "type": "mcq",
+      "kind": "debug",
+      "difficulty": 2,
+      "prompt": "The event-consumer logs repeated connection failures with this Compose fragment. What is wrong?",
+      "code": {
+        "lang": "yaml",
+        "code": "event-consumer:\n  environment:\n    RABBITMQ_URL: \"amqp://admin:adminpassword123@localhost:5672/\""
+      },
+      "options": [
+        "Inside the container localhost is the container itself; the host should be rabbitmq",
+        "The user should be guest",
+        "5672 is the management port; it should be 15672",
+        "AMQP URLs must start with https"
+      ],
+      "answer": 0,
+      "explain": "The lab's Compose uses rabbitmq as the host. localhost would point back at the consumer container.",
+      "wrong": {
+        "1": "The lab's user is admin, not guest.",
+        "2": "5672 is AMQP; 15672 is the management UI.",
+        "3": "AMQP URLs use amqp:// or amqps://."
+      },
+      "hint": "What does localhost mean inside the consumer?"
+    },
+    {
+      "id": "q8",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 3,
+      "prompt": "A Kafka client on your laptop works against localhost:9092. A client in another container using redpanda:9092 connects but then fails. Why?",
+      "options": [
+        "Redpanda supports only one listener",
+        "Container clients must use port 8083",
+        "The broker rejects connections from containers",
+        "The bootstrap connection succeeds on the external listener, but the metadata tells the client to reconnect to localhost:9092, which inside the container is itself; use redpanda:9093"
+      ],
+      "answer": 3,
+      "explain": "The external listener advertises localhost:9092. The internal listener advertises redpanda:9093, which is the one containers should use.",
+      "wrong": {
+        "0": "The start command defines internal and external listeners.",
+        "1": "8083 is the Redpanda Console on the host.",
+        "2": "The connection succeeds; the failure comes after the metadata exchange."
+      },
+      "hint": "Clients reconnect to advertised addresses."
+    },
+    {
+      "id": "q9",
+      "type": "mcq",
+      "kind": "debug",
+      "difficulty": 1,
+      "prompt": "mongosh with the admin user reports Authentication failed when you use this URI. Which change fixes it?",
+      "code": {
+        "lang": "text",
+        "code": "mongodb://admin:adminpassword123@localhost:27017/"
+      },
+      "options": [
+        "Use port 27018",
+        "Remove the password",
+        "Add ?authSource=admin because the user is defined in the admin database",
+        "Switch to the MySQL client"
+      ],
+      "answer": 2,
+      "explain": "The lab's troubleshooting note uses authSource=admin for this user.",
+      "wrong": {
+        "0": "The lab maps 27017.",
+        "1": "The user needs its password.",
+        "3": "That is a different database engine."
+      },
+      "hint": "Where is the user stored?"
+    },
+    {
+      "id": "q10",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "The scripts in configs/postgres/init run again every time the Postgres container restarts.",
+      "answer": false,
+      "explain": "The official image runs them only when initialising an empty data directory; the named volume already holds data after the first start.",
+      "hint": "What does the volume hold after the first start?"
+    }
+  ],
+  "exercises": [
+    {
+      "id": "e1",
+      "title": "Map host and container addresses",
+      "difficulty": 1,
+      "kind": "concept",
+      "objective": "Give both addresses for services in the lab.",
+      "concepts": [
+        "published ports",
+        "service names",
+        "container ports"
+      ],
+      "statement": "For Redis, MySQL, RabbitMQ AMQP and Redpanda's Kafka API, give the address you would use (a) from your laptop and (b) from another container on a shared network. Use `PORTS.md` and the Compose port mappings.",
+      "hints": [
+        "The left side of a mapping is the host port.",
+        "Container clients use the service name.",
+        "Redpanda has a dedicated internal listener."
+      ],
+      "expected": "Four rows, each with a host and a container address.",
+      "checklist": [
+        "Host addresses use localhost",
+        "Container addresses use service names",
+        "Redpanda uses 9093 inside"
+      ],
+      "solution": [
+        {
+          "t": "md",
+          "text": "| Service | From the laptop | From a container |\n|---|---|---|\n| Redis | `localhost:6379` | `redis:6379` |\n| MySQL | `localhost:3306` | `mysql:3306` |\n| RabbitMQ AMQP | `localhost:5672` | `rabbitmq:5672` |\n| Redpanda Kafka API | `localhost:9092` | `redpanda:9093` |"
+        }
+      ],
+      "explanation": "Ports are published as host:container, and Redpanda advertises a separate internal listener for containers.",
+      "extra": "Add the MinIO S3 API and the Redpanda schema registry."
+    },
+    {
+      "id": "e2",
+      "title": "Implement topic matching",
+      "difficulty": 2,
+      "kind": "implementation",
+      "objective": "Write the RabbitMQ topic-exchange matching rules.",
+      "concepts": [
+        "topic exchange",
+        "routing keys",
+        "bindings"
+      ],
+      "statement": "Implement `topic_match(pattern, key)`. Words are separated by dots; `*` matches exactly one word; `#` matches zero or more words.",
+      "starter": {
+        "lang": "python",
+        "code": "def topic_match(pattern, key):\n    raise NotImplementedError\n"
+      },
+      "hints": [
+        "Split both strings on dots.",
+        "Use recursion with two indexes.",
+        "For # try every possible number of words, including zero."
+      ],
+      "expected": "order.* matches order.created but not order or order.created.eu; order.# matches order too.",
+      "checklist": [
+        "* needs exactly one word",
+        "# can match zero words",
+        "Literal words must be equal"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "def topic_match(pattern, key):\n    p, k = pattern.split(\".\"), key.split(\".\")\n    def rec(i, j):\n        if i == len(p):\n            return j == len(k)\n        if p[i] == \"#\":\n            return any(rec(i + 1, jj) for jj in range(j, len(k) + 1))\n        if j == len(k):\n            return False\n        return (p[i] == \"*\" or p[i] == k[j]) and rec(i + 1, j + 1)\n    return rec(0, 0)\n\nassert topic_match(\"order.*\", \"order.created\")\nassert not topic_match(\"order.*\", \"order\")\nassert not topic_match(\"order.*\", \"order.created.eu\")\nassert topic_match(\"order.#\", \"order\")\nassert topic_match(\"#\", \"a.b.c\")\nassert topic_match(\"*.created\", \"order.created\")\nprint(\"ok\")"
+        }
+      ],
+      "explanation": "The recursion consumes one pattern word at a time. # branches over how many key words it swallows.",
+      "extra": "Return the matching queues for a list of bindings."
+    },
+    {
+      "id": "e3",
+      "title": "Design an audit queue",
+      "difficulty": 3,
+      "kind": "design",
+      "objective": "Extend the lab's RabbitMQ topology without touching the producer.",
+      "concepts": [
+        "bindings",
+        "topic exchange",
+        "dead letters"
+      ],
+      "statement": "Add a durable queue `lab.audit` that receives a copy of every `order.*` and `notification.*` event, while `lab.orders` and `lab.notifications` keep working. Write the queue and binding entries you would add to a definitions file shaped like `definitions.json`, and explain why the producer need not change.",
+      "hints": [
+        "A queue can have several bindings.",
+        "Bindings are many-to-many.",
+        "The producer only knows the exchange and routing key."
+      ],
+      "expected": "One queue entry and two bindings from `lab.events`.",
+      "checklist": [
+        "The queue is durable",
+        "Both patterns are bound",
+        "No producer change"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "json",
+          "code": "{\n  \"queues\": [\n    { \"name\": \"lab.audit\", \"vhost\": \"/\", \"durable\": true, \"auto_delete\": false, \"arguments\": {} }\n  ],\n  \"bindings\": [\n    { \"source\": \"lab.events\", \"vhost\": \"/\", \"destination\": \"lab.audit\", \"destination_type\": \"queue\", \"routing_key\": \"order.*\", \"arguments\": {} },\n    { \"source\": \"lab.events\", \"vhost\": \"/\", \"destination\": \"lab.audit\", \"destination_type\": \"queue\", \"routing_key\": \"notification.*\", \"arguments\": {} }\n  ]\n}"
+        },
+        {
+          "t": "md",
+          "text": "Each matching binding delivers a copy, so the audit queue receives its own copy of each event. The repo loads this file through `load_definitions` in `rabbitmq.conf` at broker start, so an existing broker needs a restart or the same change made in the management UI."
+        }
+      ],
+      "explanation": "The exchange does the routing, so subscribers are added with bindings. The producer keeps publishing to lab.events with the same keys.",
+      "extra": "Give lab.audit the same dead-letter arguments as lab.orders."
+    },
+    {
+      "id": "e4",
+      "title": "Build a TTL cache",
+      "difficulty": 2,
+      "kind": "implementation",
+      "objective": "Model Redis expiry with an injected clock.",
+      "concepts": [
+        "TTL",
+        "cache-aside",
+        "deterministic time"
+      ],
+      "statement": "Write `TTLCache` with `setex(key, ttl, value)`, `get(key)` and `ttl(key)`. After the TTL has elapsed `get` returns `None`, and `ttl` returns `-2` for a missing key (as Redis does). Use a clock object so that tests do not sleep.",
+      "starter": {
+        "lang": "python",
+        "code": "class TTLCache:\n    def __init__(self, clock):\n        self.clock = clock\n"
+      },
+      "hints": [
+        "Store the expiry time next to the value.",
+        "Compare against clock.now on every read.",
+        "Delete expired entries on access."
+      ],
+      "expected": "A value is readable before the TTL and gone afterwards.",
+      "checklist": [
+        "Expiry uses the injected clock",
+        "ttl returns remaining seconds",
+        "Missing or expired keys give -2"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "class Clock:\n    def __init__(self):\n        self.now = 0\n\nclass TTLCache:\n    def __init__(self, clock):\n        self.clock = clock\n        self.data = {}\n    def setex(self, key, ttl, value):\n        self.data[key] = (value, self.clock.now + ttl)\n    def get(self, key):\n        item = self.data.get(key)\n        if item is None:\n            return None\n        value, expires_at = item\n        if self.clock.now >= expires_at:\n            del self.data[key]\n            return None\n        return value\n    def ttl(self, key):\n        return -2 if self.get(key) is None else self.data[key][1] - self.clock.now\n\nclock = Clock()\ncache = TTLCache(clock)\ncache.setex(\"tempkey\", 60, \"value\")\nassert cache.get(\"tempkey\") == \"value\"\nassert cache.ttl(\"tempkey\") == 60\nclock.now = 59\nassert cache.get(\"tempkey\") == \"value\"\nclock.now = 60\nassert cache.get(\"tempkey\") is None\nassert cache.ttl(\"tempkey\") == -2\nprint(\"ok\")"
+        }
+      ],
+      "explanation": "Injecting the clock makes expiry testable without waiting, and checking on read mirrors lazy expiry.",
+      "extra": "Add an `invalidate(key)` method used after database writes."
+    }
+  ],
+  "interview": [
+    {
+      "id": "i1",
+      "level": 1,
+      "type": "conceptual",
+      "question": "How do containers on the same host reach each other, and why does localhost not work?",
+      "hint": "Shared network, service name, namespace.",
+      "answer": "Attach them to the same user-defined network and use the service name with the container port; Docker's DNS resolves it. Each container has its own network namespace, so localhost is itself. Published ports are for access from the host.",
+      "keyPoints": [
+        "Shared user-defined network",
+        "Service name plus container port",
+        "localhost is the container itself",
+        "Published ports are for the host"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Publish the port and connect to localhost.",
+          "why": "That is the host's view; between containers localhost is still the container."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What does an internal network change?",
+          "a": "It removes outside connectivity; services on it still talk to each other. In the lab, the databases are only on such a network."
+        }
+      ]
+    },
+    {
+      "id": "i2",
+      "level": 2,
+      "type": "conceptual",
+      "question": "Compare RabbitMQ and a Kafka-style log. When would you pick each?",
+      "hint": "Delivery model and retention.",
+      "answer": "RabbitMQ is a broker with queues and flexible routing: messages go to a consumer and are removed after the ack, which suits task distribution and routed workflows. A log such as Redpanda or Kafka retains messages; each consumer group has an offset, so multiple groups read independently and can replay, which suits event streams and analytics.",
+      "keyPoints": [
+        "Queue deletes after ack; log retains",
+        "Offsets per consumer group",
+        "Routing flexibility versus replay",
+        "Ordering is per partition in Kafka"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Kafka is just a faster RabbitMQ.",
+          "why": "They have different models; throughput is not the main difference."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How do you scale consumers in Kafka?",
+          "a": "Add consumers to the group up to the number of partitions; each partition is read by one member of the group."
+        }
+      ]
+    },
+    {
+      "id": "i3",
+      "level": 2,
+      "type": "scenario",
+      "question": "One message keeps failing and the consumer retries it endlessly. What do you do?",
+      "hint": "Poison messages and dead letters.",
+      "answer": "It is a poison message. Reject it without requeue so it goes to a dead-letter queue, keep that queue for inspection and replay, and bound retries. The lab's consumer rejects invalid JSON with requeue=False and uses requeue=True only for unexpected errors, which can loop if the error is permanent.",
+      "keyPoints": [
+        "Poison messages",
+        "Reject without requeue",
+        "Dead-letter queue with inspection",
+        "Bound retries"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Requeue until it works.",
+          "why": "A permanent failure never succeeds and blocks the consumer."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How would you add a limited retry?",
+          "a": "Count attempts in a header or use a delayed retry queue, and dead-letter after the maximum."
+        }
+      ]
+    },
+    {
+      "id": "i4",
+      "level": 2,
+      "type": "conceptual",
+      "question": "How do you use Redis as a cache, and what are the risks?",
+      "hint": "Cache-aside, TTL, invalidation.",
+      "answer": "Cache-aside: check the cache, on a miss read the database and store the value with a TTL. The TTL bounds staleness; explicit invalidation on writes reduces it. Risks are stale reads, a stampede when a hot key expires, and treating the cache as the source of truth.",
+      "keyPoints": [
+        "Cache-aside flow",
+        "TTL bounds staleness",
+        "Invalidate on write",
+        "Stampede and staleness risks"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Write only to Redis for speed.",
+          "why": "Data in a cache can be evicted or lost; the database must stay authoritative."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How do you avoid a stampede?",
+          "a": "Add jitter to TTLs, use a lock or single-flight per key, or refresh early."
+        }
+      ]
+    },
+    {
+      "id": "i5",
+      "level": 3,
+      "type": "debugging",
+      "question": "A Kafka client connects to the broker from a container but then times out, while the same broker works from the host. Why?",
+      "hint": "Advertised listeners.",
+      "answer": "After the bootstrap connection the broker returns metadata with advertised addresses. If the container connected through the external listener it is told to use an address that only makes sense on the host (here localhost:9092). Use the internal listener address (redpanda:9093 in the lab) from containers.",
+      "keyPoints": [
+        "Bootstrap versus advertised addresses",
+        "Separate internal and external listeners",
+        "localhost inside a container is itself",
+        "Fix the bootstrap address"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Open more firewall ports.",
+          "why": "The connection succeeds; the metadata sends the client to the wrong address."
+        }
+      ],
+      "followups": [
+        {
+          "q": "Where is this configured in the lab?",
+          "a": "In the redpanda start command: `--kafka-addr` and `--advertise-kafka-addr` with `internal` and `external` listeners."
+        }
+      ]
+    },
+    {
+      "id": "i6",
+      "level": 3,
+      "type": "conceptual",
+      "question": "What is object storage, and how do presigned URLs, versioning and lifecycle rules work?",
+      "hint": "Buckets, keys and HTTP.",
+      "answer": "Object storage stores immutable objects with metadata in buckets, addressed by key over HTTP; there is no in-place editing or directory hierarchy beyond key prefixes. A presigned URL is a signed, time-limited grant for one operation. Versioning keeps previous versions of a key; lifecycle rules expire or move objects by age or prefix. MinIO provides this API locally.",
+      "keyPoints": [
+        "Objects in buckets by key",
+        "Whole-object writes",
+        "Presigned URL is signed and expiring",
+        "Versioning and lifecycle"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Object storage is a mounted filesystem.",
+          "why": "It is an HTTP API with whole-object semantics."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How do you grant a browser a one-off upload?",
+          "a": "Issue a presigned PUT URL scoped to the key and a short expiry."
+        }
+      ]
+    }
+  ],
+  "flashcards": [
+    {
+      "id": "f1",
+      "kind": "concept",
+      "front": "Host address versus container address",
+      "back": "Host: `localhost:<published port>`. Container: `<service name>:<container port>`."
+    },
+    {
+      "id": "f2",
+      "kind": "definition",
+      "front": "Internal Docker network",
+      "back": "No outside connectivity; attached services can still talk to each other."
+    },
+    {
+      "id": "f3",
+      "kind": "concept",
+      "front": "Which lab networks are internal?",
+      "back": "`private_net`, `data_net` and `security_net` (declared `internal: true`)."
+    },
+    {
+      "id": "f4",
+      "kind": "concept",
+      "front": "`*` versus `#` in a topic binding",
+      "back": "`*` is exactly one word; `#` is zero or more words."
+    },
+    {
+      "id": "f5",
+      "kind": "concept",
+      "front": "What does `order.*` bind to in the lab?",
+      "back": "The `lab.events` exchange routes keys like `order.created` to `lab.orders`."
+    },
+    {
+      "id": "f6",
+      "kind": "concept",
+      "front": "Reject with requeue=False",
+      "back": "Sends the message to the dead-letter exchange if the queue has one; requeue=True returns it to the queue."
+    },
+    {
+      "id": "f7",
+      "kind": "concept",
+      "front": "Redpanda listeners in the lab",
+      "back": "Internal `redpanda:9093` for containers; external `localhost:9092` for the host."
+    },
+    {
+      "id": "f8",
+      "kind": "concept",
+      "front": "MinIO ports in the lab",
+      "back": "S3 API: host 9001 (container 9000). Console: 9002."
+    },
+    {
+      "id": "f9",
+      "kind": "concept",
+      "front": "Why does changing POSTGRES_PASSWORD not help after the first start?",
+      "back": "The image initialises only an empty data directory; the volume keeps the old state."
+    },
+    {
+      "id": "f10",
+      "kind": "definition",
+      "front": "Cache-aside",
+      "back": "Read the cache; on a miss read the database and store the value with a TTL."
+    },
+    {
+      "id": "f11",
+      "kind": "concept",
+      "front": "Which credentials does the lab's RabbitMQ use?",
+      "back": "User `admin` (RABBITMQ_DEFAULT_USER), not `guest`; see Compose or `.env`."
+    }
+  ]
+}

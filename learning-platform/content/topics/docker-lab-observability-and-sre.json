@@ -1,0 +1,1362 @@
+{
+  "id": "docker-lab-observability-and-sre",
+  "summary": "Run Prometheus, Loki, Tempo and Grafana locally, then apply SLO, incident-response and FinOps thinking to the same lab environment.",
+  "minutes": 60,
+  "tags": [
+    "observability",
+    "prometheus",
+    "grafana",
+    "loki",
+    "tempo",
+    "sre",
+    "slo",
+    "finops"
+  ],
+  "sources": [
+    {
+      "path": "Cloud-Learnings/docker/labs/observability/README.md",
+      "note": "Objectives, service URLs and architecture"
+    },
+    {
+      "path": "Cloud-Learnings/docker/labs/observability/commands.md",
+      "note": "PromQL and LogQL queries, API calls"
+    },
+    {
+      "path": "Cloud-Learnings/docker/labs/observability/tasks.md",
+      "note": "Seven tasks including the ServiceDown drill"
+    },
+    {
+      "path": "Cloud-Learnings/docker/labs/observability/troubleshooting.md",
+      "note": "No data, no logs, no traces, alert not firing"
+    },
+    {
+      "path": "Cloud-Learnings/docker/configs/prometheus/rules/alerts.yml",
+      "note": "Four alert rules"
+    },
+    {
+      "path": "Cloud-Learnings/docker/configs/prometheus/prometheus.yml",
+      "note": "Scrape jobs and empty alertmanagers"
+    },
+    {
+      "path": "Cloud-Learnings/docker/PORTS.md",
+      "note": "Observability profile ports"
+    },
+    {
+      "path": "Cloud-Learnings/docker/labs/sre-incident-response/README.md",
+      "note": "Template lab; no detailed tasks"
+    },
+    {
+      "path": "Cloud-Learnings/docker/labs/finops-simulation/README.md",
+      "note": "Template lab; no detailed tasks"
+    },
+    {
+      "path": "Cloud-Learnings/docker/LABS.md",
+      "note": "Intended task lists for the SRE and FinOps labs"
+    },
+    {
+      "path": "Cloud-Learnings/docker/data/sample-bills/aws-cost-sample.csv",
+      "note": "Fake cost export used in the allocation sketch"
+    }
+  ],
+  "recap": {
+    "summary": "The lab pairs Prometheus, Loki and Tempo behind Grafana, fed by a sample API. Good alerts compare ratios or burn rates, wait out a `for` window, and are tested against real series. SLOs and tags turn reliability and cost into numbers.",
+    "keyPoints": [
+      "Metrics, logs and traces answer different questions",
+      "Grafana uses Docker DNS names for data sources",
+      "`for:` delays firing until the condition holds",
+      "HighErrorRate compares an absolute rate, not a percentage",
+      "Error budget = 1 - SLO; 99.9% over 30 days is 43.2 minutes",
+      "Burn rate = error ratio / budget; page on two windows",
+      "Mitigate first, diagnose second, then write a blameless postmortem",
+      "Tag coverage limits cost allocation"
+    ],
+    "definitions": [
+      {
+        "term": "SLO",
+        "meaning": "A target for a service level indicator over a time window."
+      },
+      {
+        "term": "Burn rate",
+        "meaning": "How fast the error budget is spent relative to a steady burn."
+      },
+      {
+        "term": "Cardinality",
+        "meaning": "The number of distinct label combinations, which drives metric storage cost."
+      }
+    ]
+  },
+  "sections": [
+    {
+      "id": "intro",
+      "kind": "intro",
+      "title": "Three labs, one toolbox",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "This lesson covers three labs from the repository's local Docker platform: **observability** (Prometheus, Grafana, Loki, Tempo and an OpenTelemetry Collector), **SRE incident response** and **FinOps simulation**. Everything runs on your machine through `./run.sh start <profile>`; nothing here touches a real cloud."
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "text": "In the repo, only `labs/observability` has detailed tasks, commands and a solution. `labs/sre-incident-response` and `labs/finops-simulation` contain generic template files (their `tasks.md` is the same placeholder checklist, and `commands.md` says to see the README). `LABS.md` lists the tasks those two labs are meant to have. This lesson teaches the SRE and FinOps ideas as *supplement* material and ties them back to the real stack and the sample bill in the repo.",
+          "title": "Be honest about what the repo contains"
+        },
+        {
+          "t": "md",
+          "text": "Sections marked *repo* follow the files in the sources list. Sections marked *supplement* add background the repo does not cover."
+        }
+      ]
+    },
+    {
+      "id": "why",
+      "kind": "why",
+      "title": "Why observability, SRE and FinOps belong together",
+      "level": "beginner",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "- **You cannot fix what you cannot see.** Metrics tell you *that* something is wrong, logs and traces tell you *where* and *why*.\n- **Reliability is a budget, not a wish.** An SLO turns \"be reliable\" into a number you can spend, which decides whether you ship or stabilise.\n- **Cost is a signal too.** A sudden cost jump, an untagged resource or an idle instance is an operational finding, exactly like an error spike."
+        },
+        {
+          "t": "md",
+          "text": "Interviews for platform and SRE roles ask about all three: the pillars of observability, how to alert without paging people for noise, how to run an incident, and how to attribute cloud spend to teams."
+        }
+      ]
+    },
+    {
+      "id": "stack",
+      "kind": "concepts",
+      "title": "The lab's observability stack",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The observability lab uses the LGTM stack: **L**oki (logs), **G**rafana (dashboards), **T**empo (traces) and Prometheus for **M**etrics. A sample API produces the data. The repo's architecture sketch, and the ports from `PORTS.md`, are shown below."
+        },
+        {
+          "t": "diagram",
+          "title": "Data flow in the observability lab",
+          "direction": "LR",
+          "nodes": [
+            {
+              "id": "api",
+              "label": "sample-api :8000",
+              "detail": "FastAPI app from the apps profile. Exposes /metrics, writes JSON logs, sends OTLP traces.",
+              "group": "app"
+            },
+            {
+              "id": "traefik",
+              "label": "Traefik",
+              "detail": "Reverse proxy. Prometheus scrapes its /metrics on traefik:8080.",
+              "group": "app"
+            },
+            {
+              "id": "otel",
+              "label": "OTel Collector",
+              "detail": "Receives OTLP on 4317 (gRPC) and 4318 (HTTP); forwards traces to Tempo. Its own metrics are on 8889.",
+              "group": "pipeline"
+            },
+            {
+              "id": "promtail",
+              "label": "Promtail",
+              "detail": "Reads Docker container logs through the Docker socket and pushes them to Loki.",
+              "group": "pipeline"
+            },
+            {
+              "id": "prom",
+              "label": "Prometheus :9090",
+              "detail": "Scrapes targets every 15s and evaluates the alert rules in alerts.yml.",
+              "group": "store"
+            },
+            {
+              "id": "loki",
+              "label": "Loki :3100",
+              "detail": "Log store queried with LogQL.",
+              "group": "store"
+            },
+            {
+              "id": "tempo",
+              "label": "Tempo :3200",
+              "detail": "Trace store, searched by service name or trace ID.",
+              "group": "store"
+            },
+            {
+              "id": "grafana",
+              "label": "Grafana :3001",
+              "detail": "One UI over all three data sources. Login admin/admin in this lab.",
+              "group": "ui"
+            }
+          ],
+          "edges": [
+            [
+              "api",
+              "otel",
+              "OTLP traces"
+            ],
+            [
+              "otel",
+              "tempo",
+              "traces"
+            ],
+            [
+              "promtail",
+              "loki",
+              "logs"
+            ],
+            [
+              "prom",
+              "api",
+              "scrape /metrics"
+            ],
+            [
+              "prom",
+              "traefik",
+              "scrape /metrics"
+            ],
+            [
+              "grafana",
+              "prom",
+              "PromQL"
+            ],
+            [
+              "grafana",
+              "loki",
+              "LogQL"
+            ],
+            [
+              "grafana",
+              "tempo",
+              "trace search"
+            ]
+          ],
+          "caption": "Simplified from labs/observability/README.md. The README also shows the collector forwarding logs to Loki; the Promtail path is the one the lab's troubleshooting notes rely on."
+        },
+        {
+          "t": "compare",
+          "title": "The three signals in this lab",
+          "columns": [
+            "Metrics",
+            "Logs",
+            "Traces"
+          ],
+          "rows": [
+            {
+              "label": "Tool",
+              "cells": [
+                "Prometheus",
+                "Loki (via Promtail)",
+                "Tempo (via OTel Collector)"
+              ]
+            },
+            {
+              "label": "Query language",
+              "cells": [
+                "PromQL",
+                "LogQL",
+                "Search by service.name or trace ID"
+              ]
+            },
+            {
+              "label": "Lab example",
+              "cells": [
+                "`rate(http_requests_total[5m])`",
+                "`{container=\"cloud-learnings-sample-api\"} |= \"ERROR\"`",
+                "`curl http://localhost:8000/api/v1/trace`, then search `sample-api`"
+              ]
+            },
+            {
+              "label": "Answers",
+              "cells": [
+                "Is it broken, how badly, since when?",
+                "What did the service say happened?",
+                "Where in the request path was the time spent?"
+              ]
+            },
+            {
+              "label": "Cost shape",
+              "cells": [
+                "Cheap: numbers per series",
+                "Grows with log volume",
+                "Grows with request volume and sampling"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "flow",
+      "kind": "how",
+      "title": "Following one request through the stack",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The lab tasks are a guided tour of one request. Generate some traffic, then find the same traffic in each signal."
+        },
+        {
+          "t": "stepper",
+          "title": "One curl, three signals",
+          "diagram": {
+            "direction": "LR",
+            "nodes": [
+              {
+                "id": "api",
+                "label": "sample-api",
+                "detail": "Handles the request.",
+                "group": "app"
+              },
+              {
+                "id": "prom",
+                "label": "Prometheus",
+                "detail": "Counter and histogram samples.",
+                "group": "store"
+              },
+              {
+                "id": "loki",
+                "label": "Loki",
+                "detail": "Structured log line.",
+                "group": "store"
+              },
+              {
+                "id": "tempo",
+                "label": "Tempo",
+                "detail": "Trace with spans.",
+                "group": "store"
+              },
+              {
+                "id": "grafana",
+                "label": "Grafana",
+                "detail": "Explore view.",
+                "group": "ui"
+              }
+            ],
+            "edges": [
+              [
+                "api",
+                "prom",
+                "metrics"
+              ],
+              [
+                "api",
+                "loki",
+                "logs"
+              ],
+              [
+                "api",
+                "tempo",
+                "traces"
+              ],
+              [
+                "grafana",
+                "prom"
+              ],
+              [
+                "grafana",
+                "loki"
+              ],
+              [
+                "grafana",
+                "tempo"
+              ]
+            ]
+          },
+          "steps": [
+            {
+              "title": "Send traffic",
+              "text": "Run the lab's loop of `curl` calls to `/health`, `/api/v1/items` and `/api/v1/trace` on port 8000.",
+              "highlight": [
+                "api"
+              ]
+            },
+            {
+              "title": "Metrics",
+              "text": "The API's middleware increments `http_requests_total` (labels method, path, status) and observes `http_request_duration_seconds`. Prometheus scrapes `/metrics` on its 15s interval, so wait a scrape or two.",
+              "highlight": [
+                "api",
+                "prom"
+              ]
+            },
+            {
+              "title": "Logs",
+              "text": "Each request logs a JSON line ('Request completed' with method, path, status). Promtail ships Docker logs to Loki; query `{container=\"cloud-learnings-sample-api\"}`.",
+              "highlight": [
+                "api",
+                "loki"
+              ]
+            },
+            {
+              "title": "Traces",
+              "text": "`/api/v1/trace` is the demo trace endpoint. The lab says to wait about 10 seconds, then search Tempo for `sample-api`.",
+              "highlight": [
+                "api",
+                "tempo"
+              ]
+            },
+            {
+              "title": "Correlate in Grafana",
+              "text": "Use Explore with each data source. Task 6 builds a dashboard with a rate panel, an active-requests stat and a logs panel.",
+              "highlight": [
+                "grafana",
+                "prom",
+                "loki",
+                "tempo"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "reveal",
+          "prompt": "Grafana shows 'No data', but `curl http://localhost:9090/-/healthy` succeeds. Name two things the lab's troubleshooting notes tell you to check next.",
+          "hint": "One is about the data source URL, one about the time picker.",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "1. The Prometheus data source URL must be `http://prometheus:9090`. Grafana runs inside Docker, so it uses Docker DNS, not `localhost`.\n2. Set the time range (top right) to something like 'Last 15 minutes'.\n\nAlso confirm traffic was generated: no requests means no series to plot."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "queries",
+      "kind": "example",
+      "title": "Queries and alert rules from the lab",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "These are the lab's own queries. They are shown, not run, here: they need the stack from the lab to be started with `./run.sh start observability` and `./run.sh start apps`."
+        },
+        {
+          "t": "code",
+          "lang": "text",
+          "code": "# Request rate\nrate(http_requests_total[5m])\n\n# Error rate (5xx responses per second)\nrate(http_requests_total{status=~\"5..\"}[5m])\n\n# 95th percentile latency\nhistogram_quantile(0.95, rate(http_request_duration_seconds_bucket[5m]))\n\n# Active requests\nhttp_requests_active",
+          "caption": "PromQL from commands.md"
+        },
+        {
+          "t": "code",
+          "lang": "text",
+          "code": "# Errors only\n{container=\"cloud-learnings-sample-api\"} |= \"ERROR\"\n\n# JSON parse + filter\n{container=\"cloud-learnings-sample-api\"} | json | level = \"ERROR\"\n\n# Count errors per minute\ncount_over_time({container=\"cloud-learnings-sample-api\"} |= \"ERROR\" [1m])",
+          "caption": "LogQL from commands.md"
+        },
+        {
+          "t": "md",
+          "text": "Prometheus loads the alert rules from `configs/prometheus/rules/alerts.yml`. The group evaluates every 30s and contains four rules."
+        },
+        {
+          "t": "compare",
+          "title": "Alert rules in alerts.yml",
+          "columns": [
+            "ServiceDown",
+            "HighErrorRate",
+            "HighLatency",
+            "ContainerRestarting"
+          ],
+          "rows": [
+            {
+              "label": "Expression",
+              "cells": [
+                "`up == 0`",
+                "`rate(http_requests_total{status=~\"5..\"}[5m]) > 0.1`",
+                "`histogram_quantile(0.95, rate(http_request_duration_seconds_bucket[5m])) > 1`",
+                "`increase(container_restart_count[15m]) > 2`"
+              ]
+            },
+            {
+              "label": "for",
+              "cells": [
+                "1m",
+                "2m",
+                "5m",
+                "none"
+              ]
+            },
+            {
+              "label": "severity",
+              "cells": [
+                "critical",
+                "warning",
+                "warning",
+                "warning"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "text": "The lab's Task 7 stops `cloud-learnings-sample-api`, waits about 2 minutes, and expects `ServiceDown` to be FIRING on `http://localhost:9090/alerts`. The rule waits one minute (`for: 1m`) after `up` becomes 0, and the group is evaluated every 30s.",
+          "title": "Alert drill"
+        }
+      ]
+    },
+    {
+      "id": "math",
+      "kind": "code",
+      "title": "Runnable sketches: latency percentiles and alert timing",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Two small pure-Python models make the PromQL behaviour concrete. They are simplified teaching models, not Prometheus's source code."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "def histogram_quantile(q, buckets):\n    \"\"\"buckets: list of (upper_bound, cumulative_count), ascending, last bound is inf.\n    Linear interpolation inside the bucket that contains the target rank,\n    the same idea PromQL's histogram_quantile uses.\"\"\"\n    total = buckets[-1][1]\n    rank = q * total\n    prev_bound, prev_count = 0.0, 0\n    for i, (bound, count) in enumerate(buckets):\n        if count >= rank:\n            if bound == float(\"inf\"):\n                # rank landed in the +Inf bucket: report the highest finite bound\n                return buckets[i - 1][0]\n            frac = (rank - prev_count) / (count - prev_count)\n            return prev_bound + (bound - prev_bound) * frac\n        prev_bound, prev_count = bound, count\n\ninf = float(\"inf\")\n# 100 requests: 50 <= 0.1s, 90 <= 0.5s, 98 <= 1s, all 100 <= +Inf\nlatency = [(0.1, 50), (0.5, 90), (1.0, 98), (inf, 100)]\n\np95 = histogram_quantile(0.95, latency)\nprint(\"p95 =\", round(p95, 4))\nassert abs(p95 - 0.8125) < 1e-9          # 0.5 + 0.5 * (95-90)/(98-90)\n\n# The mean can hide a slow tail that the percentile shows\nmean_estimate = (50 * 0.05 + 40 * 0.3 + 8 * 0.75 + 2 * 2.0) / 100   # bucket midpoints, 2.0 assumed for +Inf\nprint(\"mean ~\", round(mean_estimate, 3))\nassert mean_estimate < p95 < 1.0\n\n# If the tail is in the +Inf bucket, the answer is capped at the last finite bound\nslow = [(0.1, 10), (0.5, 20), (1.0, 40), (inf, 100)]\nassert histogram_quantile(0.95, slow) == 1.0\nprint(\"capped at\", histogram_quantile(0.95, slow))\n",
+          "caption": "Percentiles from histogram buckets: interpolation inside a bucket"
+        },
+        {
+          "t": "callout",
+          "tone": "tip",
+          "text": "A percentile from buckets is an estimate. Its accuracy depends on how well the bucket boundaries bracket your latency target, so put a bucket edge at your SLO threshold (for example 1s).",
+          "title": "Why bucket edges matter"
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "def run_alert(samples, for_seconds, interval):\n    \"\"\"samples: list of booleans, one per rule evaluation, `interval` seconds apart.\n    Returns the state after each evaluation: inactive, pending or firing.\n    An alert fires once the condition has been continuously true for >= for_seconds.\"\"\"\n    states, active_since = [], None\n    for i, cond in enumerate(samples):\n        now = i * interval\n        if not cond:\n            active_since = None\n            states.append(\"inactive\")\n        else:\n            if active_since is None:\n                active_since = now\n            states.append(\"firing\" if now - active_since >= for_seconds else \"pending\")\n    return states\n\n# alerts.yml: ServiceDown is `up == 0` with `for: 1m`; the rule group interval is 30s\ndown = [False, True, True, True, True]\nprint(run_alert(down, for_seconds=60, interval=30))\nassert run_alert(down, 60, 30) == [\"inactive\", \"pending\", \"pending\", \"firing\", \"firing\"]\n\n# A blip that recovers before `for` elapses never pages anyone\nblip = [True, True, False, True, True, False]\nassert \"firing\" not in run_alert(blip, 60, 30)\n\n# With no `for:` (like ContainerRestarting) the first true evaluation fires at once\nassert run_alert([True], 0, 30) == [\"firing\"]\nprint(\"ok\")\n",
+          "caption": "How `for:` turns a condition into pending and then firing"
+        },
+        {
+          "t": "reveal",
+          "prompt": "Why does a rule with `for: 1m` evaluated every 30s fire on the *third* evaluation after the condition starts, not the second?",
+          "hint": "Count elapsed time since the first true evaluation.",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "The first true evaluation at t=30 only starts the clock (pending, 0s elapsed). At t=60 only 30s have passed. At t=90, 60s have elapsed, which meets `for: 1m`, so it fires. The sketch's expected output shows exactly this."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "slo",
+      "kind": "advanced",
+      "title": "SLOs, error budgets and burn-rate alerts",
+      "level": "advanced",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "None of the repo's labs define an SLO; this section is general SRE background. An **SLO** (service level objective) is a target for an **SLI** (a measured indicator such as the fraction of successful requests). The **error budget** is `1 - SLO`: the failure you are allowed. The **burn rate** is how fast you spend it: `error_ratio / (1 - SLO)`."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "SLO = 0.999\nWINDOW_DAYS = 30\n\nbudget_fraction = 1 - SLO                        # allowed error ratio\nbudget_minutes = WINDOW_DAYS * 24 * 60 * budget_fraction\nprint(\"error budget: %.1f minutes per %d days\" % (budget_minutes, WINDOW_DAYS))\nassert abs(budget_minutes - 43.2) < 1e-9\n\ndef burn_rate(error_ratio):\n    \"\"\"1.0 means the budget is spent exactly at the end of the window.\"\"\"\n    return error_ratio / budget_fraction\n\ndef hours_to_exhaust(rate):\n    return WINDOW_DAYS * 24 / rate\n\nassert abs(burn_rate(0.001) - 1.0) < 1e-9\nassert abs(burn_rate(0.005) - 5.0) < 1e-9\nassert abs(hours_to_exhaust(1.0) - 720) < 1e-9\n\n# Multi-window page: both the long and the short window must be burning fast\ndef should_page(err_1h, err_5m, threshold=14.4):\n    return burn_rate(err_1h) >= threshold and burn_rate(err_5m) >= threshold\n\n# 14.4x for one hour spends 2% of the 30-day budget\nspent = 14.4 * 1 / (WINDOW_DAYS * 24)\nassert abs(spent - 0.02) < 1e-12\n\nassert should_page(0.0150, 0.0160) is True    # sustained, still happening\nassert should_page(0.0150, 0.0005) is False   # was bad, already recovered\nassert should_page(0.0020, 0.0020) is False   # slow burn, ticket not page\nprint(\"ok\")\n",
+          "caption": "Error budget and burn-rate arithmetic"
+        },
+        {
+          "t": "expand",
+          "title": "Why alert on burn rate instead of a fixed threshold?",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "A fixed rule like the lab's `HighErrorRate` fires on a raw rate. It cannot tell a brief spike that costs 0.1% of the monthly budget from an outage that eats it in hours. Burn-rate alerts scale with the SLO: a high burn rate over a long *and* a short window pages (it is serious and still happening); a slow burn opens a ticket.\n\nThe 14.4x over 1 hour threshold is a commonly cited example from Google's SRE workbook material; check it against your own SLO window before copying it."
+            }
+          ]
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "# The lab's HighErrorRate rule compares an absolute 5xx rate (requests/second) with 0.1,\n# but its description says \"Error rate > 10%\". These are different questions.\nerrors_per_s = 0.2          # 5xx responses per second\ntotal_per_s = 1000.0        # all responses per second\n\nabsolute_fires = errors_per_s > 0.1\nratio = errors_per_s / total_per_s\nratio_fires = ratio > 0.10\n\nprint(\"absolute rule fires:\", absolute_fires)\nprint(\"error ratio: %.4f%%\" % (ratio * 100))\nassert absolute_fires is True\nassert ratio_fires is False\nassert abs(ratio - 0.0002) < 1e-12\n\n# The reverse: a tiny service with 100% failures but only 0.05 req/s\nerrors_per_s, total_per_s = 0.05, 0.05\nassert (errors_per_s > 0.1) is False        # absolute rule stays silent\nassert errors_per_s / total_per_s > 0.10    # ratio rule would fire\nprint(\"ok\")\n",
+          "caption": "A rule that compares the wrong thing: absolute rate vs ratio"
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "text": "In `alerts.yml` the `HighErrorRate` description says 'Error rate > 10%', but the expression is an absolute rate of 5xx responses per second compared with 0.1. A ratio needs a division by the total request rate.",
+          "title": "Verified inconsistency in the repo"
+        }
+      ]
+    },
+    {
+      "id": "incident",
+      "kind": "advanced",
+      "title": "Running an incident (SRE lab topics)",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "`LABS.md` lists the SRE lab's intended tasks: use a runbook to diagnose a service down, find high latency from metrics, fix a bad environment variable, debug a database connection failure, identify a queue backlog, simulate memory and CPU pressure, debug missing logs, debug a bad deployment (wrong image tag) and write a postmortem. The lab directory itself only has template files, so the method below is general practice."
+        },
+        {
+          "t": "diagram",
+          "title": "Incident lifecycle",
+          "direction": "LR",
+          "nodes": [
+            {
+              "id": "detect",
+              "label": "Detect",
+              "detail": "An alert or a user report. In the lab, ServiceDown firing is the detection.",
+              "group": "respond"
+            },
+            {
+              "id": "triage",
+              "label": "Triage",
+              "detail": "Decide severity and who leads. Ask: who is affected and how badly?",
+              "group": "respond"
+            },
+            {
+              "id": "mitigate",
+              "label": "Mitigate",
+              "detail": "Stop the bleeding first (rollback, restart, scale). Root cause can wait.",
+              "group": "respond"
+            },
+            {
+              "id": "diagnose",
+              "label": "Diagnose",
+              "detail": "Use metrics, then logs, then traces to narrow the cause.",
+              "group": "investigate"
+            },
+            {
+              "id": "resolve",
+              "label": "Resolve",
+              "detail": "Confirm recovery in the same signal that detected it.",
+              "group": "investigate"
+            },
+            {
+              "id": "learn",
+              "label": "Postmortem",
+              "detail": "Blameless write-up: timeline, causes, and follow-up actions with owners.",
+              "group": "learn"
+            }
+          ],
+          "edges": [
+            [
+              "detect",
+              "triage"
+            ],
+            [
+              "triage",
+              "mitigate"
+            ],
+            [
+              "mitigate",
+              "diagnose"
+            ],
+            [
+              "diagnose",
+              "resolve"
+            ],
+            [
+              "resolve",
+              "learn"
+            ]
+          ]
+        },
+        {
+          "t": "reveal",
+          "prompt": "`ServiceDown` is firing for sample-api. Write the first three checks of a runbook, using only commands that appear in the lab's troubleshooting notes.",
+          "hint": "Container status, container logs, then the metrics endpoint.",
+          "blocks": [
+            {
+              "t": "code",
+              "lang": "bash",
+              "code": "docker ps | grep sample-api\ndocker logs cloud-learnings-sample-api --tail=20\ncurl http://localhost:8000/metrics",
+              "caption": "From labs/observability/troubleshooting.md (Prometheus target shows DOWN)",
+              "run": false
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "finops",
+      "kind": "advanced",
+      "title": "FinOps: allocating and trimming cost",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The repo ships a fake AWS cost export, `data/sample-bills/aws-cost-sample.csv` (15 rows, columns include `LinkedAccountName`, `ServiceName`, `Cost`, `ResourceTags/user:project` and `ResourceTags/user:environment`). `LABS.md` says the FinOps lab is meant to find top cost drivers, tag for allocation, spot idle resources and simulate a budget alert; the lab folder itself is a template."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "from decimal import Decimal as D\n\n# (team, service, usage_quantity, cost, project_tag) - the same 15 rows as the lab's sample bill,\n# reduced to the columns this exercise needs.\nROWS = [\n    (\"team-alpha\", \"EC2\", \"720\", \"52.56\", \"platform-api\"),\n    (\"team-alpha\", \"EC2\", \"720\", \"52.56\", \"platform-api\"),\n    (\"team-alpha\", \"EC2\", \"720\", \"105.12\", \"data-pipeline\"),\n    (\"team-alpha\", \"S3\", \"500000\", \"11.50\", \"platform-api\"),\n    (\"team-alpha\", \"RDS\", \"720\", \"52.56\", \"platform-api\"),\n    (\"team-alpha\", \"CloudFront\", \"100000000\", \"9.00\", \"platform-api\"),\n    (\"team-alpha\", \"EC2\", \"720\", \"8.76\", \"dev-tools\"),\n    (\"team-alpha\", \"EC2\", \"0\", \"0.00\", \"unused-server\"),\n    (\"team-beta\", \"EC2\", \"720\", \"175.20\", \"analytics\"),\n    (\"team-beta\", \"Redshift\", \"720\", \"180.00\", \"analytics\"),\n    (\"team-beta\", \"S3\", \"2000000\", \"46.00\", \"data-lake\"),\n    (\"team-beta\", \"EC2\", \"720\", \"52.56\", \"\"),\n    (\"team-gamma\", \"Lambda\", \"1000000\", \"1.67\", \"serverless-api\"),\n    (\"team-gamma\", \"SQS\", \"5000000\", \"2.00\", \"serverless-api\"),\n    (\"team-gamma\", \"DynamoDB\", \"720\", \"14.40\", \"serverless-api\"),\n]\n\ntotal = sum(D(r[3]) for r in ROWS)\nby_team = {}\nfor team, _svc, _qty, cost, _tag in ROWS:\n    by_team[team] = by_team.get(team, D(\"0\")) + D(cost)\n\nuntagged = sum(D(r[3]) for r in ROWS if not r[4])\nidle = [r for r in ROWS if D(r[2]) == 0]\n\nprint(\"total\", total, \"untagged\", untagged, \"coverage %.1f%%\" % (100 * (1 - untagged / total)))\nassert len(ROWS) == 15\nassert total == D(\"763.89\")\nassert by_team == {\"team-alpha\": D(\"292.06\"), \"team-beta\": D(\"453.76\"), \"team-gamma\": D(\"18.07\")}\nassert sum(by_team.values()) == total\nassert untagged == D(\"52.56\")\nassert len(idle) == 1 and idle[0][4] == \"unused-server\"\n\n# Allocate the untagged cost back to teams in proportion to their tagged spend (showback)\ntagged = {t: by_team[t] for t in by_team}\ntagged[\"team-beta\"] -= untagged\ntagged_total = sum(tagged.values())\nalloc = {t: (tagged[t] + untagged * tagged[t] / tagged_total) for t in tagged}\nassert abs(sum(alloc.values()) - total) < D(\"0.0000001\")\nprint({t: round(v, 2) for t, v in alloc.items()})\n",
+          "caption": "Cost allocation on the sample bill: totals, untagged share, idle rows, showback"
+        },
+        {
+          "t": "md",
+          "text": "Two things the file alone cannot tell you: the first two rows are identical (two identical instances, or a duplicated export row?), and a zero-usage row costs 0.00, so it is an idle-looking resource but not a saving today."
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "text": "Showback reports who consumes what without charging them; chargeback actually bills teams. Proportional allocation of untagged cost is one common convention, not the only one.",
+          "title": "Terminology"
+        }
+      ]
+    },
+    {
+      "id": "mistakes",
+      "kind": "mistakes",
+      "title": "Common mistakes",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The interactive list covers: using `localhost` for Grafana data sources, thinking an alert fires the instant a condition is true, and comparing an absolute rate with a percentage threshold. A fourth is assuming a rule that cannot match any scraped metric will ever fire."
+        }
+      ]
+    },
+    {
+      "id": "practices",
+      "kind": "best-practices",
+      "title": "Best practices",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "- Alert on symptoms users feel (errors, latency) before causes (CPU).\n- Every alert should link to a runbook and have an owner.\n- Aggregate histograms with `sum by (le)` before `histogram_quantile` when you want a service-wide percentile.\n- Keep label values low-cardinality; a `path` label should hold route templates, not raw URLs with IDs.\n- Tag resources from day one so cost can be attributed.\n- Wire Prometheus to an Alertmanager if you want notifications: the lab's `prometheus.yml` has `alertmanagers: []`, so alerts only appear in the Prometheus UI."
+        }
+      ]
+    },
+    {
+      "id": "related",
+      "kind": "related",
+      "title": "Related topics",
+      "level": "beginner",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "This lesson builds on Docker Compose basics and the general observability and SRE lesson, and connects to the cloud FinOps lesson for the cost material."
+        }
+      ]
+    }
+  ],
+  "mistakes": [
+    {
+      "id": "m1",
+      "title": "Using localhost in Grafana data sources",
+      "wrong": "Set the Prometheus data source to http://localhost:9090 because that is how you open it in the browser.",
+      "why": "Grafana runs in a container; localhost there is Grafana itself. The lab's troubleshooting notes say the URL must use Docker DNS, `http://prometheus:9090`.",
+      "fix": "Keep the compose-network URLs (`prometheus:9090`, and likewise Loki and Tempo) for data sources and use `localhost` ports only from your browser or terminal."
+    },
+    {
+      "id": "m2",
+      "title": "Expecting an alert to fire immediately",
+      "wrong": "Stop the service and look for FIRING after a few seconds.",
+      "why": "An alert with `for: 1m` sits in Pending until the condition has held that long, and the rule group is only evaluated every 30s.",
+      "fix": "Wait at least the `for` duration plus an evaluation and scrape interval (the lab suggests 2 minutes), and watch /alerts for Pending then Firing."
+    },
+    {
+      "id": "m3",
+      "title": "Comparing a rate with a percentage",
+      "wrong": "Write `rate(errors[5m]) > 0.1` and describe it as '10% errors'.",
+      "why": "That compares 5xx responses per second with 0.1. It fires for a busy healthy service and stays silent for a quiet failing one.",
+      "fix": "Divide by total request rate: `sum(rate(...5xx...)) / sum(rate(...all...)) > 0.1`, or use an SLO burn rate."
+    },
+    {
+      "id": "m4",
+      "title": "Alert rules with no matching metric",
+      "wrong": "Add a rule on `container_restart_count` and assume it protects you.",
+      "why": "A rule over a metric nobody scrapes never produces a series, so it can never fire. In this lab's `prometheus.yml` the cAdvisor job is commented out.",
+      "fix": "Check in Prometheus (Graph or Targets) that the metric exists before relying on the rule, and test the rule by causing the failure."
+    }
+  ],
+  "quiz": [
+    {
+      "id": "q1",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "In the lab, Grafana's Prometheus data source should point at http://localhost:9090.",
+      "answer": false,
+      "explain": "Grafana runs inside Docker and reaches Prometheus by service name, `http://prometheus:9090`, per the lab's troubleshooting notes.",
+      "hint": "Where does Grafana run?"
+    },
+    {
+      "id": "q2",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "Which host port serves Grafana in this lab platform?",
+      "options": [
+        "3000",
+        "3001",
+        "9090",
+        "3100"
+      ],
+      "answer": 1,
+      "explain": "PORTS.md lists Grafana on 3001 (admin/admin). Port 3000 is the Homepage dashboard.",
+      "wrong": {
+        "0": "3000 is the Homepage dashboard in the core profile.",
+        "2": "9090 is Prometheus.",
+        "3": "3100 is Loki."
+      },
+      "hint": "Port 3000 is already used by another service."
+    },
+    {
+      "id": "q3",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "`ServiceDown` is `up == 0` with `for: 1m`. You stop sample-api. What does the alert do?",
+      "options": [
+        "It becomes Pending, then FIRING once the condition has held for 1 minute",
+        "It stays Inactive until Alertmanager receives it",
+        "It fires only after 5 minutes because of the rate window",
+        "It is FIRING at the next scrape"
+      ],
+      "answer": 0,
+      "explain": "Prometheus tracks how long the condition has been true; it fires when that reaches the `for` duration. Alertmanager only handles notifications.",
+      "wrong": {
+        "3": "`for: 1m` delays firing until the condition has held a minute.",
+        "1": "Alert state is decided by Prometheus; Alertmanager only routes notifications (and none is configured here).",
+        "2": "`up == 0` has no rate window."
+      },
+      "hint": "Think of the Pending state."
+    },
+    {
+      "id": "q4",
+      "type": "mcq",
+      "kind": "debug",
+      "difficulty": 2,
+      "prompt": "What does this rule actually test?",
+      "code": {
+        "lang": "text",
+        "code": "rate(http_requests_total{status=~\"5..\"}[5m]) > 0.1"
+      },
+      "options": [
+        "That the 95th percentile exceeds 0.1 seconds",
+        "That 0.1 requests are currently active",
+        "That more than 10% of requests fail",
+        "That a series of 5xx responses exceeds 0.1 per second"
+      ],
+      "answer": 3,
+      "explain": "`rate()` yields per-second increase. Without a division by total traffic it is an absolute rate, not a ratio.",
+      "wrong": {
+        "2": "No division by the total request rate is present.",
+        "0": "That would need histogram_quantile on a duration histogram.",
+        "1": "Active requests are the `http_requests_active` gauge."
+      },
+      "hint": "What unit does rate() return?"
+    },
+    {
+      "id": "q5",
+      "type": "mcq",
+      "kind": "code",
+      "difficulty": 2,
+      "prompt": "With a 99.9% SLO, what burn rate does a steady 0.5% error ratio represent?",
+      "code": {
+        "lang": "python",
+        "code": "slo = 0.999\nerror_ratio = 0.005\nprint(error_ratio / (1 - slo))"
+      },
+      "options": [
+        "0.005",
+        "0.5",
+        "5.0",
+        "50.0"
+      ],
+      "answer": 2,
+      "explain": "0.005 / 0.001 = 5.0, so the budget is being spent five times faster than a steady burn that ends exactly at the end of the window.",
+      "wrong": {
+        "1": "You did not divide by the budget fraction 0.001.",
+        "3": "That would be a 5% error ratio.",
+        "0": "That is the error ratio itself."
+      },
+      "hint": "Budget fraction is 1 - SLO."
+    },
+    {
+      "id": "q6",
+      "type": "multi",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "The lab's `prometheus.yml` has `alertmanagers: []`. Which statements are true?",
+      "options": [
+        "Rules are still evaluated and alerts can appear on Prometheus's /alerts page",
+        "No notifications are delivered, because no Alertmanager is configured",
+        "Alert rule evaluation is disabled",
+        "Prometheus will forward alerts to Grafana automatically"
+      ],
+      "answer": [
+        0,
+        1
+      ],
+      "explain": "`alertmanagers` only lists notification targets. Rule evaluation is controlled by `rule_files` and `evaluation_interval`.",
+      "wrong": {
+        "2": "Evaluation is driven by rule_files, which is set.",
+        "3": "Nothing in the config sends alerts to Grafana."
+      },
+      "hint": "Evaluation and notification are separate steps."
+    },
+    {
+      "id": "q7",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 2,
+      "prompt": "Loki's `/ready` endpoint returns ready, but a LogQL query for sample-api returns nothing even though you sent traffic. Which check does the lab's troubleshooting note give first?",
+      "options": [
+        "Restart Tempo",
+        "Check Promtail's logs and that the Docker socket is mounted into it",
+        "Lower the Prometheus scrape interval",
+        "Change the Grafana password"
+      ],
+      "answer": 1,
+      "explain": "Promtail reads Docker container logs through the Docker socket and pushes them to Loki, so it is the first suspect when Loki is healthy but empty.",
+      "wrong": {
+        "0": "Tempo stores traces, not logs.",
+        "2": "Scrape interval affects metrics only.",
+        "3": "Credentials do not change whether logs arrive."
+      },
+      "hint": "Who ships logs into Loki?"
+    },
+    {
+      "id": "q8",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "A burn rate of 1.0 means the error budget would be exactly used up at the end of the SLO window.",
+      "answer": true,
+      "explain": "Burn rate is the ratio of your error rate to the allowed rate, so at 1.0 you consume the whole budget over the window.",
+      "hint": "Burn rate 1 equals the allowed rate."
+    },
+    {
+      "id": "q9",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "How many minutes of full downtime does a 99.9% SLO allow over 30 days?",
+      "options": [
+        "43.2",
+        "432",
+        "0.432",
+        "4.32"
+      ],
+      "answer": 0,
+      "explain": "30 x 24 x 60 = 43,200 minutes; 0.1% of that is 43.2.",
+      "wrong": {
+        "3": "That is for 99.99%.",
+        "1": "That is 1% of the window (99% SLO).",
+        "2": "Off by two orders of magnitude."
+      },
+      "hint": "0.1% of 43,200."
+    },
+    {
+      "id": "q10",
+      "type": "short",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "Which PromQL function does the lab use to compute the 95th percentile latency from histogram buckets?",
+      "accept": [
+        "histogram_quantile"
+      ],
+      "modelAnswer": "histogram_quantile(0.95, rate(http_request_duration_seconds_bucket[5m]))",
+      "explain": "It estimates a quantile by interpolating inside the bucket where the target rank falls.",
+      "hint": "The function name contains the word 'quantile'."
+    },
+    {
+      "id": "q11",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 3,
+      "prompt": "Given only the scrape jobs that are active in this lab's `prometheus.yml` (prometheus, traefik, sample-api, otel-collector, grafana), why is `ContainerRestarting` (`increase(container_restart_count[15m]) > 2`) unlikely to ever fire?",
+      "options": [
+        "Prometheus does not support `increase()`",
+        "Severity warning rules are never evaluated",
+        "Its `for` is too long",
+        "No active job exposes `container_restart_count`; the cAdvisor job is commented out"
+      ],
+      "answer": 3,
+      "explain": "A rule over a metric that is never scraped yields no series. The config's cAdvisor job is a commented-out example.",
+      "wrong": {
+        "2": "The rule has no `for` at all.",
+        "0": "`increase()` is a standard PromQL function.",
+        "1": "Severity is only a label."
+      },
+      "hint": "Look at which jobs are commented out."
+    }
+  ],
+  "exercises": [
+    {
+      "id": "e1",
+      "title": "Write the three queries",
+      "difficulty": 1,
+      "kind": "concept",
+      "objective": "Pick the right signal and query language for a question.",
+      "concepts": [
+        "PromQL",
+        "LogQL",
+        "signals"
+      ],
+      "statement": "Using the lab's metric and container names, write: (a) a PromQL query for requests per second to `/health` over 5 minutes; (b) a LogQL query for log lines containing ERROR from the sample API; (c) a PromQL query for the 95th percentile request duration.",
+      "hints": [
+        "The counter is `http_requests_total` and has a `path` label.",
+        "The container name is `cloud-learnings-sample-api`.",
+        "Percentiles need `histogram_quantile` over the `_bucket` series."
+      ],
+      "expected": "Three queries that match the lab's metric names.",
+      "checklist": [
+        "Used rate() on a counter",
+        "Filtered by path label",
+        "Used a LogQL stream selector with a line filter",
+        "Used the _bucket series for the percentile"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "text",
+          "code": "rate(http_requests_total{path=\"/health\"}[5m])\n\n{container=\"cloud-learnings-sample-api\"} |= \"ERROR\"\n\nhistogram_quantile(0.95, rate(http_request_duration_seconds_bucket[5m]))",
+          "run": false
+        }
+      ],
+      "explanation": "Counters need rate(); logs are selected by label then filtered by text; percentiles come from histogram buckets.",
+      "extra": "Make (c) service-wide by wrapping the rate in `sum by (le) (...)`."
+    },
+    {
+      "id": "e2",
+      "title": "Fix the error-rate alert",
+      "difficulty": 2,
+      "kind": "debug",
+      "objective": "Turn an absolute-rate alert into a true ratio alert.",
+      "concepts": [
+        "alert design",
+        "ratios"
+      ],
+      "statement": "The lab's `HighErrorRate` says 'Error rate > 10%' but compares an absolute rate with 0.1. Rewrite the `expr` so it fires when more than 10% of requests per job are 5xx. Then run the starter to check why the old rule misbehaves.",
+      "starter": {
+        "lang": "python",
+        "code": "errors, total = 0.2, 1000.0\nprint('old rule fires:', errors > 0.1)\nprint('ratio:', errors / total)"
+      },
+      "hints": [
+        "You need two rate() terms and a division.",
+        "Aggregate both sides with the same label, such as `job`.",
+        "Compare the quotient with 0.1."
+      ],
+      "expected": "A PromQL expression dividing the 5xx rate by the total rate, aggregated by job.",
+      "checklist": [
+        "Numerator filters status=~\"5..\"",
+        "Denominator has no status filter",
+        "Both sides aggregated by the same labels",
+        "Threshold is 0.1"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "text",
+          "code": "sum by (job) (rate(http_requests_total{status=~\"5..\"}[5m]))\n/\nsum by (job) (rate(http_requests_total[5m]))\n> 0.1",
+          "run": false
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "errors, total = 0.2, 1000.0\nassert errors > 0.1                  # old rule fires on a healthy busy service\nassert errors / total < 0.10         # the ratio rule would not\nprint('ok')"
+        }
+      ],
+      "explanation": "Dividing by the total makes the threshold independent of traffic volume.",
+      "extra": "What happens when the denominator is zero? Prometheus returns no result for that job; decide whether that is acceptable."
+    },
+    {
+      "id": "e3",
+      "title": "Build a two-window burn-rate checker",
+      "difficulty": 3,
+      "kind": "implementation",
+      "objective": "Implement and test burn-rate paging logic.",
+      "concepts": [
+        "SLO",
+        "burn rate"
+      ],
+      "statement": "Write `decide(slo, err_long, err_short, threshold)` returning `'page'` when both windows' burn rates are at least `threshold`, `'ticket'` when only the long window is, and `'ok'` otherwise. Test with a 99.9% SLO and threshold 14.4.",
+      "starter": {
+        "lang": "python",
+        "code": "def decide(slo, err_long, err_short, threshold):\n    # your code here\n    ...\n"
+      },
+      "hints": [
+        "Burn rate = error ratio / (1 - slo).",
+        "Compute both burn rates first.",
+        "Check page before ticket."
+      ],
+      "expected": "Three correct branches tested with assertions.",
+      "checklist": [
+        "Burn rate uses 1 - slo",
+        "Page needs both windows",
+        "Ticket needs only the long window",
+        "Edge: exactly equal to threshold counts"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "def decide(slo, err_long, err_short, threshold):\n    budget = 1 - slo\n    long_burn = err_long / budget\n    short_burn = err_short / budget\n    if long_burn >= threshold and short_burn >= threshold:\n        return 'page'\n    if long_burn >= threshold:\n        return 'ticket'\n    return 'ok'\n\nassert decide(0.999, 0.0150, 0.0160, 14.4) == 'page'\nassert decide(0.999, 0.0150, 0.0005, 14.4) == 'ticket'\nassert decide(0.999, 0.0005, 0.0005, 14.4) == 'ok'\nprint('ok')"
+        }
+      ],
+      "explanation": "The short window confirms the problem is still happening, so a recovered incident does not page.",
+      "extra": "Add a second tier (for example 6x over 6 hours) that opens a ticket."
+    },
+    {
+      "id": "e4",
+      "title": "Audit the sample bill",
+      "difficulty": 2,
+      "kind": "scenario",
+      "objective": "Find the cost-allocation gaps in a billing export.",
+      "concepts": [
+        "tagging",
+        "FinOps"
+      ],
+      "statement": "Using the allocation sketch from the lesson, answer: what share of the bill is untagged, which team owns it, and which row looks idle? Then decide what you would ask the owner before deleting anything.",
+      "hints": [
+        "Look for an empty project tag.",
+        "Idle means zero usage quantity.",
+        "Zero usage also means zero cost here, so what is the real benefit of removing it?"
+      ],
+      "expected": "About 6.9% of the total is untagged (team-beta, one EC2 row); `unused-server` (team-alpha) has zero usage.",
+      "checklist": [
+        "Computed the untagged share",
+        "Named the owning team",
+        "Identified the idle row",
+        "Asked a question before deleting"
+      ],
+      "solution": [
+        {
+          "t": "md",
+          "text": "Untagged: 52.56 of 763.89, roughly 6.9%, on team-beta's `BoxUsage:t3.medium` row. Idle: `unused-server` (usage 0, cost 0.00). Ask the owner whether it is a standby or a forgotten resource, and whether it incurs cost outside this snapshot."
+        }
+      ],
+      "explanation": "Allocation depends on tag coverage; idle detection needs both usage and cost over time, not one month.",
+      "extra": "Extend the sketch to flag any row whose project tag is empty and print it."
+    }
+  ],
+  "interview": [
+    {
+      "id": "i1",
+      "level": 1,
+      "type": "conceptual",
+      "question": "What are the three pillars of observability and when do you use each?",
+      "hint": "Think what question each answers.",
+      "answer": "**Metrics** are aggregated numbers over time (is it broken?), **logs** are discrete events (what happened?), **traces** follow one request across services (where is the time going?). In the lab: Prometheus, Loki and Tempo behind one Grafana.",
+      "keyPoints": [
+        "Metrics for detection and trends",
+        "Logs for detail on an event",
+        "Traces for cross-service latency",
+        "Correlate with IDs"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Logs are enough if you grep well.",
+          "why": "Logs do not give cheap aggregation or cross-service timing."
+        }
+      ],
+      "followups": [
+        {
+          "q": "Which one is cheapest to store at scale?",
+          "a": "Metrics, because storage grows with the number of series, not with request volume."
+        }
+      ]
+    },
+    {
+      "id": "i2",
+      "level": 2,
+      "type": "conceptual",
+      "question": "Why is p95 or p99 latency more useful than the average?",
+      "hint": "Think about a slow tail.",
+      "answer": "The mean hides outliers. With 98% of requests fast and 2% very slow, the mean looks fine while real users suffer. Percentiles show the tail; they come from histograms (`histogram_quantile`), and they cannot be averaged across instances.",
+      "keyPoints": [
+        "Mean hides the tail",
+        "Percentiles from histogram buckets",
+        "Do not average percentiles",
+        "Bucket edges limit accuracy"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Average the p95 of each pod to get the service p95.",
+          "why": "Percentiles are not additive; aggregate the buckets first."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How do you get a service-wide p95 in PromQL?",
+          "a": "`histogram_quantile(0.95, sum by (le) (rate(..._bucket[5m])))`."
+        }
+      ]
+    },
+    {
+      "id": "i3",
+      "level": 2,
+      "type": "scenario",
+      "question": "Your alert for high error rate fires constantly at 3am on a nearly idle service. What is likely wrong and how do you fix it?",
+      "hint": "Absolute vs ratio.",
+      "answer": "Probably an absolute-rate threshold or too little traffic making a few errors a large ratio. Switch to a ratio with a minimum traffic condition, or to SLO burn-rate alerts over two windows, and add a `for:` duration.",
+      "keyPoints": [
+        "Use ratio not absolute rate",
+        "Add `for:`",
+        "Burn-rate alerting",
+        "Guard low traffic"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Just raise the threshold until it stops.",
+          "why": "That hides real outages during busy periods."
+        }
+      ],
+      "followups": [
+        {
+          "q": "Why use two windows?",
+          "a": "The long window shows significance, the short one shows it is still happening."
+        }
+      ]
+    },
+    {
+      "id": "i4",
+      "level": 2,
+      "type": "conceptual",
+      "question": "Explain SLI, SLO and error budget with an example.",
+      "hint": "Pick a 99.9% availability target.",
+      "answer": "SLI: fraction of successful requests. SLO: target for it, e.g. 99.9% over 30 days. Error budget: the 0.1% allowed to fail, about 43.2 minutes of full outage in 30 days. When it is spent, prioritise reliability over features.",
+      "keyPoints": [
+        "SLI is a measurement",
+        "SLO is a target",
+        "Budget = 1 - SLO",
+        "Drives release decisions"
+      ],
+      "commonWrong": [
+        {
+          "answer": "An SLA and an SLO are the same.",
+          "why": "An SLA is a contract with consequences; an SLO is an internal target."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What if the budget is exhausted?",
+          "a": "Freeze risky releases and spend effort on reliability work."
+        }
+      ]
+    },
+    {
+      "id": "i5",
+      "level": 3,
+      "type": "scenario",
+      "question": "Walk me through your first 10 minutes when paged for a service outage.",
+      "hint": "Mitigate before you diagnose.",
+      "answer": "Acknowledge, assess impact and severity, assign an incident lead and communicate. Look for the most recent change and roll back if plausible; otherwise check metrics, then logs, then traces. Confirm recovery in the signal that alerted, then write a blameless postmortem.",
+      "keyPoints": [
+        "Impact first",
+        "Mitigate before root cause",
+        "Recent changes",
+        "Confirm recovery",
+        "Blameless postmortem"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Find the root cause before touching anything.",
+          "why": "Users keep suffering; mitigation comes first."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What goes in a postmortem?",
+          "a": "Timeline, impact, causes, what worked, and follow-up actions with owners."
+        },
+        {
+          "q": "How do you debug a down service in the lab?",
+          "a": "`docker ps`, `docker logs <container> --tail=20`, then curl its /metrics endpoint."
+        }
+      ]
+    },
+    {
+      "id": "i6",
+      "level": 3,
+      "type": "debugging",
+      "question": "You defined an alert rule but it never fires even when you break the service. What do you check?",
+      "hint": "Does the series exist?",
+      "answer": "Run the expression in the Prometheus UI: does it return data? Check the target is scraped (Status, Targets), the metric name and labels, the rule file is loaded (/rules), the `for` duration, and whether an Alertmanager is configured if you expect a notification.",
+      "keyPoints": [
+        "Query the expression",
+        "Check targets",
+        "Check rules loaded",
+        "Account for for:",
+        "Alertmanager for notifications"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Prometheus must be broken.",
+          "why": "Most often the metric does not exist or the threshold compares the wrong thing."
+        }
+      ],
+      "followups": [
+        {
+          "q": "Where in this lab would you look?",
+          "a": "http://localhost:9090/rules and /alerts."
+        }
+      ]
+    }
+  ],
+  "flashcards": [
+    {
+      "id": "f1",
+      "kind": "definition",
+      "front": "SLI",
+      "back": "A measured indicator of service behaviour, such as the fraction of successful requests."
+    },
+    {
+      "id": "f2",
+      "kind": "definition",
+      "front": "SLO",
+      "back": "A target for an SLI over a window, such as 99.9% over 30 days."
+    },
+    {
+      "id": "f3",
+      "kind": "definition",
+      "front": "Error budget",
+      "back": "1 - SLO: the amount of failure you may spend. 99.9% over 30 days is 43.2 minutes."
+    },
+    {
+      "id": "f4",
+      "kind": "concept",
+      "front": "Burn rate",
+      "back": "error ratio / (1 - SLO). 1.0 uses the budget exactly over the window."
+    },
+    {
+      "id": "f5",
+      "kind": "concept",
+      "front": "Grafana's data source URL for Prometheus in the lab",
+      "back": "`http://prometheus:9090` (Docker DNS), not localhost."
+    },
+    {
+      "id": "f6",
+      "kind": "concept",
+      "front": "Lab ports: Grafana, Prometheus, Loki, Tempo",
+      "back": "3001, 9090, 3100, 3200."
+    },
+    {
+      "id": "f7",
+      "kind": "concept",
+      "front": "What does `for: 1m` do in an alert rule?",
+      "back": "The alert stays Pending until the condition has been true for one minute, then fires."
+    },
+    {
+      "id": "f8",
+      "kind": "concept",
+      "front": "PromQL function for percentiles from histograms",
+      "back": "`histogram_quantile(q, rate(<name>_bucket[5m]))`."
+    },
+    {
+      "id": "f9",
+      "kind": "definition",
+      "front": "Showback vs chargeback",
+      "back": "Showback reports cost to teams; chargeback actually bills them."
+    },
+    {
+      "id": "f10",
+      "kind": "concept",
+      "front": "Why do HighErrorRate's text and expression disagree?",
+      "back": "The text says 10% but the expression compares a per-second 5xx rate with 0.1; it needs a division by total traffic."
+    }
+  ]
+}

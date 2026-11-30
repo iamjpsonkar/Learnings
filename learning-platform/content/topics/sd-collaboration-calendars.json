@@ -1,0 +1,1510 @@
+{
+  "id": "sd-collaboration-calendars",
+  "summary": "Design collaborative editors, shared whiteboards, calendars and comment systems: OT and CRDT merges, DST-safe recurrence, tombstones, projections and stable pagination, with runnable sketches.",
+  "minutes": 80,
+  "tags": [
+    "system design",
+    "collaboration",
+    "OT",
+    "CRDT",
+    "calendar",
+    "comments",
+    "pagination",
+    "idempotency"
+  ],
+  "sources": [
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/17-collaborative-text-editor/README.md",
+      "note": "Collaborative text editor: scope and key trade-off"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/17-collaborative-text-editor/SOLUTION.md",
+      "note": "Collaborative text editor: full worked solution"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/18-shared-whiteboard/README.md",
+      "note": "Shared whiteboard: scope and key trade-off"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/18-shared-whiteboard/SOLUTION.md",
+      "note": "Shared whiteboard: full worked solution"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/19-calendar-service/README.md",
+      "note": "Calendar service: scope and key trade-off"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/19-calendar-service/SOLUTION.md",
+      "note": "Calendar service: full worked solution"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/26-comment-system/README.md",
+      "note": "Comment system: scope and key trade-off"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/26-comment-system/SOLUTION.md",
+      "note": "Comment system: full worked solution"
+    }
+  ],
+  "recap": {
+    "summary": "Collaborative systems keep one authoritative ordered or versioned record and derive everything else as rebuildable projections. They pick the smallest safe merge unit, make commands idempotent, separate ephemeral from durable traffic, and verify convergence with property tests.",
+    "keyPoints": [
+      "Editor: OT with a fenced leader, dedupe keys, revision gaps trigger resync",
+      "Whiteboard: field-level LWW, tombstones, tiles, ephemeral cursors",
+      "Calendar: rule + local time + zone, exceptions by local id, DST policy",
+      "Comments: authoritative rows, projections, pinned rank cursors",
+      "Sharded counters avoid hot rows",
+      "Recheck permissions at commit and read",
+      "Test with reordering, duplication and chaos"
+    ],
+    "definitions": [
+      {
+        "term": "OT",
+        "meaning": "Operational Transformation of concurrent operations."
+      },
+      {
+        "term": "CRDT",
+        "meaning": "A data type whose replicas merge to the same state in any order."
+      },
+      {
+        "term": "Tombstone",
+        "meaning": "A retained marker for a deleted item."
+      },
+      {
+        "term": "Outbox",
+        "meaning": "Events committed with the data they describe, relayed later."
+      },
+      {
+        "term": "Keyset cursor",
+        "meaning": "A cursor holding the last consumed ordering tuple instead of an offset."
+      }
+    ]
+  },
+  "sections": [
+    {
+      "id": "intro",
+      "kind": "intro",
+      "title": "Four systems, one problem: concurrent writers",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "A collaborative editor, a shared whiteboard, a calendar and a comment system look unrelated, but each one has many people changing shared state at once, derived views that must stay consistent with it, and clients that retry and reconnect. The four worked solutions answer with the same pattern: **one authoritative, ordered or versioned record**, plus **rebuildable projections**, plus **idempotent commands**."
+        },
+        {
+          "t": "compare",
+          "title": "The key trade-off in each README",
+          "columns": [
+            "Editor",
+            "Whiteboard",
+            "Calendar",
+            "Comments"
+          ],
+          "rows": [
+            {
+              "label": "Core choice",
+              "cells": [
+                "OT with a document leader versus a CRDT",
+                "One ordered board log versus spatial partitioning",
+                "Rule plus exceptions versus materialized instances",
+                "Synchronous versus asynchronous counters"
+              ]
+            },
+            {
+              "label": "Cost of the choice",
+              "cells": [
+                "OT needs ordered transformation; CRDTs use more metadata and garbage collection",
+                "Partitioning scales huge boards but complicates cross-tile operations",
+                "Rules are compact but query-heavy; instances need horizon management",
+                "Exact counters contend on hot threads; async counters are stale"
+              ]
+            },
+            {
+              "label": "Central invariant",
+              "cells": [
+                "All replicas converge to identical text",
+                "Duplicate and reordered operations merge to identical state",
+                "Each occurrence has one stable local identity",
+                "Read-time policy beats stale projections"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "title": "How to use this lesson",
+          "text": "Prerequisites are the services-and-events and chat-systems lessons. Idempotency keys, outboxes and WebSocket fan-out are used here without re-explaining them."
+        }
+      ]
+    },
+    {
+      "id": "why",
+      "kind": "why",
+      "title": "Why last-write-wins is not enough",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The simplest merge rule, whole-document last write wins, silently discards one user's work. Each design below finds the smallest unit that can be merged safely: a character position (editor), a field of an object (whiteboard), an occurrence (calendar), a single comment or vote (comments)."
+        },
+        {
+          "t": "reveal",
+          "prompt": "Two users edit different words of the same sentence at the same time. What does whole-document last-write-wins do, and what unit of merge avoids the loss?",
+          "hint": "Think about what the second save overwrites.",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "It keeps only one version, so the other user's edit disappears. Merging at **operation** granularity (insert or delete at a position, transformed against concurrent operations) keeps both edits. The editor note does this with operational transformation."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "editor",
+      "kind": "concepts",
+      "title": "Collaborative editing: operations, a leader and transformation",
+      "level": "advanced",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The editor note's targets are 10 million documents, up to 100 editors on a hot document and 20 operations per second per editor, with remote propagation under 200 ms p99. It chooses **Operational Transformation (OT) with one ordered document leader**, and states that a fully decentralized offline-first editor would favor a CRDT instead."
+        },
+        {
+          "t": "diagram",
+          "title": "Editor architecture",
+          "direction": "LR",
+          "nodes": [
+            {
+              "id": "clients",
+              "label": "Clients",
+              "detail": "Apply edits locally at once and keep one outstanding operation plus a buffer.",
+              "group": "edge"
+            },
+            {
+              "id": "gw",
+              "label": "WebSocket gateways",
+              "detail": "Regional and disposable; clients reconnect with their last revision.",
+              "group": "edge"
+            },
+            {
+              "id": "router",
+              "label": "Document router",
+              "detail": "Consistent hashing assigns each document to a leader.",
+              "group": "core"
+            },
+            {
+              "id": "leader",
+              "label": "Document leader",
+              "detail": "Serializes operations, transforms them against accepted ones and assigns the next revision.",
+              "group": "core"
+            },
+            {
+              "id": "log",
+              "label": "Operation log",
+              "detail": "Replicated and authoritative; holds accepted operations.",
+              "group": "store"
+            },
+            {
+              "id": "snap",
+              "label": "Snapshot worker",
+              "detail": "Replays the log into immutable snapshots for compaction.",
+              "group": "store"
+            },
+            {
+              "id": "acl",
+              "label": "ACL service",
+              "detail": "Checked on join and again before every commit.",
+              "group": "core"
+            }
+          ],
+          "edges": [
+            [
+              "clients",
+              "gw"
+            ],
+            [
+              "gw",
+              "router"
+            ],
+            [
+              "router",
+              "leader"
+            ],
+            [
+              "leader",
+              "log",
+              "append"
+            ],
+            [
+              "leader",
+              "gw",
+              "broadcast"
+            ],
+            [
+              "log",
+              "snap"
+            ],
+            [
+              "acl",
+              "leader",
+              "permissions"
+            ]
+          ]
+        },
+        {
+          "t": "stepper",
+          "title": "A local edit, end to end",
+          "steps": [
+            {
+              "title": "Apply locally",
+              "text": "The editor applies the change immediately, so typing never waits for the network."
+            },
+            {
+              "title": "Send or buffer",
+              "text": "With no outstanding operation, send it with the server revision as its base. Otherwise compose it into the local buffer."
+            },
+            {
+              "title": "Leader transforms",
+              "text": "The leader transforms the operation against every accepted operation after its base revision."
+            },
+            {
+              "title": "Durable append and revision",
+              "text": "The transformed operation is appended to the log and gets the next revision."
+            },
+            {
+              "title": "Ack and broadcast",
+              "text": "The sender gets an acknowledgement; the others receive the committed operation and transform it against their own outstanding and buffered work."
+            }
+          ]
+        },
+        {
+          "t": "md",
+          "text": "Retries are made safe by a unique `(document, client_id, client_sequence)` key: a lost acknowledgement just returns the original committed revision. A revision gap on the client triggers a resync rather than guesswork. Cursors are **ephemeral**: sampled (for example 10 per second), tagged with a revision, and safe to drop."
+        },
+        {
+          "t": "reveal",
+          "prompt": "Why must two clients' concurrent inserts at the same position use a deterministic tie-break?",
+          "hint": "What happens if each side decides 'mine goes first'?",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "Without a tie-break, replica 1 could produce `xy` and replica 2 `yx`, so they diverge. The note suggests ordering by actor or client ID. The runnable OT sketch below does this and checks every operation pair."
+            }
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "OT versus CRDT in the note",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "OT yields compact documents but needs ordered transformation (hence the leader). CRDTs merge offline naturally but carry more metadata and need garbage collection. The note says OT is not 'effortless unlimited offline merge': after a long offline period beyond the compaction floor, the client fetches a snapshot and does a three-way text merge against its saved base, showing conflicts when intent is ambiguous."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "whiteboard",
+      "kind": "concepts",
+      "title": "Shared whiteboards: field-level merge and tombstones",
+      "level": "advanced",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "A whiteboard has objects (strokes, shapes, text, layers) that users move and restyle concurrently. The note uses **object and field level last-writer-wins registers** with a version `(lamport_counter, actor_id)`, an ordered list CRDT for layer order, and **tombstones** for deletes. A per-board shard still assigns durable revisions for replay, audit and gap detection."
+        },
+        {
+          "t": "compare",
+          "title": "Durable operations versus ephemeral events",
+          "columns": [
+            "Durable (logged)",
+            "Ephemeral (lossy)"
+          ],
+          "rows": [
+            {
+              "label": "Examples",
+              "cells": [
+                "Create, move, restyle, delete, committed stroke chunks",
+                "Cursors, selections, uncommitted stroke previews"
+              ]
+            },
+            {
+              "label": "Handling",
+              "cells": [
+                "Validated, deduplicated, given a revision, broadcast",
+                "Coalesced and shed; never written to the operation log"
+              ]
+            },
+            {
+              "label": "Why",
+              "cells": [
+                "History, replay and convergence",
+                "Pointer traffic must not crowd out edits"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "md",
+          "text": "**Spatial tiles.** Object bounding boxes map to quadtree-like tiles; the snapshot manifest lists tile objects, and a viewport loads only intersecting tiles plus a margin. An object that crosses tiles has one canonical record and references from each tile. **Tombstone GC:** a tombstone may be removed only when every supported offline horizon and retained snapshot is beyond it, otherwise an old offline update can resurrect the object."
+        },
+        {
+          "t": "reveal",
+          "prompt": "An offline user changes a rectangle's color. Meanwhile another user deletes it. The offline client reconnects. What should happen?",
+          "hint": "Compare the versions of the update and the tombstone.",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "The delete has a higher version than the stale update, so the tombstone wins and the update is ignored. If the delete was *older*, the update is applied to a still-live object. The runnable LWW sketch checks that this holds in every arrival order."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "calendar",
+      "kind": "how",
+      "title": "Calendars: local time, rules, exceptions and reminders",
+      "level": "advanced",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The calendar note keeps the **wall-clock intent** (`start_local` plus an IANA time zone plus a duration) and the recurrence rule as the source of truth, and materializes only a bounded rolling horizon (12 months in the note). Each occurrence is identified by `recurrence_id_local`, the series' original local date and time, **not** by a UTC instant. That keeps exceptions attached when daylight saving changes the UTC offset."
+        },
+        {
+          "t": "diagram",
+          "title": "Calendar write path and projections",
+          "direction": "LR",
+          "nodes": [
+            {
+              "id": "api",
+              "label": "Calendar API",
+              "detail": "Validates zone, rule, window and attendees; requires an editor role.",
+              "group": "core"
+            },
+            {
+              "id": "sql",
+              "label": "Partitioned SQL",
+              "detail": "Event, exceptions, attendees and reminders in one transaction, keyed by calendar.",
+              "group": "store"
+            },
+            {
+              "id": "outbox",
+              "label": "Outbox / change log",
+              "detail": "EventChanged is written in the same transaction and relayed at least once.",
+              "group": "store"
+            },
+            {
+              "id": "expand",
+              "label": "Expander",
+              "detail": "Materializes near-term occurrences and busy intervals.",
+              "group": "proj"
+            },
+            {
+              "id": "invite",
+              "label": "Invitation worker",
+              "detail": "Creates attendee copies idempotently.",
+              "group": "proj"
+            },
+            {
+              "id": "rem",
+              "label": "Reminder planner",
+              "detail": "Creates jobs for concrete occurrences within a rolling horizon.",
+              "group": "proj"
+            },
+            {
+              "id": "fb",
+              "label": "Free/busy index",
+              "detail": "Intervals partitioned by principal and time bucket; bounded windows only.",
+              "group": "proj"
+            }
+          ],
+          "edges": [
+            [
+              "api",
+              "sql"
+            ],
+            [
+              "sql",
+              "outbox"
+            ],
+            [
+              "outbox",
+              "expand"
+            ],
+            [
+              "outbox",
+              "invite"
+            ],
+            [
+              "outbox",
+              "rem"
+            ],
+            [
+              "expand",
+              "fb"
+            ]
+          ]
+        },
+        {
+          "t": "compare",
+          "title": "Edit scopes",
+          "columns": [
+            "single",
+            "series",
+            "future (this and following)"
+          ],
+          "rows": [
+            {
+              "label": "Mechanism",
+              "cells": [
+                "Upsert an exception keyed by `recurrence_id_local`",
+                "Update the event; version + 1",
+                "Truncate the old rule and create a new series from that occurrence"
+              ]
+            },
+            {
+              "label": "Why",
+              "cells": [
+                "Moving one occurrence keeps its original identity",
+                "One rule, one history",
+                "One recurrence rule cannot cleanly describe two histories"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "md",
+          "text": "**Concurrency.** Updates carry `If-Match: version`; a mismatch returns 409 with the current version and never silently loses an edit. **DST policy.** In a spring-forward gap the default is the first valid instant after the gap. In a fall-back fold persist which offset was chosen. Record the tzdata version, and regenerate future occurrences when rules change."
+        },
+        {
+          "t": "reveal",
+          "prompt": "Why are reminder jobs keyed with the event version?",
+          "hint": "What happens to a queued job after the event is edited or cancelled?",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "The planner upserts jobs keyed by `(event, occurrence, attendee, reminder, event_version)`. Editing or cancelling advances the version, so old jobs read the current state and become harmless even before cleanup. Retries reuse the same notification idempotency key."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "comments",
+      "kind": "how",
+      "title": "Comment systems: authority, projections and stable pages",
+      "level": "advanced",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The comment note keeps **comments and one vote per user per comment authoritative** in a partitioned transactional store. Counts, ranks, search documents and caches are **versioned, rebuildable projections** fed by an outbox. Read-time policy is authoritative, so a stale projection never leaks deleted or blocked content."
+        },
+        {
+          "t": "diagram",
+          "title": "Comment read path",
+          "direction": "LR",
+          "nodes": [
+            {
+              "id": "cursor",
+              "label": "Signed cursor",
+              "detail": "Opaque, query-specific, carries an ordering tuple, not an offset.",
+              "group": "read"
+            },
+            {
+              "id": "ids",
+              "label": "Rank or chronological IDs",
+              "detail": "Ranked ID store, or the primary (created_at, id) index.",
+              "group": "read"
+            },
+            {
+              "id": "hyd",
+              "label": "Batch hydrate",
+              "detail": "Comment, author, vote and moderation state.",
+              "group": "read"
+            },
+            {
+              "id": "policy",
+              "label": "Policy filter",
+              "detail": "Apply current deletion, block, audience and safety policy.",
+              "group": "policy"
+            },
+            {
+              "id": "refill",
+              "label": "Bounded refill",
+              "detail": "If entries were filtered, scan more; the next cursor is based on the last consumed candidate.",
+              "group": "read"
+            }
+          ],
+          "edges": [
+            [
+              "cursor",
+              "ids"
+            ],
+            [
+              "ids",
+              "hyd"
+            ],
+            [
+              "hyd",
+              "policy"
+            ],
+            [
+              "policy",
+              "refill",
+              "filtered?"
+            ],
+            [
+              "refill",
+              "ids"
+            ]
+          ]
+        },
+        {
+          "t": "md",
+          "text": "**Threads.** Page top-level comments first and page replies separately by `parent_id`, with a small preview and a count. A materialized `path_key` gives a depth-first range scan but makes moves expensive, so comments generally never change parent; delete and repost instead. Deleted parents remain as tombstones to keep replies and cursors stable."
+        },
+        {
+          "t": "md",
+          "text": "**Votes and counters.** Unique `(comment_id, user_id)` prevents double votes. Consumers apply only newer vote versions and adjust sharded aggregates by the delta; periodic jobs recompute exact totals. Never serialize all votes through one hot counter row. **Ranking** uses a time-decayed score (a Wilson lower bound for quality); a feed session pins a `rank_version` so pages do not duplicate or skip when scores change."
+        },
+        {
+          "t": "reveal",
+          "prompt": "Why does the cursor contain `(rank_version, last_score, last_created_at, last_id)` instead of an offset?",
+          "hint": "Scores change between page requests.",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "An offset counts positions in a ranking that may have changed, which duplicates or skips items. A pinned rank version plus the last consumed `(score, created_at, id)` continues exactly where the previous page ended. If the snapshot expires, return an explicit cursor-expired response rather than mixing orders."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "capacity",
+      "kind": "example",
+      "title": "Capacity estimates, recomputed",
+      "level": "advanced",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "I recomputed every number in the four capacity sections. All of them reproduce from their stated assumptions."
+        },
+        {
+          "t": "compare",
+          "title": "Recomputed figures",
+          "columns": [
+            "Assumption",
+            "Result",
+            "Matches note"
+          ],
+          "rows": [
+            {
+              "label": "Editor hot document",
+              "cells": [
+                "100 editors x 20 ops/s, 200 B",
+                "2,000 ops/s, 400 KB/s, 40 MB/s fan-out to 100",
+                "Yes"
+              ]
+            },
+            {
+              "label": "Whiteboard hot board",
+              "cells": [
+                "50 users x 10 updates/s",
+                "500 pointer events/s",
+                "Yes"
+              ]
+            },
+            {
+              "label": "Calendar",
+              "cells": [
+                "100M users x 20 events/month over 30 days",
+                "about 772 writes/s, about 7,700 reads/s, 4 TB/month at 2 KB",
+                "Yes (note says about 770)"
+              ]
+            },
+            {
+              "label": "Comments",
+              "cells": [
+                "1B x 800 B; 100,000 mutations/s x 20 reads",
+                "800 GB; 2M reads/s",
+                "Yes"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "title": "One design tension to notice",
+          "text": "The editor note snapshots 'every 1,000 operations or 5 minutes'. At the hot-document rate of 2,000 operations per second the operation trigger fires every 0.5 seconds, so the 5-minute clause never matters there. That is not an error, but the snapshot worker must be sized for it (or the threshold raised) on hot documents."
+        },
+        {
+          "t": "reveal",
+          "prompt": "Why does the calendar note provision reminder delivery for at least 10x the average?",
+          "hint": "When do people schedule reminders to fire?",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "Reminders cluster on wall-clock boundaries such as five-minute marks, so the spike is much higher than the average. The note absorbs it with partitioned due buckets and queues."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "code",
+      "kind": "code",
+      "title": "Runnable sketches",
+      "level": "advanced",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "These sketches are my own minimal models, not code from the notes. They assert the properties the designs depend on."
+        },
+        {
+          "t": "md",
+          "text": "**1. OT convergence.** The note's `cat` example, then an exhaustive check that every pair of concurrent operations on a small document converges."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "from itertools import product\n\n# Operations on a string: (\"ins\", pos, text, site) or (\"del\", pos) (deletes one char).\ndef apply(doc, op):\n    if op is None:\n        return doc\n    if op[0] == \"ins\":\n        return doc[:op[1]] + op[2] + doc[op[1]:]\n    return doc[:op[1]] + doc[op[1] + 1:]\n\ndef transform(a, b):\n    \"\"\"Rewrite a so it can be applied AFTER b (both were made on the same base).\"\"\"\n    if a is None or b is None:\n        return a\n    if a[0] == \"ins\" and b[0] == \"ins\":\n        # tie-break on equal position: lower site id goes first (left)\n        if a[1] < b[1] or (a[1] == b[1] and a[3] < b[3]):\n            return a\n        return (\"ins\", a[1] + len(b[2]), a[2], a[3])\n    if a[0] == \"ins\" and b[0] == \"del\":\n        return a if a[1] <= b[1] else (\"ins\", a[1] - 1, a[2], a[3])\n    if a[0] == \"del\" and b[0] == \"ins\":\n        return a if a[1] < b[1] else (\"del\", a[1] + len(b[2]))\n    if a[1] < b[1]:\n        return a\n    if a[1] > b[1]:\n        return (\"del\", a[1] - 1)\n    return None  # both deleted the same character\n\n# The note's worked example: base \"cat\", A inserts \"s\" at 0, B deletes \"a\" at 1.\nA, B = (\"ins\", 0, \"s\", 1), (\"del\", 1)\nleft = apply(apply(\"cat\", A), transform(B, A))\nright = apply(apply(\"cat\", B), transform(A, B))\nassert left == right == \"sct\", (left, right)\n\n# Exhaustive convergence check on every pair of concurrent ops over a small doc.\nbase = \"abc\"\nops = [(\"ins\", p, t, s) for p in range(len(base) + 1) for t in \"xy\" for s in (1, 2)]\nops += [(\"del\", p) for p in range(len(base))]\nchecked = 0\nfor a, b in product(ops, ops):\n    if a[0] == \"ins\" and b[0] == \"ins\" and a[3] == b[3]:\n        continue  # two different clients never share a site id\n    one = apply(apply(base, a), transform(b, a))\n    two = apply(apply(base, b), transform(a, b))\n    assert one == two, (a, b, one, two)\n    checked += 1\nprint(\"pairs checked:\", checked, \"all converge\")"
+        },
+        {
+          "t": "md",
+          "text": "**2. Field-level LWW with tombstones.** Every arrival order, plus a duplicate delivery, produces the same visible state."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import json\nfrom itertools import permutations\n\n# version = (lamport_counter, actor_id): a deterministic total order.\ndef new_obj():\n    return {\"fields\": {}, \"versions\": {}, \"deleted\": (0, \"\")}\n\ndef apply_op(board, op):\n    if op[\"id\"] in board[\"seen\"]:          # duplicates are ignored\n        return\n    board[\"seen\"].add(op[\"id\"])\n    obj = board[\"objs\"].setdefault(op[\"obj\"], new_obj())\n    if op[\"type\"] == \"delete\":\n        if op[\"version\"] > obj[\"deleted\"]:\n            obj[\"deleted\"] = op[\"version\"]\n        return\n    if obj[\"deleted\"] >= op[\"version\"]:    # tombstone beats older/equal updates\n        return\n    for f, v in op[\"fields\"].items():\n        if op[\"version\"] > obj[\"versions\"].get(f, (0, \"\")):\n            obj[\"fields\"][f] = v\n            obj[\"versions\"][f] = op[\"version\"]\n\ndef run(ops):\n    board = {\"seen\": set(), \"objs\": {}}\n    for op in ops:\n        apply_op(board, op)\n    # visible view: a tombstoned object is hidden; otherwise its field values\n    return {k: (None if v[\"deleted\"] > (0, \"\") else v[\"fields\"]) for k, v in board[\"objs\"].items()}\n\nops = [\n    {\"id\": \"o1\", \"obj\": \"r1\", \"type\": \"set\", \"version\": (1, \"ann\"), \"fields\": {\"x\": 10, \"color\": \"red\"}},\n    {\"id\": \"o2\", \"obj\": \"r1\", \"type\": \"set\", \"version\": (2, \"bob\"), \"fields\": {\"x\": 20}},\n    {\"id\": \"o3\", \"obj\": \"r1\", \"type\": \"set\", \"version\": (2, \"cat\"), \"fields\": {\"x\": 30}},\n    {\"id\": \"o4\", \"obj\": \"r1\", \"type\": \"delete\", \"version\": (3, \"ann\")},\n    {\"id\": \"o5\", \"obj\": \"r1\", \"type\": \"set\", \"version\": (2, \"dan\"), \"fields\": {\"color\": \"blue\"}},  # stale offline edit\n    {\"id\": \"o6\", \"obj\": \"r2\", \"type\": \"set\", \"version\": (1, \"ann\"), \"fields\": {\"x\": 1, \"color\": \"red\"}},\n    {\"id\": \"o7\", \"obj\": \"r2\", \"type\": \"set\", \"version\": (2, \"bob\"), \"fields\": {\"x\": 20}},\n    {\"id\": \"o8\", \"obj\": \"r2\", \"type\": \"set\", \"version\": (2, \"cat\"), \"fields\": {\"x\": 30}},   # same counter: actor id breaks the tie\n]\nresults = {json.dumps(run(list(p) + [p[0]]), sort_keys=True) for p in permutations(ops)}   # every order, plus a duplicate delivery\nassert len(results) == 1, results\nstate = run(ops)\nassert state[\"r1\"] is None                       # delete (3) beats every older update, in any arrival order\nassert state[\"r2\"] == {\"x\": 30, \"color\": \"red\"}  # (2,\"cat\") > (2,\"bob\") > (1,\"ann\") for x; color untouched\nprint(\"all\", len(list(permutations(ops))), \"orders converge to\", state)"
+        },
+        {
+          "t": "md",
+          "text": "**3. Recurring events and daylight saving.** Local identity stays stable while UTC shifts; adding seven days to a UTC instant drifts; gaps and folds are explicit."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "from datetime import datetime, timedelta, timezone\nfrom zoneinfo import ZoneInfo\n\nNY = ZoneInfo(\"America/New_York\")\nUTC = timezone.utc\n\ndef resolve_local(naive, tz, fold=0):\n    \"\"\"Wall-clock -> UTC. Gap (spring forward): shift to first valid instant after the gap.\"\"\"\n    candidate = naive.replace(tzinfo=tz, fold=fold)\n    utc = candidate.astimezone(UTC)\n    back = utc.astimezone(tz).replace(tzinfo=None)\n    return utc, back != naive              # (instant, was_in_gap)\n\ndef expand_weekly(start_local, tz, count, cancelled=()):\n    out = []\n    for i in range(count):\n        local_id = start_local + timedelta(weeks=i)       # recurrence_id_local: original local time\n        if local_id in cancelled:\n            continue\n        utc, in_gap = resolve_local(local_id, tz)\n        out.append((local_id, utc, in_gap))\n    return out\n\nstart = datetime(2026, 3, 1, 9, 30)       # Sunday 09:30 New York; DST starts Sunday 2026-03-08\nocc = expand_weekly(start, NY, 3)\nassert [o[1].strftime(\"%H:%M\") for o in occ] == [\"14:30\", \"13:30\", \"13:30\"]   # 09:30 local, UTC shifts by an hour\nassert all(o[0].hour == 9 and o[0].minute == 30 for o in occ)\n\n# The naive \"store UTC and add 7 days\" approach drifts to 10:30 local after the change.\nnaive_utc = occ[0][1] + timedelta(weeks=1)\nassert naive_utc.astimezone(NY).strftime(\"%H:%M\") == \"10:30\"\n\n# Gap: 02:30 on 2026-03-08 does not exist in New York.\ngap_utc, in_gap = resolve_local(datetime(2026, 3, 8, 2, 30), NY)\nassert in_gap and gap_utc.astimezone(NY).strftime(\"%H:%M\") == \"03:30\"\n\n# Fold: 01:30 on 2026-11-01 happens twice; the chosen fold must be persisted.\nearly, _ = resolve_local(datetime(2026, 11, 1, 1, 30), NY, fold=0)\nlate, _ = resolve_local(datetime(2026, 11, 1, 1, 30), NY, fold=1)\nassert late - early == timedelta(hours=1)\n\n# Cancelling one occurrence by its local id still works after the DST change.\ncancelled = {datetime(2026, 3, 15, 9, 30)}\nassert [o[0].day for o in expand_weekly(start, NY, 3, cancelled)] == [1, 8]\nprint([o[1].isoformat() for o in occ], gap_utc.isoformat(), early.isoformat(), late.isoformat())"
+        },
+        {
+          "t": "md",
+          "text": "**4. Comment tree ordering.** Fixed-width path keys give depth-first order; deleted parents stay as placeholders only while they have live replies."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import math\n\ndef comp(n):                       # fixed-width sortable component (sortableComponent in the note)\n    return f\"{n:06d}\"\n\ncomments = {}                      # id -> dict\ndef add(cid, parent=None):\n    path = (comments[parent][\"path\"] if parent else \"\") + \"/\" + comp(cid)\n    comments[cid] = {\"id\": cid, \"parent\": parent, \"path\": path, \"state\": \"OK\", \"depth\": path.count(\"/\") - 1}\n\nfor cid, parent in [(1, None), (2, 1), (3, None), (4, 2), (5, 1), (6, None), (7, 3)]:\n    add(cid, parent)\ncomments[1][\"state\"] = \"DELETED\"   # deleted parent stays as a tombstone so replies keep their place\n\norder = [c[\"id\"] for c in sorted(comments.values(), key=lambda c: c[\"path\"])]\nassert order == [1, 2, 4, 5, 3, 7, 6], order       # depth-first: every subtree is contiguous\n\n# A plain string sort of unpadded ids would break this: \"/10\" sorts before \"/2\".\nassert sorted([\"/2\", \"/10\"]) == [\"/10\", \"/2\"] and sorted([f\"/{comp(2)}\", f\"/{comp(10)}\"])[0] == \"/000002\"\n\ndef visible(c):\n    if c[\"state\"] != \"DELETED\":\n        return True\n    return any(x[\"parent\"] == c[\"id\"] and x[\"state\"] == \"OK\" for x in comments.values())\n\nrendered = [c[\"id\"] for c in sorted(comments.values(), key=lambda c: c[\"path\"]) if visible(c)]\nassert rendered == order            # comment 1 still has live replies, so its placeholder is shown\ncomments[2][\"state\"] = comments[4][\"state\"] = comments[5][\"state\"] = \"DELETED\"\nassert 1 not in [c[\"id\"] for c in sorted(comments.values(), key=lambda c: c[\"path\"]) if visible(c)]\nprint(\"depth-first order\", order)\n\ndef wilson(up, total, z=1.96):\n    if total == 0:\n        return 0.0\n    p = up / total\n    return (p + z*z/(2*total) - z*math.sqrt((p*(1-p) + z*z/(4*total))/total)) / (1 + z*z/total)\n\nassert wilson(90, 100) > wilson(10, 10) > wilson(1, 1)   # confidence grows with sample size\nprint(round(wilson(1, 1), 3), round(wilson(10, 10), 3), round(wilson(90, 100), 3))"
+        },
+        {
+          "t": "md",
+          "text": "**5. Stable pagination.** Offset pages duplicate and skip when a score changes; a pinned snapshot does not."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "# Items ranked by score. Between page 1 and page 2 one score changes.\nscores = {\"a\": 90, \"b\": 80, \"c\": 70, \"d\": 60, \"e\": 50, \"f\": 40}\n\ndef ranked(s):\n    return sorted(s, key=lambda k: (-s[k], k))      # (score desc, id) tie-break\n\npage1 = ranked(scores)[:3]                           # ['a','b','c']\nscores[\"d\"] = 100                                    # a vote lands: d jumps to the top\n\n# Offset pagination: page 2 = positions 3..5 of the NEW ranking (d, a, b, c, e, f).\noffset_page2 = ranked(scores)[3:6]\nseen = page1 + offset_page2\nassert len(seen) != len(set(seen)) and seen.count(\"c\") == 2   # 'c' is shown twice\nassert \"d\" not in seen                                        # and 'd' is never shown\n\n# Pinned rank version: the cursor carries the snapshot taken when page 1 was served.\nsnapshot = {\"a\": 90, \"b\": 80, \"c\": 70, \"d\": 60, \"e\": 50, \"f\": 40}\nlast = (-snapshot[\"c\"], \"c\")                         # keyset = last consumed (score, id)\npinned_page2 = [k for k in ranked(snapshot) if (-snapshot[k], k) > last][:3]\nassert page1 + pinned_page2 == [\"a\", \"b\", \"c\", \"d\", \"e\", \"f\"]\nprint(\"offset:\", seen, \"pinned:\", page1 + pinned_page2)"
+        },
+        {
+          "t": "md",
+          "text": "**6. The capacity arithmetic** from the previous section."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "SECONDS_PER_DAY = 86_400\nMONTH = 30 * SECONDS_PER_DAY\n\n# Editor note: 100 editors x 20 ops/s, 200 B per op, fan-out to 100 users.\nops_s = 100 * 20\nassert ops_s == 2_000\nassert ops_s * 200 == 400_000                       # 400 KB/s\nassert ops_s * 200 * 100 == 40_000_000              # 40 MB/s fan-out\n# Snapshot \"every 1,000 operations or 5 minutes\": on a hot document the op trigger wins.\nassert 1_000 / ops_s == 0.5                         # a snapshot every half second\n\n# Whiteboard note: 50 users x 10 pointer updates/s.\nassert 50 * 10 == 500\n\n# Calendar note: 100M users x 20 events/month, 10 reads per write, 2 KB per series.\nwrites_month = 100_000_000 * 20\nw = writes_month / MONTH\nassert round(w) == 772 and round(w * 10) == 7716    # \"about 770/s\" and \"about 7,700/s\"\nassert writes_month * 2_000 == 4_000_000_000_000    # 4 TB/month\n\n# Comment note: 1B comments x (500 + 300) B; 100k mutations/s x 20 reads/write.\nassert 1_000_000_000 * 800 == 800_000_000_000       # 800 GB\nassert 100_000 * 20 == 2_000_000                    # 2M reads/s\nprint(\"all capacity figures reproduce\")"
+        }
+      ]
+    },
+    {
+      "id": "advanced",
+      "kind": "advanced",
+      "title": "Advanced edge cases",
+      "level": "advanced",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "expand",
+          "title": "Permissions during a live session",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "The editor and whiteboard notes both recheck permissions at commit time, not only when the socket connects. Removing edit permission closes or downgrades the live session, and share-link tokens are scoped, expiring and revocable."
+            }
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "End-to-end encryption",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "The editor note says end-to-end encryption conflicts with server-side OT unless transformation operates on encrypted structure, which needs a different design."
+            }
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "Time zone data changes",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "When tzdata changes, invalidate and regenerate affected future occurrences and re-plan reminders; historical instants stay immutable unless explicitly migrated. Expansion is deterministic for `(event version, tzdata version, range)`."
+            }
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "Free/busy under projection lag",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "If projection lag exceeds a small threshold, read the change tail or mark the response stale. Never claim a slot is free from an unknown or incomplete partition."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "best",
+      "kind": "best-practices",
+      "title": "Best practices",
+      "level": "advanced",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "- Choose the smallest merge unit and test convergence with property tests (random concurrent operations, reordering, duplication).\n- Make every command idempotent with a key and a version; make every projection versioned and rebuildable.\n- Separate ephemeral, high-rate events (cursors, previews) from durable operations.\n- Use opaque, signed, query-specific cursors with ordering tuples; pin rank versions.\n- Store local time plus zone plus the DST choice; test gaps, folds, month ends and rule changes.\n- Keep a revision or sequence so clients detect gaps and resync.\n- Recheck authorization at commit and at read time."
+        }
+      ]
+    },
+    {
+      "id": "mistakes",
+      "kind": "mistakes",
+      "title": "Common mistakes",
+      "level": "advanced",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The interactive list covers whole-document last-write-wins, storing recurring events only as UTC, offset pagination over changing ranks, a single hot counter row, and dropping tombstones too early."
+        }
+      ]
+    },
+    {
+      "id": "related",
+      "kind": "related",
+      "title": "Related topics",
+      "level": "advanced",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "This lesson extends the chat and services-and-events designs. The notifications and maps lessons use the same pattern of ephemeral versus durable traffic, sequence numbers and idempotent consumers."
+        }
+      ]
+    }
+  ],
+  "mistakes": [
+    {
+      "id": "m1",
+      "title": "Last-write-wins on the whole document",
+      "wrong": "Resolve concurrent edits by keeping the most recent save.",
+      "why": "One user's work disappears, even when the edits touched different parts.",
+      "fix": "Merge at operation (editor) or field (whiteboard) granularity."
+    },
+    {
+      "id": "m2",
+      "title": "Storing a recurring meeting only as UTC",
+      "wrong": "Save the first start time in UTC and add 7 days each week.",
+      "why": "The UTC offset changes with daylight saving, so a 09:30 local meeting drifts to 10:30.",
+      "fix": "Store local start, IANA zone and duration; resolve to UTC per occurrence under an explicit DST policy."
+    },
+    {
+      "id": "m3",
+      "title": "Offset pagination over a ranking that changes",
+      "wrong": "Use LIMIT/OFFSET on a score-sorted list.",
+      "why": "A score change between requests shifts positions, so items repeat or are skipped.",
+      "fix": "Pin a rank version and use a keyset cursor of the last consumed tuple."
+    },
+    {
+      "id": "m4",
+      "title": "One hot counter row",
+      "wrong": "Synchronously increment a single comment-count row on every write or vote.",
+      "why": "Thousands of writes per second contend on one row.",
+      "fix": "Keep authoritative rows, update sharded aggregates asynchronously from versioned events, and reconcile."
+    },
+    {
+      "id": "m5",
+      "title": "Dropping tombstones too early",
+      "wrong": "Delete the tombstone as soon as the delete is acknowledged.",
+      "why": "A late offline update with an older version can resurrect the object.",
+      "fix": "Remove a tombstone only after all supported offline horizons and retained snapshots are beyond it."
+    }
+  ],
+  "quiz": [
+    {
+      "id": "q1",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "Why does the editor note choose OT with a single document leader instead of a CRDT?",
+      "options": [
+        "CRDTs cannot represent text",
+        "OT never needs a log",
+        "OT keeps documents compact, and a leader gives the ordering OT needs; a CRDT would favor decentralized offline editing",
+        "A leader removes the need for transformation"
+      ],
+      "answer": 2,
+      "explain": "The README's trade-off: OT gives compact documents but needs ordered transformation; CRDTs merge offline naturally but use more metadata and complex garbage collection.",
+      "wrong": {
+        "0": "CRDTs can represent text; they cost metadata and GC.",
+        "1": "The note keeps a durable operation log.",
+        "3": "The leader still transforms concurrent operations against accepted ones."
+      },
+      "hint": "Ordering versus metadata."
+    },
+    {
+      "id": "q2",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "In the editor design, cursor events must be written to the durable operation log before they are broadcast.",
+      "answer": false,
+      "explain": "Cursor and presence events are ephemeral, sampled and droppable; they never block durable edits.",
+      "hint": "Is losing one cursor update harmful?"
+    },
+    {
+      "id": "q3",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "Why does the calendar note identify an occurrence by `recurrence_id_local` instead of a UTC time?",
+      "options": [
+        "DST changes the UTC offset, so a UTC id would detach exceptions from their occurrence",
+        "UTC cannot be stored in a database",
+        "Local time sorts faster",
+        "It removes the need for a time zone"
+      ],
+      "answer": 0,
+      "explain": "The original local date and time stays constant when offsets change, so exceptions stay attached.",
+      "wrong": {
+        "1": "UTC timestamps are stored fine; they are just not the stable identity.",
+        "2": "Sorting is unrelated.",
+        "3": "The IANA zone is still stored."
+      },
+      "hint": "What changes twice a year?"
+    },
+    {
+      "id": "q4",
+      "type": "multi",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "In the comment design, which are authoritative state rather than rebuildable projections?",
+      "options": [
+        "Comment rows",
+        "The single vote per user per comment",
+        "Vote aggregates (up/down counts)",
+        "Rank entries"
+      ],
+      "answer": [
+        0,
+        1
+      ],
+      "explain": "The note keeps comments and one vote per user per comment authoritative; aggregates, ranks, search and caches are projections.",
+      "wrong": {
+        "2": "Aggregates are derived and recomputed.",
+        "3": "Rank entries are rebuilt from comments and votes."
+      },
+      "hint": "What can you rebuild from the rest?"
+    },
+    {
+      "id": "q5",
+      "type": "mcq",
+      "kind": "code",
+      "difficulty": 2,
+      "prompt": "Base text `cat`. A inserts `s` at position 0 and B deletes `a` at position 1 concurrently. After A is applied, at what position must B's delete be applied?",
+      "code": {
+        "lang": "python",
+        "code": "doc = \"cat\"\nafter_A = \"s\" + doc          # \"scat\"\nprint(after_A.index(\"a\"))"
+      },
+      "options": [
+        "1",
+        "0",
+        "3",
+        "2"
+      ],
+      "answer": 3,
+      "explain": "After inserting one character before it, the 'a' moves from index 1 to 2. Deleting there gives `sct`, matching the note.",
+      "wrong": {
+        "0": "That is the original position before A.",
+        "1": "Index 0 is now the inserted character.",
+        "2": "Index 3 is the character `t`."
+      },
+      "hint": "Run the snippet."
+    },
+    {
+      "id": "q6",
+      "type": "mcq",
+      "kind": "debug",
+      "difficulty": 3,
+      "prompt": "A ranked comment feed serves page 2 with `ranked(scores)[3:6]`. Users report repeated and missing comments while votes are arriving. What is the bug and fix?",
+      "code": {
+        "lang": "python",
+        "code": "def page(scores, n, size=3):\n    ranked = sorted(scores, key=lambda k: (-scores[k], k))\n    return ranked[n * size:(n + 1) * size]"
+      },
+      "options": [
+        "The page size is too small",
+        "Offsets index a ranking that changes between requests; pin a rank version and continue from the last consumed (score, created_at, id)",
+        "sorted is not stable",
+        "Votes should be applied only at midnight"
+      ],
+      "answer": 1,
+      "explain": "The note pins a rank_version in the cursor so pagination does not duplicate or skip when scores change.",
+      "wrong": {
+        "0": "Page size does not cause shifting positions.",
+        "2": "Python's sort is stable and the key includes the id anyway.",
+        "3": "Delaying votes is not the described fix."
+      },
+      "hint": "What does the cursor carry in the note?"
+    },
+    {
+      "id": "q7",
+      "type": "short",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "What do you call the marker kept in place of a deleted object so that an older offline update cannot resurrect it?",
+      "accept": [
+        "tombstone"
+      ],
+      "modelAnswer": "A tombstone.",
+      "explain": "The whiteboard and comment notes both keep tombstones; the whiteboard removes them only after all offline horizons have passed.",
+      "hint": "Grave-related word."
+    },
+    {
+      "id": "q8",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "The calendar note advises storing only a UTC timestamp for a recurring wall-clock event.",
+      "answer": false,
+      "explain": "It says to store start_local + IANA timezone + duration, never only a UTC timestamp, for recurring wall-clock events.",
+      "hint": "Look at what drifts."
+    },
+    {
+      "id": "q9",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 3,
+      "prompt": "A weekly meeting is set for 02:30 America/New_York and one occurrence falls on the spring-forward date, where 02:30 does not exist. Under the note's default policy, when does it occur?",
+      "options": [
+        "At 02:30 UTC",
+        "It is silently dropped",
+        "At the first valid instant after the gap",
+        "At the previous day 02:30"
+      ],
+      "answer": 2,
+      "explain": "The note's DST policy: in a spring-forward gap default to the first valid instant after the gap, or use the caller's explicit reject or shift policy.",
+      "wrong": {
+        "0": "Local time is not reinterpreted as UTC.",
+        "1": "Dropping is only an explicit reject policy, not the default.",
+        "3": "Nothing moves the occurrence to the previous day."
+      },
+      "hint": "Shift forward, not back."
+    },
+    {
+      "id": "q10",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 3,
+      "prompt": "A live-event comment thread receives thousands of writes per second. Which design does the note warn against?",
+      "options": [
+        "Sharded counter deltas applied asynchronously",
+        "Synchronously updating one shared object counter row in every request",
+        "Request coalescing on cached ranked pages",
+        "Slow mode and per-user token buckets"
+      ],
+      "answer": 1,
+      "explain": "The capacity section says no request should synchronously update one shared object counter row.",
+      "wrong": {
+        "0": "The note recommends salted or sharded deltas.",
+        "2": "Coalescing and caching are listed as hot-thread protections.",
+        "3": "Rate limits and slow mode are listed protections."
+      },
+      "hint": "Contention."
+    },
+    {
+      "id": "q11",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 3,
+      "prompt": "According to the whiteboard note, when may a tombstone be removed?",
+      "options": [
+        "After every supported offline horizon, version vector and retained snapshot is beyond it",
+        "As soon as the delete is acknowledged",
+        "After 24 hours always",
+        "Never"
+      ],
+      "answer": 0,
+      "explain": "Otherwise an old offline update can resurrect the deleted data.",
+      "wrong": {
+        "1": "An immediate removal allows resurrection by late updates.",
+        "2": "The note ties removal to offline horizons, not a fixed day count.",
+        "3": "The note describes garbage collection of tombstones."
+      },
+      "hint": "Think about the oldest client that could return."
+    },
+    {
+      "id": "q12",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "What is the editor note's central invariant?",
+      "options": [
+        "Every keystroke is stored twice",
+        "Cursors are always delivered",
+        "Clients never go offline",
+        "Every accepted operation gets one revision and all clients converge to identical text"
+      ],
+      "answer": 3,
+      "explain": "The final design states that every accepted operation receives one revision and transformation must give identical text regardless of arrival order.",
+      "wrong": {
+        "0": "Duplicate storage is not an invariant.",
+        "1": "Cursor delivery is best effort.",
+        "2": "Offline behavior is handled separately."
+      },
+      "hint": "Think convergence."
+    }
+  ],
+  "exercises": [
+    {
+      "id": "e1",
+      "title": "Recompute a capacity section",
+      "difficulty": 1,
+      "kind": "code",
+      "objective": "Turn stated assumptions into rates and sizes.",
+      "concepts": [
+        "capacity estimation"
+      ],
+      "statement": "Write `calendar_numbers(users, events_per_user_month, reads_per_write, bytes_per_event, days=30)` returning (writes_per_s, reads_per_s, tb_per_month). Use the calendar note's assumptions and 1 TB = 10^12 bytes.",
+      "starter": {
+        "lang": "python",
+        "code": "def calendar_numbers(users, events_per_user_month, reads_per_write, bytes_per_event, days=30):\n    pass"
+      },
+      "hints": [
+        "Events per month is users times events per user.",
+        "Seconds per month is days * 86400.",
+        "TB = bytes / 1e12."
+      ],
+      "expected": "About 772 writes/s, 7,716 reads/s and 4.0 TB.",
+      "checklist": [
+        "Uses 86,400 seconds per day",
+        "Reads are writes times the ratio",
+        "Size is events times bytes",
+        "Returns a tuple"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "def calendar_numbers(users, events_per_user_month, reads_per_write, bytes_per_event, days=30):\n    events = users * events_per_user_month\n    w = events / (days * 86400)\n    return w, w * reads_per_write, events * bytes_per_event / 1e12\n\nw, r, tb = calendar_numbers(100_000_000, 20, 10, 2000)\nassert round(w) == 772 and round(r) == 7716 and tb == 4.0"
+        }
+      ],
+      "explanation": "Plain unit arithmetic; the note rounds to about 770 and 7,700.",
+      "extra": "Add the note's 10x peak factor and compare with the stated peaks."
+    },
+    {
+      "id": "e2",
+      "title": "Merge field versions deterministically",
+      "difficulty": 2,
+      "kind": "implementation",
+      "objective": "Implement a last-writer-wins register with a deterministic tie-break.",
+      "concepts": [
+        "LWW",
+        "Lamport timestamp"
+      ],
+      "statement": "Implement `merge(a, b)` for registers represented as `(version, value)` where `version = (counter, actor)`. It must be commutative, associative and idempotent. Test with equal counters and different actors.",
+      "starter": {
+        "lang": "python",
+        "code": "def merge(a, b):\n    pass"
+      },
+      "hints": [
+        "Compare the version tuples.",
+        "Tuples compare lexicographically.",
+        "Equal versions mean the same write; return either."
+      ],
+      "expected": "merge picks the higher version; equal counters break by actor.",
+      "checklist": [
+        "Commutative",
+        "Idempotent",
+        "Associative",
+        "Uses tuple comparison"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "def merge(a, b):\n    return a if a[0] >= b[0] else b\n\nx = ((1, \"ann\"), \"red\"); y = ((2, \"bob\"), \"blue\"); z = ((2, \"cat\"), \"green\")\nassert merge(x, y) == merge(y, x) == y\nassert merge(y, z) == merge(z, y) == z\nassert merge(x, x) == x\nassert merge(merge(x, y), z) == merge(x, merge(y, z))"
+        }
+      ],
+      "explanation": "A deterministic total order on versions makes the merge a join, so arrival order and duplicates do not matter.",
+      "extra": "Why does a plain wall-clock timestamp risk ties or reordering across devices?"
+    },
+    {
+      "id": "e3",
+      "title": "Fix the DST drift",
+      "difficulty": 3,
+      "kind": "debug",
+      "objective": "Replace UTC arithmetic with local-time recurrence.",
+      "concepts": [
+        "DST",
+        "recurrence_id_local"
+      ],
+      "statement": "This function generates weekly occurrences by adding 7 days to a UTC instant. For a 09:30 America/New_York meeting starting 2026-03-01 it drifts after 2026-03-08. Fix it so every occurrence is 09:30 local.",
+      "starter": {
+        "lang": "python",
+        "code": "from datetime import datetime, timedelta, timezone\nfrom zoneinfo import ZoneInfo\n\nNY = ZoneInfo(\"America/New_York\")\n\ndef weekly(start_local, count):\n    first = start_local.replace(tzinfo=NY).astimezone(timezone.utc)\n    return [first + timedelta(weeks=i) for i in range(count)]"
+      },
+      "hints": [
+        "Do the weekly step on the naive local datetime.",
+        "Convert each local time to UTC separately.",
+        "Check .astimezone(NY).hour."
+      ],
+      "expected": "UTC times 14:30, 13:30, 13:30 for the first three Sundays; local hour always 9.",
+      "checklist": [
+        "Recurrence step is on local time",
+        "Zone attached per occurrence",
+        "UTC offset changes after the transition",
+        "Local time stays 09:30"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "from datetime import datetime, timedelta, timezone\nfrom zoneinfo import ZoneInfo\n\nNY = ZoneInfo(\"America/New_York\")\n\ndef weekly(start_local, count):\n    return [(start_local + timedelta(weeks=i)).replace(tzinfo=NY).astimezone(timezone.utc) for i in range(count)]\n\nout = weekly(datetime(2026, 3, 1, 9, 30), 3)\nassert [o.strftime(\"%H:%M\") for o in out] == [\"14:30\", \"13:30\", \"13:30\"]\nassert all(o.astimezone(NY).hour == 9 for o in out)"
+        }
+      ],
+      "explanation": "Recurrence is defined in local time; each occurrence is then resolved to an instant. This ignores gap and fold handling, which a production policy must add.",
+      "extra": "Add the note's policy for a nonexistent local time."
+    },
+    {
+      "id": "e4",
+      "title": "Design hot-thread counters",
+      "difficulty": 3,
+      "kind": "design",
+      "objective": "Design counters that survive thousands of writes per second.",
+      "concepts": [
+        "sharded counters",
+        "projections",
+        "idempotency"
+      ],
+      "statement": "A live thread gets thousands of comments and votes per second. Design how the displayed comment count and vote score are maintained, how duplicates are handled, and how you detect and repair drift.",
+      "hints": [
+        "Which table is the source of truth?",
+        "Where do deltas go, and how are they keyed?",
+        "How would you recompute and compare?"
+      ],
+      "expected": "Authoritative rows plus versioned events, sharded delta aggregates applied by idempotent consumers, and periodic reconciliation.",
+      "checklist": [
+        "Authoritative state identified",
+        "No single hot row",
+        "Events versioned and deduplicated",
+        "Reconciliation compares projections to source",
+        "Staleness behavior defined"
+      ],
+      "solution": [
+        {
+          "t": "md",
+          "text": "Comments and one vote per `(comment, user)` are authoritative. Each vote change emits a versioned event with old and new values. Consumers apply only newer versions and add the delta to one of several shards of the aggregate, chosen by a salt; reads sum the shards or read a periodically merged value. Duplicates are ignored through the event version or a unique key. A periodic job recomputes exact totals from the vote table and compares; mismatches are repaired and counted as a metric. Displayed counts may lag, but a stale aggregate never grants authorization or resurrects deleted content."
+        }
+      ],
+      "explanation": "This follows the note: authoritative rows, derived rebuildable counters, sharded deltas and reconciliation.",
+      "extra": "What do you shed first under overload according to the note?"
+    }
+  ],
+  "interview": [
+    {
+      "id": "i1",
+      "level": 1,
+      "type": "conceptual",
+      "question": "Compare OT and CRDTs for collaborative text editing.",
+      "hint": "Ordering versus metadata.",
+      "answer": "OT transforms concurrent operations against each other and needs an agreed order, so it typically uses a central leader per document; documents stay compact. CRDTs give every element a unique identity so replicas merge in any order, which suits decentralized offline editing, at the cost of more metadata and garbage collection.",
+      "keyPoints": [
+        "OT: transformation, ordering, leader",
+        "CRDT: commutative merge",
+        "Metadata and GC for CRDTs",
+        "Offline support differs",
+        "State the choice and why"
+      ],
+      "commonWrong": [
+        {
+          "answer": "CRDTs are strictly better.",
+          "why": "They trade metadata and GC for decentralization."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How does OT converge with a tie?",
+          "a": "A deterministic tie-break, for example by client ID."
+        },
+        {
+          "q": "What about very long offline edits?",
+          "a": "Beyond the compaction floor, fetch a snapshot and three-way merge, showing conflicts."
+        }
+      ]
+    },
+    {
+      "id": "i2",
+      "level": 2,
+      "type": "scenario",
+      "question": "A client's acknowledgement was lost after the server committed its operation, then it reconnects. What happens?",
+      "hint": "Idempotency key and revisions.",
+      "answer": "The client resends the operation with the same `(document, client_id, client_sequence)`. The server finds the earlier commit by that key and returns the original revision and transformed delta. If the client missed broadcasts, the revision gap triggers a fetch of the operation tail or a snapshot.",
+      "keyPoints": [
+        "Dedupe key",
+        "Original ack returned",
+        "Revision gap detection",
+        "Tail or snapshot resync"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Apply the operation again.",
+          "why": "It would duplicate the edit."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What if the leader failed?",
+          "a": "A fenced replica resumes from the committed revision and the retry dedupes."
+        },
+        {
+          "q": "What if the base was compacted?",
+          "a": "Send a snapshot and rebase explicitly."
+        },
+        {
+          "q": "Where is permission checked?",
+          "a": "Again at commit, not only at connect."
+        }
+      ]
+    },
+    {
+      "id": "i3",
+      "level": 2,
+      "type": "conceptual",
+      "question": "How do you model recurring events and why do time zones make it hard?",
+      "hint": "Rule plus exceptions versus materialized.",
+      "answer": "Store the rule, local start, IANA zone and duration, with exceptions keyed by the occurrence's original local time, and expand a bounded window on demand or ahead of time. UTC offsets change with daylight saving, so recurring wall-clock events must be resolved to UTC per occurrence under an explicit gap and fold policy, with the tzdata version recorded.",
+      "keyPoints": [
+        "Rule + local time + zone",
+        "Exceptions by local id",
+        "Bounded materialization",
+        "Gap/fold policy",
+        "tzdata version"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Store all occurrences in UTC forever.",
+          "why": "Unbounded, and offset changes break the intent."
+        }
+      ],
+      "followups": [
+        {
+          "q": "Trade-off of rules versus materialized instances?",
+          "a": "Rules are compact but query-heavy; instances are fast but need horizon management."
+        },
+        {
+          "q": "What when tzdata changes?",
+          "a": "Regenerate affected future occurrences and re-plan reminders."
+        }
+      ]
+    },
+    {
+      "id": "i4",
+      "level": 3,
+      "type": "scenario",
+      "question": "Support 'edit this and following events' safely under concurrent edits.",
+      "hint": "A rule cannot describe two histories.",
+      "answer": "Use optimistic concurrency (`If-Match: version`; mismatch returns 409). For 'future', truncate the old series' rule before the occurrence and create a new series from it, carrying inherited exceptions, in one transaction that also writes the change log and outbox. Single-occurrence edits are exceptions keyed by the original local id.",
+      "keyPoints": [
+        "Version check, 409",
+        "Series split",
+        "One transaction with outbox",
+        "Exceptions keyed by local id",
+        "Idempotent projections"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Rewrite the rule in place.",
+          "why": "Past occurrences would change."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What happens to reminders?",
+          "a": "Their keys include event version, so old jobs become harmless."
+        },
+        {
+          "q": "Attendees?",
+          "a": "Organizer owns time and title; responses use their own version."
+        },
+        {
+          "q": "Duplicate create?",
+          "a": "An idempotency key returns the original result."
+        }
+      ]
+    },
+    {
+      "id": "i5",
+      "level": 2,
+      "type": "scenario",
+      "question": "Design stable pagination and hot-thread handling for a ranked comment list.",
+      "hint": "Pinned rank version and cursors.",
+      "answer": "Use a signed cursor carrying `(rank_version, last_score, last_created_at, last_id)`; pin the rank version for a few minutes and return an explicit expiry rather than mixing orders. Read IDs from a ranked store, batch hydrate, apply read-time policy, refill if filtered, and cache pages. For hot threads use sharded counters, coalescing, per-user and per-object limits, and shed expensive extras before authoritative writes.",
+      "keyPoints": [
+        "Keyset cursor",
+        "Pinned rank version",
+        "Policy filter and refill",
+        "Sharded counters",
+        "Load shedding order"
+      ],
+      "commonWrong": [
+        {
+          "answer": "OFFSET/LIMIT.",
+          "why": "Positions move when scores change."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What is the cursor based on after filtering?",
+          "a": "The last consumed candidate, not the last displayed row."
+        },
+        {
+          "q": "If ranking is down?",
+          "a": "Fall back to chronological `(created_at, id)`."
+        },
+        {
+          "q": "Why a deleted parent tombstone?",
+          "a": "To keep replies and cursors stable."
+        }
+      ]
+    },
+    {
+      "id": "i6",
+      "level": 3,
+      "type": "scenario",
+      "question": "Design a whiteboard for very large boards with 50 simultaneous editors.",
+      "hint": "Separate traffic types, then partition space.",
+      "answer": "Per-board shard assigns revisions and logs durable operations; object and field LWW with Lamport versions plus a list CRDT for layer order give convergence and offline support; deletes are tombstones. Pointer, selection and preview traffic is ephemeral and coalesced. Snapshots are tiled by space so a viewport loads only intersecting tiles plus the operation tail, with tombstone GC only past all offline horizons.",
+      "keyPoints": [
+        "Durable versus ephemeral",
+        "Field-level LWW with versions",
+        "Tombstones and GC rule",
+        "Spatial tiles and viewport loading",
+        "Revisions for gap detection"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Send every pointer move through the operation log.",
+          "why": "It would crowd out durable edits and bloat history."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What about objects spanning tiles?",
+          "a": "One canonical record with references from each tile."
+        },
+        {
+          "q": "Asset uploads?",
+          "a": "Signed upload, scan, immutable key; an object may reference only a READY authorized asset."
+        },
+        {
+          "q": "Verification?",
+          "a": "Property tests randomly reorder and duplicate operations and assert identical state."
+        }
+      ]
+    }
+  ],
+  "flashcards": [
+    {
+      "id": "f1",
+      "kind": "definition",
+      "front": "Operational Transformation",
+      "back": "Rewrite a concurrent operation so applying it after another gives the same result on every replica."
+    },
+    {
+      "id": "f2",
+      "kind": "concept",
+      "front": "Why a document leader in OT?",
+      "back": "It serializes operations so each gets one revision and a defined transform order."
+    },
+    {
+      "id": "f3",
+      "kind": "definition",
+      "front": "Tombstone",
+      "back": "A marker for a deleted item so older updates cannot resurrect it; removed only after all offline horizons pass."
+    },
+    {
+      "id": "f4",
+      "kind": "definition",
+      "front": "LWW version (counter, actor)",
+      "back": "Lamport counter plus actor id gives a deterministic total order for tie-breaks."
+    },
+    {
+      "id": "f5",
+      "kind": "concept",
+      "front": "Ephemeral vs durable events",
+      "back": "Cursors and previews are lossy and unlogged; edits are logged, deduplicated and revisioned."
+    },
+    {
+      "id": "f6",
+      "kind": "definition",
+      "front": "recurrence_id_local",
+      "back": "The series' original local date and time that identifies one occurrence, stable across DST."
+    },
+    {
+      "id": "f7",
+      "kind": "concept",
+      "front": "DST gap default (calendar note)",
+      "back": "Use the first valid instant after the gap, or an explicit reject or shift policy."
+    },
+    {
+      "id": "f8",
+      "kind": "concept",
+      "front": "If-Match version on edits",
+      "back": "A mismatch returns 409 with the current version; edits are never silently lost."
+    },
+    {
+      "id": "f9",
+      "kind": "concept",
+      "front": "Why pin a rank_version?",
+      "back": "So page 2 continues the same ordering that page 1 used."
+    },
+    {
+      "id": "f10",
+      "kind": "concept",
+      "front": "Authoritative vs projection",
+      "back": "Comments and one vote per user are authoritative; counts, ranks, search and caches are rebuildable."
+    },
+    {
+      "id": "f11",
+      "kind": "concept",
+      "front": "Outbox",
+      "back": "An event row written in the same transaction as the change, relayed at least once to consumers."
+    }
+  ]
+}

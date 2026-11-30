@@ -50,6 +50,12 @@ test('validator rejects runnable snippets that read machine-specific paths, but 
   assert.equal(withCode('python', "print('/home/ubuntu is a server path')").length, 0);
 });
 
+test('catalog validator requires prerequisites and related to be arrays', () => {
+  const bad = structuredClone(catalog);
+  delete bad.topics[0].related;
+  assert.ok(validateCatalog(bad).errors.some((e) => /related must be an array/.test(e)));
+});
+
 test('catalog validator detects prerequisite cycles', () => {
   const bad = structuredClone(catalog);
   bad.topics.find((t) => t.id === 'docker-fundamentals').prerequisites = ['k8s-architecture'];

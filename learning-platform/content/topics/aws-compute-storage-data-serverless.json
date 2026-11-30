@@ -1,0 +1,1458 @@
+{
+ "id": "aws-compute-storage-data-serverless",
+ "summary": "Load balancing and Auto Scaling, Lambda, S3 lifecycle, RDS and Aurora, DynamoDB design, SQS/SNS, EventBridge, Step Functions and API Gateway on AWS.",
+ "minutes": 55,
+ "tags": [
+  "aws",
+  "ec2",
+  "lambda",
+  "s3",
+  "dynamodb",
+  "aurora",
+  "sqs",
+  "step functions"
+ ],
+ "sources": [
+  {
+   "path": "Cloud-Learnings/05-aws/04-compute/auto-scaling.md",
+   "note": "ASG concepts, scaling policies, refresh, common issues"
+  },
+  {
+   "path": "Cloud-Learnings/05-aws/04-compute/load-balancers.md",
+   "note": "ALB, NLB, GLB comparison and health checks"
+  },
+  {
+   "path": "Cloud-Learnings/05-aws/04-compute/lambda.md",
+   "note": "Concurrency, pricing, SQS batch handler"
+  },
+  {
+   "path": "Cloud-Learnings/05-aws/05-storage/s3.md",
+   "note": "Storage classes, versioning, lifecycle"
+  },
+  {
+   "path": "Cloud-Learnings/05-aws/06-databases/rds.md",
+   "note": "RDS replicas, RDS Proxy"
+  },
+  {
+   "path": "Cloud-Learnings/05-aws/06-databases/aurora.md",
+   "note": "Aurora architecture and endpoints"
+  },
+  {
+   "path": "Cloud-Learnings/05-aws/06-databases/dynamodb.md",
+   "note": "Keys, single-table design, capacity, hot partitions"
+  },
+  {
+   "path": "Cloud-Learnings/05-aws/08-serverless/sqs-sns.md",
+   "note": "Queues, DLQ, fan-out"
+  },
+  {
+   "path": "Cloud-Learnings/05-aws/08-serverless/eventbridge.md",
+   "note": "Rules, patterns, Pipes, Scheduler"
+  },
+  {
+   "path": "Cloud-Learnings/05-aws/08-serverless/step-functions.md",
+   "note": "Workflow types, ASL, retry and catch"
+  },
+  {
+   "path": "Cloud-Learnings/05-aws/08-serverless/api-gateway.md",
+   "note": "REST vs HTTP APIs, authorizers"
+  }
+ ],
+ "recap": {
+  "summary": "Compute scales through ASGs behind load balancers; Lambda scales by concurrency; data services differ in storage model and access patterns. Messaging and orchestration services rely on retries, visibility timeouts and idempotency.",
+  "keyPoints": [
+   "ASG health check grace period must exceed boot time.",
+   "ALB is layer 7, NLB layer 4 with static IPs.",
+   "Reserved concurrency caps a Lambda; provisioned removes cold starts.",
+   "S3 delete markers keep old versions; use lifecycle rules.",
+   "Aurora shares storage across 3 AZs with up to 15 readers.",
+   "DynamoDB: pick high-cardinality keys, shard hot writes.",
+   "SQS visibility timeout must exceed processing time; use a DLQ.",
+   "Step Functions Standard is exactly-once; Express async is at-least-once."
+  ],
+  "definitions": [
+   {
+    "term": "DLQ",
+    "meaning": "Dead-letter queue that receives messages after maxReceiveCount failed receives."
+   },
+   {
+    "term": "GSI",
+    "meaning": "Global secondary index with a different partition and sort key."
+   },
+   {
+    "term": "Event source mapping",
+    "meaning": "A Lambda resource that polls a stream or queue and invokes the function with batches."
+   },
+   {
+    "term": "Hot partition",
+    "meaning": "A partition receiving a disproportionate share of traffic."
+   }
+  ]
+ },
+ "sections": [
+  {
+   "id": "intro",
+   "kind": "intro",
+   "title": "Beyond the service map",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "The core-services lesson introduced EC2, Lambda, S3, DynamoDB and SQS in one breath. Here we go deeper into the repository's notes on **load balancing and Auto Scaling**, **Lambda**, **S3 versioning and lifecycle**, **RDS vs Aurora**, **DynamoDB design**, **messaging**, **EventBridge**, **Step Functions** and **API Gateway**.\n\nCommands in the sources are shown for reading only; none were run against an account while writing this lesson."
+    },
+    {
+     "t": "callout",
+     "tone": "note",
+     "title": "How to read the labels",
+     "text": "Sections marked *repo* follow the files in the sources. *Supplement* sections add background the repo does not state. Python blocks are small models of documented behaviour, and every price is a snapshot that changes over time."
+    }
+   ]
+  },
+  {
+   "id": "why",
+   "kind": "why",
+   "title": "Why this layer matters",
+   "level": "intermediate",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "- **Scaling and failure are decided here.** Health checks, concurrency limits, visibility timeouts and retries decide whether a spike becomes an outage or a queue.\n- **Cost is shaped by design.** Lambda memory, DynamoDB capacity mode and S3 lifecycle rules change the bill more than instance choice.\n- **Interviews probe trade-offs:** ALB vs NLB, RDS vs Aurora vs DynamoDB, SQS vs SNS vs EventBridge, Standard vs Express workflows."
+    }
+   ]
+  },
+  {
+   "id": "lb-asg",
+   "kind": "concepts",
+   "title": "Load balancers and Auto Scaling groups",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "An **Auto Scaling group** (ASG) keeps a fleet of EC2 instances between a **minimum** and **maximum** and tries to hold a **desired** capacity. Unhealthy instances (EC2 status check or ELB health check) are replaced. A load balancer spreads traffic over healthy targets."
+    },
+    {
+     "t": "compare",
+     "title": "ALB, NLB and GLB",
+     "columns": [
+      "ALB",
+      "NLB",
+      "GLB"
+     ],
+     "rows": [
+      {
+       "label": "OSI layer",
+       "cells": [
+        "7 (HTTP, HTTPS, gRPC)",
+        "4 (TCP, UDP, TLS)",
+        "3 (IP packets, GENEVE)"
+       ]
+      },
+      {
+       "label": "Routing",
+       "cells": [
+        "Path, host, headers, query string, method",
+        "Port and IP",
+        "All traffic"
+       ]
+      },
+      {
+       "label": "Targets",
+       "cells": [
+        "EC2, containers, Lambda, IPs",
+        "EC2, containers, IPs",
+        "Third-party appliances"
+       ]
+      },
+      {
+       "label": "Static IP",
+       "cells": [
+        "Via an associated NLB",
+        "Yes, one per AZ",
+        "No"
+       ]
+      },
+      {
+       "label": "Use for",
+       "cells": [
+        "Web apps, APIs, microservices",
+        "High-performance TCP, gaming, IoT",
+        "Firewalls, IDS/IPS inspection"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "diagram",
+     "title": "Request path in a scaled web tier",
+     "direction": "LR",
+     "nodes": [
+      {
+       "id": "client",
+       "label": "Client",
+       "detail": "Sends HTTPS requests.",
+       "group": "edge"
+      },
+      {
+       "id": "alb",
+       "label": "ALB",
+       "detail": "Terminates TLS and routes by path or host to a target group.",
+       "group": "lb"
+      },
+      {
+       "id": "tg",
+       "label": "Target group",
+       "detail": "Runs health checks; unhealthy targets receive no traffic.",
+       "group": "lb"
+      },
+      {
+       "id": "asg",
+       "label": "Auto Scaling group",
+       "detail": "Registers new instances in the target group and replaces unhealthy ones.",
+       "group": "compute"
+      },
+      {
+       "id": "ec2a",
+       "label": "Instance AZ-a",
+       "detail": "Runs the app; its security group allows the ALB only.",
+       "group": "compute"
+      },
+      {
+       "id": "ec2b",
+       "label": "Instance AZ-b",
+       "detail": "A second AZ for availability.",
+       "group": "compute"
+      }
+     ],
+     "edges": [
+      [
+       "client",
+       "alb"
+      ],
+      [
+       "alb",
+       "tg"
+      ],
+      [
+       "tg",
+       "ec2a"
+      ],
+      [
+       "tg",
+       "ec2b"
+      ],
+      [
+       "asg",
+       "tg",
+       "registers"
+      ]
+     ]
+    },
+    {
+     "t": "callout",
+     "tone": "tip",
+     "title": "Health check endpoints",
+     "text": "The notes' sample `/health` endpoint returns 200 only when critical dependencies (the database) are reachable and returns 503 otherwise, while a cache failure is treated as degraded, not unhealthy. Decide deliberately which dependencies should take an instance out of rotation."
+    },
+    {
+     "t": "expand",
+     "title": "Troubleshooting table from the notes",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "| Symptom | Likely cause | Fix |\n|---|---|---|\n| Instances launch and terminate in a loop | Health check fails too early | Increase `health-check-grace-period` |\n| Instances get no traffic | Not registered with the target group, or health check fails | Check target group health and security groups |\n| Scale-out not triggering | Cooldown active | Check scaling activity, reduce cooldown |\n| Rolling refresh stuck | Manual checkpoint required | `complete-instance-refresh` or cancel |"
+      }
+     ]
+    },
+    {
+     "t": "reveal",
+     "prompt": "New instances keep being terminated just after launch, in a loop. The app takes 3 minutes to boot. What do you change?",
+     "hint": "Who decides the instance is unhealthy, and when does it start deciding?",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "Raise the ASG **health check grace period** above the boot time. The ELB health check fails while the app is still starting, so the ASG replaces the instance before it can ever become healthy."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "scaling-policies",
+   "kind": "concepts",
+   "title": "Scaling policies and rolling updates",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "The notes list four policy styles. **Target tracking** is the recommended simplest option: pick a metric and a target value and AWS manages the alarms. **Step scaling** applies different increments at different alarm thresholds. **Scheduled scaling** acts at set times. **Predictive scaling** forecasts load 48 hours ahead.\n\n**Lifecycle hooks** pause an instance while pending or terminating so you can warm caches or drain connections. **Instance refresh** rolls a new launch template across the group with health checks."
+    },
+    {
+     "t": "stepper",
+     "title": "Instance refresh in one picture",
+     "steps": [
+      {
+       "title": "Update the launch template",
+       "text": "Create a new version (for example, a new AMI).",
+       "highlight": [
+        "lt"
+       ]
+      },
+      {
+       "title": "Start an instance refresh",
+       "text": "The ASG begins replacing instances in batches.",
+       "highlight": [
+        "asg2"
+       ]
+      },
+      {
+       "title": "Health-gated replacement",
+       "text": "New instances must pass health checks before more old ones are removed.",
+       "highlight": [
+        "new"
+       ]
+      },
+      {
+       "title": "Done or checkpoint",
+       "text": "The refresh finishes, or stops at a checkpoint you must continue or cancel.",
+       "highlight": [
+        "asg2"
+       ]
+      }
+     ],
+     "diagram": {
+      "direction": "LR",
+      "nodes": [
+       {
+        "id": "lt",
+        "label": "Launch template v2",
+        "detail": "Holds the new AMI and settings.",
+        "group": "config"
+       },
+       {
+        "id": "asg2",
+        "label": "ASG",
+        "detail": "Coordinates the rolling replacement.",
+        "group": "compute"
+       },
+       {
+        "id": "new",
+        "label": "New instances",
+        "detail": "Launched from v2 and health checked.",
+        "group": "compute"
+       },
+       {
+        "id": "old",
+        "label": "Old instances",
+        "detail": "Terminated after replacements pass health checks.",
+        "group": "retire"
+       }
+      ],
+      "edges": [
+       [
+        "lt",
+        "asg2"
+       ],
+       [
+        "asg2",
+        "new"
+       ],
+       [
+        "asg2",
+        "old",
+        "terminate"
+       ]
+      ]
+     }
+    },
+    {
+     "t": "callout",
+     "tone": "warn",
+     "title": "Floor of zero",
+     "text": "The notes warn that an ASG with min and desired both at 0 stays at 0. Set min to at least 1 for production services."
+    }
+   ]
+  },
+  {
+   "id": "lambda",
+   "kind": "how",
+   "title": "Lambda: concurrency, cost and queue triggers",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "Lambda concurrency is the number of function instances running at once. **Unreserved** concurrency comes from the shared account pool (default 1,000). **Reserved** concurrency is dedicated to one function, which also protects downstream services by capping it. **Provisioned** concurrency keeps instances pre-initialised to remove cold starts at an hourly cost.\n\nBilling is per request plus GB-seconds. The model below reproduces the notes' worked example."
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "from decimal import Decimal\n\n# The worked example from the notes: 128 MB function, 100 ms, 10 million invocations a month.\nrequests = 10_000_000\nduration_s = Decimal(\"0.1\")\nmemory_gb = Decimal(\"128\") / Decimal(\"1024\")           # 0.125 GB\nprice_per_million_requests = Decimal(\"0.20\")\nprice_per_gb_second = Decimal(\"0.0000166667\")\n\nrequest_cost = Decimal(requests) / Decimal(1_000_000) * price_per_million_requests\ngb_seconds = Decimal(requests) * duration_s * memory_gb\nduration_cost = gb_seconds * price_per_gb_second\n\nassert request_cost == Decimal(\"2.00\")\nassert gb_seconds == Decimal(\"125000\")\nassert round(duration_cost, 2) == Decimal(\"2.08\")\nassert round(request_cost + duration_cost, 2) == Decimal(\"4.08\")\n\n# Doubling memory at the same duration doubles the duration part only.\ndouble = Decimal(requests) * duration_s * (memory_gb * 2) * price_per_gb_second\nassert round(double, 2) == Decimal(\"4.17\")\nprint(\"Lambda cost model OK (prices are the ones quoted in the notes and change over time)\")\n",
+     "caption": "Worked pricing example: about 4.08 dollars a month"
+    },
+    {
+     "t": "md",
+     "text": "When Lambda reads from an SQS queue it passes a **batch**. The notes' handler collects the IDs of messages that failed and returns `{\"batchItemFailures\": [...]}` so only those are retried instead of the whole batch."
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "import json\n\ndef handler(event, context=None):\n    failures = []\n    for record in event[\"Records\"]:\n        try:\n            body = json.loads(record[\"body\"])\n            if body.get(\"fail\"):\n                raise ValueError(\"poison message\")\n        except Exception:\n            failures.append({\"itemIdentifier\": record[\"messageId\"]})\n    return {\"batchItemFailures\": failures}\n\nevent = {\"Records\": [\n    {\"messageId\": \"m1\", \"body\": \"{\\\"n\\\": 1}\"},\n    {\"messageId\": \"m2\", \"body\": \"{\\\"fail\\\": true}\"},\n    {\"messageId\": \"m3\", \"body\": \"not json\"},\n]}\nresult = handler(event)\nassert result == {\"batchItemFailures\": [{\"itemIdentifier\": \"m2\"}, {\"itemIdentifier\": \"m3\"}]}\nprint(result)\n",
+     "caption": "Partial batch response, adapted from the notes (the full handler adds logging)"
+    },
+    {
+     "t": "callout",
+     "tone": "note",
+     "title": "Partial failures need to be enabled",
+     "text": "Returning `batchItemFailures` only takes effect when the event source mapping is configured for it. The AWS CLI help for `create-event-source-mapping` lists the `ReportBatchItemFailures` value under `--function-response-types`."
+    },
+    {
+     "t": "reveal",
+     "prompt": "A function must never exceed 5 concurrent executions because it calls a fragile database. Which concurrency type do you use?",
+     "hint": "One function, an upper cap.",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "**Reserved concurrency** set to 5. It dedicates that slice of the account pool to the function and also acts as its maximum. Provisioned concurrency is about pre-warming, not capping."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "s3",
+   "kind": "concepts",
+   "title": "S3: versioning, lifecycle and storage classes",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "S3 stores **objects** in flat **buckets**; a folder is only a shared key prefix. Storage classes trade cost against access: Standard, Intelligent-Tiering, Standard-IA, One Zone-IA (single AZ), Glacier (minutes to hours) and Glacier Deep Archive (hours or more).\n\n**Versioning** keeps every version; a delete creates a **delete marker** and does not remove data. All versions are billed, so combine it with **lifecycle rules**."
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "# The lifecycle rule from the notes:\n#   after 30 days -> Standard-IA, after 90 days -> Glacier, after 365 days -> delete.\nRULE = [(365, \"DELETE\"), (90, \"GLACIER\"), (30, \"STANDARD_IA\")]\n\ndef state_after(days):\n    for threshold, state in RULE:      # checked from the longest age down\n        if days >= threshold:\n            return state\n    return \"STANDARD\"\n\nassert state_after(0) == \"STANDARD\"\nassert state_after(29) == \"STANDARD\"\nassert state_after(30) == \"STANDARD_IA\"\nassert state_after(90) == \"GLACIER\"\nassert state_after(364) == \"GLACIER\"\nassert state_after(365) == \"DELETE\"\n\n# Versioning: a delete adds a delete marker, it does not remove older versions.\nclass VersionedKey:\n    def __init__(self):\n        self.versions = []             # newest last; None marks a delete marker\n    def put(self, body):\n        self.versions.append(body)\n    def delete(self):\n        self.versions.append(None)\n    def get(self):\n        return self.versions[-1]       # None means \"looks deleted\"\n\nk = VersionedKey()\nk.put(\"v1\")\nk.put(\"v2\")\nk.delete()\nassert k.get() is None                 # the object appears deleted\nassert k.versions[:2] == [\"v1\", \"v2\"]  # but both versions are still stored (and billed)\nk.versions.pop()                       # removing the delete marker restores the object\nassert k.get() == \"v2\"\nprint(\"lifecycle and versioning model OK\")\n",
+     "caption": "Lifecycle thresholds and delete markers"
+    },
+    {
+     "t": "tabs",
+     "tabs": [
+      {
+       "label": "Choose a class",
+       "blocks": [
+        {
+         "t": "md",
+         "text": "Unsure of the access pattern: **Intelligent-Tiering**. Daily use: **Standard**. Backups: **Standard-IA**. Archives: **Glacier** or **Deep Archive**. Re-creatable data you accept losing if an AZ fails: **One Zone-IA**."
+        }
+       ]
+      },
+      {
+       "label": "Versioning cost",
+       "blocks": [
+        {
+         "t": "md",
+         "text": "Every overwrite or delete adds a version and each counts toward storage billing. Use a lifecycle rule to expire non-current versions."
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "relational",
+   "kind": "concepts",
+   "title": "RDS and Aurora",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "**RDS** manages provisioning, patching, backups and failover for MySQL, PostgreSQL, MariaDB, SQL Server, Oracle and Db2. **Read replicas** use asynchronous replication, can be promoted, and offload reads. **RDS Proxy** pools connections to cut connection overhead and help during failover.\n\n**Aurora** separates storage from compute: shared storage that keeps 6 copies across 3 AZs. The cluster endpoint always points at the writer and the reader endpoint load-balances across readers."
+    },
+    {
+     "t": "compare",
+     "title": "RDS vs Aurora",
+     "columns": [
+      "RDS",
+      "Aurora"
+     ],
+     "rows": [
+      {
+       "label": "Storage",
+       "cells": [
+        "Allocated per instance",
+        "Shared, auto-scaling, 6 copies across 3 AZs"
+       ]
+      },
+      {
+       "label": "Read replicas",
+       "cells": [
+        "Up to 15 (Oracle and SQL Server: 5), per the CLI help",
+        "Up to 15 readers on shared storage"
+       ]
+      },
+      {
+       "label": "Engines",
+       "cells": [
+        "MySQL, PostgreSQL, MariaDB, SQL Server, Oracle, Db2",
+        "MySQL- and PostgreSQL-compatible"
+       ]
+      },
+      {
+       "label": "Failover (notes)",
+       "cells": [
+        "About 60-120 s for Multi-AZ",
+        "About 30 s"
+       ]
+      },
+      {
+       "label": "Extras",
+       "cells": [
+        "RDS Proxy, parameter groups",
+        "Backtrack (MySQL), Global Database, Serverless v2, custom endpoints"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "callout",
+     "tone": "warn",
+     "title": "Verify replica limits",
+     "text": "The repo note says RDS allows 5 read replicas. The installed AWS CLI help for `rds create-db-instance-read-replica` says up to 15, except Oracle and SQL Server with 5. This lesson uses the CLI wording."
+    },
+    {
+     "t": "reveal",
+     "prompt": "Reporting queries are slowing the primary database. In Aurora, how do you isolate them without changing application code for normal traffic?",
+     "hint": "Endpoints.",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "Create a **custom endpoint** that targets a subset of reader instances and point the reporting tool at it. Normal traffic keeps using the cluster endpoint (writer) and reader endpoint."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "dynamodb",
+   "kind": "concepts",
+   "title": "DynamoDB: keys, capacity and hot partitions",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "DynamoDB items (up to 400 KB) are located by a **partition key** and an optional **sort key**. The notes' single-table pattern puts several entity types in one table with keys such as `USER#alice` / `ORDER#2026-001`, so one `Query` with `begins_with` fetches related items. A **GSI** gives another key; an **LSI** shares the partition key but changes the sort key."
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "import hashlib\nimport math\n\n# Capacity units as defined in the notes: 1 RCU = one strongly consistent read of up to 4 KB per second\n# (or two eventually consistent reads); 1 WCU = one write of up to 1 KB per second.\n# Item sizes round UP to the next unit (DynamoDB documentation, not stated in the notes).\ndef rcu(item_kb, reads_per_sec, strongly_consistent=True):\n    per_read = math.ceil(item_kb / 4)\n    total = per_read * reads_per_sec\n    return total if strongly_consistent else math.ceil(total / 2)\n\ndef wcu(item_kb, writes_per_sec):\n    return math.ceil(item_kb) * writes_per_sec\n\nassert rcu(4, 10) == 10\nassert rcu(4, 10, strongly_consistent=False) == 5\nassert rcu(6, 10) == 20            # 6 KB rounds up to 2 units per read\nassert wcu(1, 100) == 100\nassert wcu(2.5, 10) == 30          # 2.5 KB rounds up to 3 units per write\n\n# Partition-key distribution. Real DynamoDB hashes the key internally; md5 here just models \"a hash decides the partition\".\nPARTITIONS = 8\ndef partition(key):\n    return int(hashlib.md5(key.encode()).hexdigest(), 16) % PARTITIONS\n\ndef load(keys):\n    counts = [0] * PARTITIONS\n    for k in keys:\n        counts[partition(k)] += 1\n    return counts\n\nwrites = 8000\nhot = load([\"2026-01-15\"] * writes)                                   # every write uses the same date key\nsharded = load([f\"2026-01-15#{i % 16}\" for i in range(writes)])       # random-style suffix 0..15 (write sharding)\n\nassert max(hot) == writes                      # one partition takes 100 percent\nassert max(sharded) < writes * 0.40            # suffixes spread the writes\nassert sum(sharded) == writes\nprint(\"hot max:\", max(hot), \"sharded max:\", max(sharded))\n",
+     "caption": "Capacity unit arithmetic and write sharding"
+    },
+    {
+     "t": "compare",
+     "title": "Capacity modes",
+     "columns": [
+      "On-demand",
+      "Provisioned"
+     ],
+     "rows": [
+      {
+       "label": "Billing",
+       "cells": [
+        "Pay per request",
+        "Pay for provisioned RCU/WCU (with Auto Scaling)"
+       ]
+      },
+      {
+       "label": "Best for",
+       "cells": [
+        "Unpredictable or spiky traffic",
+        "Steady, predictable traffic"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "callout",
+     "tone": "warn",
+     "title": "Prices change",
+     "text": "The repo note quotes 1.25 dollars per million write units and 0.25 per million read units for us-east-1 on-demand. The AWS on-demand pricing page currently shows 0.625 and 0.125. Always read the live pricing page."
+    },
+    {
+     "t": "expand",
+     "title": "Streams, TTL and Global Tables",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "**Streams** emit an ordered record of every item change for CDC and triggers. **TTL** deletes expired items such as sessions and rate-limit counters. **Global Tables** replicate across regions in an active-active setup. **DAX** is an in-memory cache for microsecond reads."
+      }
+     ]
+    },
+    {
+     "t": "reveal",
+     "prompt": "A table uses the date as its partition key and every write for today lands on the same key. What breaks and how do you fix it?",
+     "hint": "Think hot partition.",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "One key means one partition takes all the traffic (a **hot partition**). Fix with a better key or **write sharding**: add a suffix (for example `date#0..15`) and query all suffixes when reading."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "messaging",
+   "kind": "concepts",
+   "title": "SQS and SNS: queues, fan-out and dead letters",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "**SQS** stores messages until a consumer deletes them. After a receive, the message is hidden for the **visibility timeout**; if it is not deleted it reappears. After `maxReceiveCount` receives it is moved to a **dead-letter queue** (DLQ). **SNS** is pub/sub: one publish fans out to many subscribers (SQS, Lambda, HTTP, email, SMS)."
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "# A model of the SQS rule in the notes: a received message is hidden for the visibility timeout;\n# if it is not deleted it reappears, and after maxReceiveCount receives it moves to the dead-letter queue.\nclass Queue:\n    def __init__(self, visibility_timeout, max_receive_count):\n        self.vt = visibility_timeout\n        self.max_receive = max_receive_count\n        self.msgs = {}      # id -> {\"visible_at\": t, \"receives\": n}\n        self.dlq = []\n\n    def send(self, mid, now):\n        self.msgs[mid] = {\"visible_at\": now, \"receives\": 0}\n\n    def receive(self, now):\n        for mid, m in sorted(self.msgs.items()):\n            if m[\"visible_at\"] <= now:\n                if m[\"receives\"] >= self.max_receive:\n                    del self.msgs[mid]\n                    self.dlq.append(mid)\n                    return self.receive(now)\n                m[\"receives\"] += 1\n                m[\"visible_at\"] = now + self.vt\n                return mid\n        return None\n\n    def delete(self, mid):\n        self.msgs.pop(mid, None)\n\nq = Queue(visibility_timeout=60, max_receive_count=3)\nq.send(\"order-1\", now=0)\nq.send(\"order-2\", now=0)\n\nassert q.receive(now=0) == \"order-1\"\nassert q.receive(now=1) == \"order-2\"\nassert q.receive(now=2) is None                 # both are hidden while in flight\nq.delete(\"order-2\")                             # order-2 was processed and deleted\n\nassert q.receive(now=61) == \"order-1\"           # order-1 was not deleted: it reappears after 60 s\nassert q.receive(now=122) == \"order-1\"          # third receive\nassert q.receive(now=183) is None               # fourth attempt: moved to the DLQ instead\nassert q.dlq == [\"order-1\"]\nprint(\"visibility timeout and DLQ model OK\")\n",
+     "caption": "Visibility timeout and dead-letter queue"
+    },
+    {
+     "t": "diagram",
+     "title": "SNS to SQS fan-out",
+     "direction": "LR",
+     "nodes": [
+      {
+       "id": "pub",
+       "label": "Publisher",
+       "detail": "Publishes once to a topic.",
+       "group": "source"
+      },
+      {
+       "id": "topic",
+       "label": "SNS topic",
+       "detail": "Delivers a copy to every subscription, optionally filtered by attributes.",
+       "group": "sns"
+      },
+      {
+       "id": "qa",
+       "label": "Orders queue",
+       "detail": "Processes orders at its own pace.",
+       "group": "sqs"
+      },
+      {
+       "id": "qb",
+       "label": "Notifications queue",
+       "detail": "Sends emails or SMS independently.",
+       "group": "sqs"
+      },
+      {
+       "id": "qc",
+       "label": "Analytics queue",
+       "detail": "Records events.",
+       "group": "sqs"
+      }
+     ],
+     "edges": [
+      [
+       "pub",
+       "topic"
+      ],
+      [
+       "topic",
+       "qa"
+      ],
+      [
+       "topic",
+       "qb"
+      ],
+      [
+       "topic",
+       "qc"
+      ]
+     ],
+     "caption": "Each consumer scales and fails independently."
+    },
+    {
+     "t": "compare",
+     "title": "Standard vs FIFO queue",
+     "columns": [
+      "Standard",
+      "FIFO"
+     ],
+     "rows": [
+      {
+       "label": "Ordering",
+       "cells": [
+        "Best effort",
+        "Strict per message group"
+       ]
+      },
+      {
+       "label": "Delivery",
+       "cells": [
+        "At-least-once, duplicates possible",
+        "Exactly-once processing"
+       ]
+      },
+      {
+       "label": "Dedup",
+       "cells": [
+        "Consumer handles it",
+        "5-minute dedup window"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "callout",
+     "tone": "tip",
+     "title": "Set the visibility timeout above processing time",
+     "text": "The notes mark the visibility timeout as needing to be at least the maximum processing time; otherwise a slow consumer sees the message again while still working on it."
+    }
+   ]
+  },
+  {
+   "id": "eventbridge-sfn",
+   "kind": "concepts",
+   "title": "EventBridge and Step Functions",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "**EventBridge** routes events from a bus to targets using **rules** with JSON **event patterns**. **Pipes** connect one source to one target with optional filtering and enrichment (no fan-out). **Scheduler** handles one-time and recurring schedules.\n\n**Step Functions** orchestrate state machines written in Amazon States Language: `Task`, `Choice`, `Wait`, `Parallel`, `Map`, `Pass`, `Succeed`, `Fail`. Add `Retry` and `Catch` to every `Task`."
+    },
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "import math\n\n# A small subset of EventBridge pattern matching, enough for the patterns in the notes:\n# exact-value lists, {\"numeric\": [\">\", n]} and {\"exists\": bool}. Every key in the pattern must match.\ndef match_value(rule, value, present):\n    for r in rule:\n        if isinstance(r, dict) and \"exists\" in r:\n            if present == r[\"exists\"]:\n                return True\n        elif isinstance(r, dict) and \"numeric\" in r:\n            op, n = r[\"numeric\"]\n            if present and op == \">\" and value > n:\n                return True\n        elif present and value == r:\n            return True\n    return False\n\ndef matches(pattern, event):\n    for key, rule in pattern.items():\n        present = key in event\n        value = event.get(key)\n        if isinstance(rule, dict):\n            if not isinstance(value, dict) or not matches(rule, value):\n                return False\n        elif not match_value(rule, value, present):\n            return False\n    return True\n\npattern = {\"source\": [\"my-app.orders\"], \"detail-type\": [\"OrderPlaced\"],\n           \"detail\": {\"total\": [{\"numeric\": [\">\", 100]}], \"userTier\": [\"premium\"]}}\nbig = {\"source\": \"my-app.orders\", \"detail-type\": \"OrderPlaced\", \"detail\": {\"total\": 250, \"userTier\": \"premium\"}}\nsmall = {\"source\": \"my-app.orders\", \"detail-type\": \"OrderPlaced\", \"detail\": {\"total\": 40, \"userTier\": \"premium\"}}\nother = {\"source\": \"my-app.billing\", \"detail-type\": \"OrderPlaced\", \"detail\": {\"total\": 250, \"userTier\": \"premium\"}}\nassert matches(pattern, big) and not matches(pattern, small) and not matches(pattern, other)\nassert matches({\"detail\": {\"debugFlag\": [{\"exists\": False}]}}, big)\n\n# Step Functions Retry: the wait before retry n is IntervalSeconds * BackoffRate ** (n - 1).\ndef retry_waits(interval, backoff, max_attempts):\n    return [interval * backoff ** i for i in range(max_attempts)]\n\nassert retry_waits(2, 2, 3) == [2, 4, 8]       # the Lambda.* retry block in the notes (jitter off)\nassert retry_waits(5, 1, 2) == [5, 5]          # the States.Timeout block: BackoffRate 1 keeps it constant\nprint(\"event pattern and retry models OK\")\n",
+     "caption": "Event pattern matching and retry back-off"
+    },
+    {
+     "t": "compare",
+     "title": "Standard vs Express workflows",
+     "columns": [
+      "Standard",
+      "Express"
+     ],
+     "rows": [
+      {
+       "label": "Max duration",
+       "cells": [
+        "Up to one year",
+        "Up to five minutes"
+       ]
+      },
+      {
+       "label": "Execution guarantee (AWS docs)",
+       "cells": [
+        "Exactly-once",
+        "At-least-once (async); at-most-once (sync)"
+       ]
+      },
+      {
+       "label": "Pricing",
+       "cells": [
+        "Per state transition",
+        "Per execution, duration and memory"
+       ]
+      },
+      {
+       "label": "Callback pattern",
+       "cells": [
+        "Supports `.waitForTaskToken`",
+        "Does not support `.waitForTaskToken` or `.sync`"
+       ]
+      },
+      {
+       "label": "Use for",
+       "cells": [
+        "Long-running, human approval, non-idempotent steps",
+        "High-volume, short, idempotent work"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "callout",
+     "tone": "warn",
+     "title": "Repo table conflicts with AWS docs",
+     "text": "The repo's workflow table labels Standard as at-most-once. The AWS Step Functions documentation says Standard is exactly-once. The row above uses the AWS wording."
+    },
+    {
+     "t": "reveal",
+     "prompt": "Your workflow waits up to a day for a human to approve an order. Standard or Express?",
+     "hint": "Duration and callback support.",
+     "blocks": [
+      {
+       "t": "md",
+       "text": "**Standard**. Express is capped at five minutes and does not support `.waitForTaskToken`. The notes' approval example uses the callback with `TimeoutSeconds` of 86400."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "api-gateway",
+   "kind": "concepts",
+   "title": "API Gateway: REST vs HTTP APIs",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "API Gateway offers REST APIs (v1), HTTP APIs (v2) and WebSocket APIs. The notes recommend HTTP APIs as the default for new Lambda or HTTP back ends because they are cheaper and faster, and keep REST APIs for features such as usage plans with API keys and request/response transformation."
+    },
+    {
+     "t": "compare",
+     "title": "REST API vs HTTP API (notes)",
+     "columns": [
+      "REST API (v1)",
+      "HTTP API (v2)"
+     ],
+     "rows": [
+      {
+       "label": "Cost (notes)",
+       "cells": [
+        "3.50 dollars per million",
+        "1.00 dollar per million"
+       ]
+      },
+      {
+       "label": "Usage plans and API keys",
+       "cells": [
+        "Yes",
+        "No"
+       ]
+      },
+      {
+       "label": "Authorizers",
+       "cells": [
+        "Lambda, Cognito, IAM",
+        "Lambda, JWT (built in); the AWS CLI help also lists AWS_IAM"
+       ]
+      },
+      {
+       "label": "Choose when",
+       "cells": [
+        "You need transformations or API keys",
+        "Default for new APIs"
+       ]
+      }
+     ]
+    },
+    {
+     "t": "callout",
+     "tone": "note",
+     "title": "The CLI help adds IAM to HTTP APIs",
+     "text": "The notes list only Lambda and JWT authorizers for HTTP APIs. `aws apigatewayv2 create-route help` documents `AWS_IAM` as a valid authorization type for HTTP APIs as well."
+    },
+    {
+     "t": "callout",
+     "tone": "tip",
+     "title": "Lambda authorizer",
+     "text": "The notes' HTTP API authorizer returns `{\"isAuthorized\": false}` for a missing or invalid bearer token and a context dictionary on success. Its `validate_jwt` is left for you to implement and must verify signature, expiry, audience and issuer."
+    }
+   ]
+  },
+  {
+   "id": "mistakes",
+   "kind": "mistakes",
+   "title": "Common mistakes",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "The five traps: skipping the ASG grace period, a visibility timeout shorter than processing time, one hot DynamoDB key, trusting the wrong delivery guarantee for Step Functions, and treating S3 versioning as free."
+    }
+   ]
+  },
+  {
+   "id": "best-practices",
+   "kind": "best-practices",
+   "title": "Best practices",
+   "level": "intermediate",
+   "origin": "repo",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "- Spread ASG instances over at least two AZs and health check through the load balancer.\n- Return partial batch failures from Lambda SQS handlers and use a DLQ.\n- Design DynamoDB access patterns first; use Query, not Scan; add TTL for temporary data.\n- Put Secrets Manager credentials behind RDS and use RDS Proxy for many short-lived connections such as Lambda.\n- Use lifecycle rules with versioning.\n- Add `Retry` and `Catch` to Step Functions tasks."
+    }
+   ]
+  },
+  {
+   "id": "related",
+   "kind": "related",
+   "title": "Related topics",
+   "level": "intermediate",
+   "origin": "supplement",
+   "blocks": [
+    {
+     "t": "md",
+     "text": "See the core-services lesson for the overview and the IAM, networking and security deep dive for the layers around these services. The scalability and caching design lesson shows how they combine in system designs."
+    }
+   ]
+  }
+ ],
+ "mistakes": [
+  {
+   "id": "m1",
+   "title": "Grace period shorter than boot time",
+   "wrong": "Instances that fail ELB health checks right after launch are just broken.",
+   "why": "The ASG may replace them before the app finishes starting, causing a launch-terminate loop.",
+   "fix": "Set `health-check-grace-period` longer than the real start-up time."
+  },
+  {
+   "id": "m2",
+   "title": "Visibility timeout shorter than processing time",
+   "wrong": "A message that is still being processed is safe from other consumers.",
+   "why": "After the visibility timeout, SQS makes it visible again and another consumer may process it.",
+   "fix": "Set the timeout at least to the maximum processing time and make handlers idempotent."
+  },
+  {
+   "id": "m3",
+   "title": "Using a date or single user as partition key",
+   "wrong": "Any attribute that identifies the item is a fine partition key.",
+   "why": "A key that concentrates traffic creates a hot partition regardless of table-level capacity.",
+   "fix": "Choose a high-cardinality key or shard writes with a suffix."
+  },
+  {
+   "id": "m4",
+   "title": "Trusting the wrong Step Functions guarantee",
+   "wrong": "Standard workflows are at-most-once, so repeated runs of a step cannot happen.",
+   "why": "AWS documents Standard as exactly-once and Express async as at-least-once, so Express steps must be idempotent.",
+   "fix": "Use Standard for non-idempotent actions such as payments, and make Express work idempotent."
+  },
+  {
+   "id": "m5",
+   "title": "Treating S3 versioning as free protection",
+   "wrong": "Turning on versioning has no cost.",
+   "why": "Every stored version counts toward storage billing, including versions hidden behind a delete marker.",
+   "fix": "Add lifecycle rules to expire non-current versions."
+  }
+ ],
+ "quiz": [
+  {
+   "id": "q1",
+   "type": "mcq",
+   "kind": "concept",
+   "difficulty": 1,
+   "prompt": "Which load balancer routes by HTTP path and host?",
+   "options": [
+    "Network Load Balancer",
+    "Gateway Load Balancer",
+    "Application Load Balancer",
+    "None; routing is only by port"
+   ],
+   "answer": 2,
+   "explain": "ALB works at layer 7 and routes by path, host, headers, query string and method.",
+   "wrong": {
+    "0": "NLB is layer 4, routing by port and IP.",
+    "1": "GLB passes all traffic to appliances.",
+    "3": "ALB supports content-based routing."
+   },
+   "hint": "Which one works at layer 7?"
+  },
+  {
+   "id": "q2",
+   "type": "tf",
+   "kind": "concept",
+   "difficulty": 1,
+   "prompt": "In SQS, a message that is received but not deleted becomes visible again after the visibility timeout.",
+   "answer": true,
+   "explain": "That is the retry mechanism; after maxReceiveCount receives it can move to a DLQ.",
+   "hint": "What does 'visibility' control?"
+  },
+  {
+   "id": "q3",
+   "type": "tf",
+   "kind": "concept",
+   "difficulty": 2,
+   "prompt": "Deleting an object in a versioned S3 bucket permanently removes all of its versions.",
+   "answer": false,
+   "explain": "A delete marker is added; older versions remain until removed.",
+   "hint": "What is a delete marker?"
+  },
+  {
+   "id": "q4",
+   "type": "mcq",
+   "kind": "scenario",
+   "difficulty": 2,
+   "prompt": "New EC2 instances launch, fail the ALB health check, and are terminated repeatedly. The app needs 3 minutes to start. What is the correct fix?",
+   "options": [
+    "Increase the ASG health check grace period",
+    "Set minimum capacity to 0",
+    "Switch to an NLB",
+    "Enable predictive scaling"
+   ],
+   "answer": 0,
+   "explain": "The notes list a launch-terminate loop caused by health checks failing too early.",
+   "wrong": {
+    "1": "A zero floor risks the group staying at zero.",
+    "2": "The load balancer type does not change start-up time.",
+    "3": "Forecasting does not fix health-check timing."
+   },
+   "hint": "When does the health check start counting?"
+  },
+  {
+   "id": "q5",
+   "type": "mcq",
+   "kind": "code",
+   "difficulty": 2,
+   "prompt": "An item is 6 KB. How many RCUs does one strongly consistent read of it use (4 KB per unit, rounded up)?",
+   "options": [
+    "1",
+    "3",
+    "6",
+    "2"
+   ],
+   "answer": 3,
+   "explain": "6 KB / 4 KB = 1.5, which rounds up to 2 units. An eventually consistent read would cost half.",
+   "wrong": {
+    "0": "One unit covers only 4 KB.",
+    "1": "3 would be for a 12 KB item.",
+    "2": "That is the size in KB, not units."
+   },
+   "code": {
+    "lang": "python",
+    "code": "import math\nprint(math.ceil(6 / 4))"
+   },
+   "hint": "Round up."
+  },
+  {
+   "id": "q6",
+   "type": "multi",
+   "kind": "concept",
+   "difficulty": 2,
+   "prompt": "Which statements are correct for Step Functions according to the AWS documentation? Select all that apply.",
+   "options": [
+    "Standard workflows can run for up to one year",
+    "Express workflows run for at most five minutes",
+    "Express workflows support `.waitForTaskToken`",
+    "Standard workflows follow an exactly-once model"
+   ],
+   "answer": [
+    0,
+    1,
+    3
+   ],
+   "explain": "Express does not support callback (`.waitForTaskToken`) integrations.",
+   "wrong": {
+    "2": "The documentation says Express does not support the callback pattern."
+   },
+   "hint": "One option is about callbacks."
+  },
+  {
+   "id": "q7",
+   "type": "mcq",
+   "kind": "scenario",
+   "difficulty": 2,
+   "prompt": "A reporting job overloads the Aurora writer. What is the least invasive fix described in the notes?",
+   "options": [
+    "Add more writers",
+    "Create a custom endpoint for a subset of readers",
+    "Convert to DynamoDB",
+    "Disable backups"
+   ],
+   "answer": 1,
+   "explain": "Custom endpoints separate OLAP from OLTP traffic.",
+   "wrong": {
+    "0": "Aurora has one writer per cluster in the notes.",
+    "2": "A rewrite is not minimal.",
+    "3": "Backups are unrelated to load."
+   },
+   "hint": "Use endpoints."
+  },
+  {
+   "id": "q8",
+   "type": "short",
+   "kind": "concept",
+   "difficulty": 2,
+   "prompt": "What is the Lambda setting that dedicates part of the account pool to a single function and also caps it?",
+   "accept": [
+    "reserved concurrency",
+    "reserved"
+   ],
+   "modelAnswer": "Reserved concurrency.",
+   "explain": "Provisioned concurrency pre-warms but does not set the cap.",
+   "hint": "Reserved or provisioned?"
+  },
+  {
+   "id": "q9",
+   "type": "mcq",
+   "kind": "debug",
+   "difficulty": 3,
+   "prompt": "This Lambda SQS handler marks every message in the batch as failed after one bad record. What is the bug?",
+   "code": {
+    "lang": "python",
+    "code": "def handler(event, context):\n    for record in event['Records']:\n        process(record['body'])\n    return {'batchItemFailures': []}"
+   },
+   "options": [
+    "The return key is wrong",
+    "The Records key does not exist",
+    "No try/except per record, so one exception fails the whole batch",
+    "SQS never retries"
+   ],
+   "answer": 2,
+   "explain": "Without a per-record try/except an exception makes the whole batch retry. Collect failing messageIds instead.",
+   "wrong": {
+    "0": "`batchItemFailures` is the documented key.",
+    "1": "`Records` is the event structure.",
+    "3": "SQS redelivers after the visibility timeout."
+   },
+   "hint": "What happens when process() raises?"
+  },
+  {
+   "id": "q10",
+   "type": "mcq",
+   "kind": "concept",
+   "difficulty": 3,
+   "prompt": "With a hot DynamoDB partition key, what is a recommended fix in the notes?",
+   "options": [
+    "Add a suffix to the partition key (write sharding)",
+    "Increase the item size",
+    "Turn off TTL",
+    "Use Scan instead of Query"
+   ],
+   "answer": 0,
+   "explain": "The notes list adding a random suffix as the fix for hot keys.",
+   "wrong": {
+    "1": "Bigger items increase load.",
+    "2": "TTL is unrelated.",
+    "3": "Scan is a common mistake."
+   },
+   "hint": "Spread the key."
+  }
+ ],
+ "exercises": [
+  {
+   "id": "e1",
+   "title": "Size an on-demand vs provisioned table",
+   "difficulty": 1,
+   "kind": "concept",
+   "objective": "Compute RCU and WCU from item sizes and rates.",
+   "concepts": [
+    "RCU",
+    "WCU"
+   ],
+   "statement": "Items are 3 KB. The app does 200 strongly consistent reads per second and 50 writes per second. How many RCU and WCU are needed, and how many RCU if reads become eventually consistent?",
+   "hints": [
+    "Read units use 4 KB steps, write units 1 KB steps.",
+    "Round up per item.",
+    "Eventually consistent reads cost half."
+   ],
+   "expected": "200 RCU strongly consistent, 100 RCU eventually consistent, 150 WCU.",
+   "checklist": [
+    "Rounded item size up",
+    "Halved for eventual consistency",
+    "Multiplied by rate"
+   ],
+   "solution": [
+    {
+     "t": "code",
+     "lang": "python",
+     "code": "import math\nrcu = math.ceil(3 / 4) * 200\nassert rcu == 200\nassert math.ceil(rcu / 2) == 100\nwcu = math.ceil(3) * 50\nassert wcu == 150\nprint(rcu, wcu)"
+    }
+   ],
+   "explanation": "3 KB fits one 4 KB read unit and needs three 1 KB write units.",
+   "extra": "Recompute for a 5 KB item."
+  },
+  {
+   "id": "e2",
+   "title": "Design a lifecycle plan",
+   "difficulty": 2,
+   "kind": "design",
+   "objective": "Combine versioning and lifecycle to control cost.",
+   "concepts": [
+    "S3 lifecycle",
+    "versioning"
+   ],
+   "statement": "Application logs land in a versioned bucket. Requirements: keep 30 days instantly accessible, archive up to a year, then delete. Describe the rule and what happens to old versions.",
+   "hints": [
+    "Use the thresholds from the notes' example.",
+    "Think about non-current versions.",
+    "Which class for the archive?"
+   ],
+   "expected": "Transition to Standard-IA at 30 days, Glacier at 90 (or similar), expire at 365, and a rule that expires non-current versions.",
+   "checklist": [
+    "Used transitions",
+    "Set expiration",
+    "Handled versions"
+   ],
+   "solution": [
+    {
+     "t": "md",
+     "text": "Rule: 30 days to Standard-IA, 90 days to Glacier, 365 days delete. Because versioning is on, add a rule to expire non-current versions, otherwise old versions stay billed."
+    }
+   ],
+   "explanation": "Lifecycle rules automate transitions; versioning needs its own cleanup.",
+   "extra": "Which storage class would you choose for data you must keep but almost never read?"
+  },
+  {
+   "id": "e3",
+   "title": "Find the SQS processing bug",
+   "difficulty": 3,
+   "kind": "debug",
+   "objective": "Diagnose duplicate processing caused by the visibility timeout.",
+   "concepts": [
+    "visibility timeout",
+    "idempotency"
+   ],
+   "statement": "Consumers occasionally process the same order twice. Processing takes up to 90 seconds; the queue's visibility timeout is 30 seconds. Explain the cause and give two fixes.",
+   "hints": [
+    "What happens at 30 seconds?",
+    "Is the message deleted yet?",
+    "Which property protects against duplicates regardless?"
+   ],
+   "expected": "The message reappears at 30 s; raise the timeout above 90 s and make the handler idempotent.",
+   "checklist": [
+    "Identified timeout",
+    "Proposed raising it",
+    "Proposed idempotency"
+   ],
+   "solution": [
+    {
+     "t": "md",
+     "text": "At 30 seconds the message becomes visible again while the first consumer is still working. Fix 1: set the visibility timeout above 90 seconds (the notes: at least the maximum processing time). Fix 2: make the handler idempotent, since standard queues are at-least-once anyway."
+    }
+   ],
+   "explanation": "Visibility is a lease; it must outlast the work.",
+   "extra": "Where would a DLQ help?"
+  }
+ ],
+ "interview": [
+  {
+   "id": "i1",
+   "level": 1,
+   "type": "conceptual",
+   "question": "ALB vs NLB: when do you pick each?",
+   "hint": "Layer 7 or 4.",
+   "answer": "ALB for HTTP/HTTPS routing by path or host, gRPC and Lambda targets. NLB for TCP/UDP/TLS at very high performance, with a static IP per AZ.",
+   "keyPoints": [
+    "Layer 7 vs 4",
+    "Static IP on NLB",
+    "Routing features on ALB",
+    "GLB for appliances"
+   ],
+   "commonWrong": [
+    {
+     "answer": "They are the same.",
+     "why": "They operate at different layers with different features."
+    }
+   ],
+   "followups": [
+    {
+     "q": "How do you get a static IP in front of an ALB?",
+     "a": "Put an NLB in front of it, as the notes' comparison table states."
+    }
+   ]
+  },
+  {
+   "id": "i2",
+   "level": 2,
+   "type": "scenario",
+   "question": "Design an SQS-based worker that survives poison messages.",
+   "hint": "Visibility, retries, DLQ.",
+   "answer": "Long-poll, delete only after success, set visibility timeout above processing time, configure a redrive policy with `maxReceiveCount` to a DLQ, and alarm on the DLQ depth. Make handlers idempotent.",
+   "keyPoints": [
+    "Delete after success",
+    "Visibility timeout",
+    "DLQ and maxReceiveCount",
+    "Idempotency"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Catch all errors and delete the message.",
+     "why": "That silently drops failures."
+    }
+   ],
+   "followups": [
+    {
+     "q": "How do you reprocess DLQ messages?",
+     "a": "Fix the bug, then redrive them to the source queue."
+    },
+    {
+     "q": "Standard or FIFO?",
+     "a": "FIFO when ordering or dedup matters; standard for throughput."
+    }
+   ]
+  },
+  {
+   "id": "i3",
+   "level": 2,
+   "type": "conceptual",
+   "question": "How do you avoid a hot partition in DynamoDB?",
+   "hint": "Key choice.",
+   "answer": "Pick a high-cardinality partition key and design access patterns first. If a key is inherently hot, shard writes with a suffix and query across suffixes.",
+   "keyPoints": [
+    "High cardinality",
+    "Write sharding",
+    "Query vs Scan",
+    "Access patterns first"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Raise provisioned capacity.",
+     "why": "Capacity is not enough if one partition takes all traffic."
+    }
+   ],
+   "followups": [
+    {
+     "q": "What is the cost of write sharding?",
+     "a": "Reads must query every suffix and merge the results."
+    }
+   ]
+  },
+  {
+   "id": "i4",
+   "level": 2,
+   "type": "conceptual",
+   "question": "RDS or Aurora?",
+   "hint": "Compare storage, replicas, failover.",
+   "answer": "Aurora when you need shared auto-scaling storage, many readers, fast failover or features like Global Database. RDS when engines such as SQL Server or Oracle are required or the load is small and predictable.",
+   "keyPoints": [
+    "Shared storage",
+    "Readers",
+    "Engine support",
+    "Cost at scale"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Aurora is always better.",
+     "why": "RDS supports engines Aurora does not and may be cheaper for small databases."
+    }
+   ],
+   "followups": [
+    {
+     "q": "What does RDS Proxy fix?",
+     "a": "Connection overhead, which matters with Lambda or bursty clients."
+    }
+   ]
+  },
+  {
+   "id": "i5",
+   "level": 3,
+   "type": "scenario",
+   "question": "Choose between Standard and Express Step Functions for a payment flow and an IoT ingest.",
+   "hint": "Execution guarantees.",
+   "answer": "Payments: Standard (exactly-once, long-running, auditable history). IoT ingest: Express (high volume, at-least-once, so idempotent steps).",
+   "keyPoints": [
+    "Exactly-once vs at-least-once",
+    "Duration limits",
+    "Pricing model",
+    "No callbacks in Express"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Standard is at-most-once.",
+     "why": "AWS documents Standard as exactly-once."
+    }
+   ],
+   "followups": [
+    {
+     "q": "How do you wait for a human approval?",
+     "a": "A Standard workflow with `.waitForTaskToken` and a timeout."
+    }
+   ]
+  },
+  {
+   "id": "i6",
+   "level": 3,
+   "type": "debugging",
+   "question": "A Lambda behind SQS reprocesses an entire batch whenever one record fails. What do you change?",
+   "hint": "Partial responses.",
+   "answer": "Catch errors per record, return `batchItemFailures` with the failing message IDs and enable `ReportBatchItemFailures` on the event source mapping. Combine with a DLQ.",
+   "keyPoints": [
+    "Per-record try/except",
+    "batchItemFailures",
+    "ESM setting",
+    "DLQ"
+   ],
+   "commonWrong": [
+    {
+     "answer": "Return an empty list for every failure.",
+     "why": "Failed messages would be deleted."
+    }
+   ],
+   "followups": [
+    {
+     "q": "Why must handlers be idempotent?",
+     "a": "Event source mappings process records at least once."
+    }
+   ]
+  }
+ ],
+ "flashcards": [
+  {
+   "id": "f1",
+   "kind": "definition",
+   "front": "ASG min, desired, max",
+   "back": "Floor, target and ceiling instance counts for the group."
+  },
+  {
+   "id": "f2",
+   "kind": "concept",
+   "front": "ALB vs NLB layer",
+   "back": "ALB is layer 7; NLB is layer 4 with a static IP per AZ."
+  },
+  {
+   "id": "f3",
+   "kind": "concept",
+   "front": "Reserved concurrency",
+   "back": "Dedicated slice of Lambda concurrency that also caps the function."
+  },
+  {
+   "id": "f4",
+   "kind": "concept",
+   "front": "S3 delete in a versioned bucket",
+   "back": "Adds a delete marker; older versions remain and are billed."
+  },
+  {
+   "id": "f5",
+   "kind": "concept",
+   "front": "Aurora storage",
+   "back": "Shared storage with 6 copies across 3 AZs."
+  },
+  {
+   "id": "f6",
+   "kind": "definition",
+   "front": "RCU",
+   "back": "One strongly consistent read of up to 4 KB per second, or two eventually consistent."
+  },
+  {
+   "id": "f7",
+   "kind": "definition",
+   "front": "WCU",
+   "back": "One write of up to 1 KB per second."
+  },
+  {
+   "id": "f8",
+   "kind": "concept",
+   "front": "Visibility timeout",
+   "back": "How long a received SQS message stays hidden before reappearing."
+  },
+  {
+   "id": "f9",
+   "kind": "concept",
+   "front": "Step Functions Standard guarantee",
+   "back": "Exactly-once (AWS docs); Express async is at-least-once."
+  },
+  {
+   "id": "f10",
+   "kind": "concept",
+   "front": "EventBridge Pipes",
+   "back": "Point-to-point source to target with filtering and enrichment; no fan-out."
+  }
+ ]
+}

@@ -1,0 +1,1198 @@
+{
+  "id": "docker-lab-cloud-emulators",
+  "summary": "Use LocalStack, Azurite and the GCP Pub/Sub and Firestore emulators locally, and learn queue, fan-out and idempotency patterns for event-driven serverless work.",
+  "minutes": 55,
+  "tags": [
+    "localstack",
+    "azurite",
+    "pubsub",
+    "sqs",
+    "sns",
+    "lambda",
+    "event-driven",
+    "emulators"
+  ],
+  "sources": [
+    {
+      "path": "Cloud-Learnings/docker/labs/aws-localstack/README.md",
+      "note": "How to reach LocalStack from the host or helper container"
+    },
+    {
+      "path": "Cloud-Learnings/docker/labs/aws-localstack/commands.md",
+      "note": "S3, SQS, SNS, DynamoDB and Lambda commands"
+    },
+    {
+      "path": "Cloud-Learnings/docker/labs/aws-localstack/tasks.md",
+      "note": "Seven tasks"
+    },
+    {
+      "path": "Cloud-Learnings/docker/labs/aws-localstack/troubleshooting.md",
+      "note": "Endpoint, credentials, reset"
+    },
+    {
+      "path": "Cloud-Learnings/docker/configs/localstack/init/01-setup.sh",
+      "note": "Pre-created buckets, queues, topic and table"
+    },
+    {
+      "path": "Cloud-Learnings/docker/configs/azurite/README.md",
+      "note": "Connection details and unsupported services"
+    },
+    {
+      "path": "Cloud-Learnings/docker/configs/gcp-emulators/pubsub-init.sh",
+      "note": "Sample topics and subscriptions"
+    },
+    {
+      "path": "Cloud-Learnings/docker/docker-compose.yml",
+      "note": "Images, ports, flags for the emulator services"
+    },
+    {
+      "path": "Cloud-Learnings/docker/PORTS.md",
+      "note": "AWS, Azure and GCP profile ports"
+    },
+    {
+      "path": "Cloud-Learnings/docker/LABS.md",
+      "note": "Intended tasks for the Azure, GCP and serverless labs"
+    },
+    {
+      "path": "Cloud-Learnings/docker/labs/gcp-emulators/README.md",
+      "note": "Template lab"
+    },
+    {
+      "path": "Cloud-Learnings/docker/labs/azure-azurite/README.md",
+      "note": "Template lab"
+    },
+    {
+      "path": "Cloud-Learnings/docker/labs/serverless-events/README.md",
+      "note": "Template lab"
+    },
+    {
+      "path": "Cloud-Learnings/docker/apps/serverless-simulator/handler.py",
+      "note": "Function simulator endpoints"
+    },
+    {
+      "path": "Cloud-Learnings/docker/data/sample-events/order-events.json",
+      "note": "Sample order events"
+    }
+  ],
+  "recap": {
+    "summary": "The platform runs LocalStack, Azurite and GCP emulators on localhost so you can practise cloud services for free. Point clients at the emulator, remember emulators are partial, and design consumers for at-least-once delivery.",
+    "keyPoints": [
+      "LocalStack on 4566; override the endpoint or the CLI hits real AWS",
+      "Azurite: 10000/10001/10002, storage only",
+      "GCP: Pub/Sub 8085, Firestore 8086 via emulator host variables",
+      "Only the AWS lab is fully written; the others are templates",
+      "Unacknowledged messages are redelivered after the visibility timeout",
+      "A DLQ needs a redrive policy",
+      "SNS fan-out gives each queue its own copy",
+      "Emulator success is not production proof"
+    ],
+    "definitions": [
+      {
+        "term": "Emulator",
+        "meaning": "A local program implementing part of a cloud service's API."
+      },
+      {
+        "term": "Fan-out",
+        "meaning": "Delivering one published message to many subscribers."
+      },
+      {
+        "term": "Idempotency key",
+        "meaning": "A stable identifier used to detect and skip duplicate work."
+      }
+    ]
+  },
+  "sections": [
+    {
+      "id": "intro",
+      "kind": "intro",
+      "title": "Practising cloud services without a cloud account",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The repository's Docker platform runs **emulators**: local programs that speak the same API as a cloud service. **LocalStack** emulates AWS on port 4566, **Azurite** emulates Azure Blob, Queue and Table storage, and the **GCP emulators** cover Pub/Sub and Firestore. A fourth lab, *serverless-events*, uses LocalStack for Lambda and event routing. `COST-SAFETY.md` states that default mode makes no cloud API calls."
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "text": "Only `labs/aws-localstack` has detailed commands, tasks and a solution. `labs/gcp-emulators`, `labs/azure-azurite` and `labs/serverless-events` contain generic template files (placeholder tasks, `commands.md` says to see the README). `LABS.md` lists the tasks they are meant to cover. Concrete GCP and Azure details in this lesson come from `docker-compose.yml`, `PORTS.md`, `configs/azurite/README.md` and `configs/gcp-emulators/pubsub-init.sh`.",
+          "title": "What the repo actually contains"
+        },
+        {
+          "t": "md",
+          "text": "Sections marked *repo* follow those files. Sections marked *supplement* are general background."
+        }
+      ]
+    },
+    {
+      "id": "why",
+      "kind": "why",
+      "title": "Why use emulators, and what they cannot tell you",
+      "level": "beginner",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "- **Free and fast.** No bill, no credentials to leak, no waiting for resources.\n- **Safe to break.** Delete everything and start again.\n- **Offline friendly.** Good for demos and CI.\n\nThe trade-off is **fidelity**: an emulator implements part of an API. IAM policies, quotas, latency, regional behaviour and newer features can differ from the real service, so passing locally does not prove it works in production."
+        }
+      ]
+    },
+    {
+      "id": "running",
+      "kind": "concepts",
+      "title": "How the environment is run",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Everything is one Docker Compose file with **profiles**. `./run.sh start <name>` maps a friendly name to compose profiles; the `aws`, `azure` and `gcp` names each add their emulator to the `core` profile, and `cloud` combines all three."
+        },
+        {
+          "t": "diagram",
+          "title": "Emulators on your machine",
+          "direction": "LR",
+          "nodes": [
+            {
+              "id": "you",
+              "label": "Your shell / SDK",
+              "detail": "AWS CLI, az CLI, gcloud or an SDK on the host, pointed at localhost ports.",
+              "group": "client"
+            },
+            {
+              "id": "ls",
+              "label": "LocalStack :4566",
+              "detail": "One endpoint for S3, SQS, SNS, DynamoDB, Lambda, EventBridge ('events') and more, per the SERVICES list in compose.",
+              "group": "aws"
+            },
+            {
+              "id": "awscli",
+              "label": "aws-cli container",
+              "detail": "Helper container with AWS_ENDPOINT_URL=http://localstack:4566 and test credentials preset.",
+              "group": "aws"
+            },
+            {
+              "id": "az",
+              "label": "Azurite :10000-10002",
+              "detail": "Blob on 10000, Queue on 10001, Table on 10002; account devstoreaccount1.",
+              "group": "azure"
+            },
+            {
+              "id": "ps",
+              "label": "Pub/Sub emulator :8085",
+              "detail": "Started with gcloud beta emulators pubsub start; clients use PUBSUB_EMULATOR_HOST.",
+              "group": "gcp"
+            },
+            {
+              "id": "fs",
+              "label": "Firestore emulator :8086",
+              "detail": "Clients use FIRESTORE_EMULATOR_HOST.",
+              "group": "gcp"
+            }
+          ],
+          "edges": [
+            [
+              "you",
+              "ls",
+              "aws --endpoint-url"
+            ],
+            [
+              "you",
+              "az",
+              "connection string"
+            ],
+            [
+              "you",
+              "ps",
+              "env var"
+            ],
+            [
+              "you",
+              "fs",
+              "env var"
+            ],
+            [
+              "awscli",
+              "ls",
+              "Docker network"
+            ]
+          ]
+        },
+        {
+          "t": "compare",
+          "title": "The three emulators",
+          "columns": [
+            "LocalStack (AWS)",
+            "Azurite (Azure)",
+            "GCP emulators"
+          ],
+          "rows": [
+            {
+              "label": "Compose image",
+              "cells": [
+                "`localstack/localstack:3.0`",
+                "`mcr.microsoft.com/azure-storage/azurite:latest`",
+                "`google-cloud-cli:slim` running `gcloud beta emulators`"
+              ]
+            },
+            {
+              "label": "Host ports",
+              "cells": [
+                "4566",
+                "10000 blob, 10001 queue, 10002 table",
+                "8085 Pub/Sub, 8086 Firestore"
+              ]
+            },
+            {
+              "label": "Covers",
+              "cells": [
+                "S3, SQS, SNS, DynamoDB, Lambda, IAM, events and others",
+                "Storage only: Blob, Queue, Table",
+                "Pub/Sub and Firestore"
+              ]
+            },
+            {
+              "label": "Credentials",
+              "cells": [
+                "Fake: `test` / `test`",
+                "Well-known dev account `devstoreaccount1`",
+                "None; set the emulator host variable"
+              ]
+            },
+            {
+              "label": "Start",
+              "cells": [
+                "`./run.sh start aws`",
+                "`./run.sh start azure`",
+                "`./run.sh start gcp`"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "connect",
+      "kind": "how",
+      "title": "Connecting a client to each emulator",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "tabs",
+          "tabs": [
+            {
+              "label": "AWS",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "Set a custom endpoint and fake credentials, or use the helper container, where these are already set."
+                },
+                {
+                  "t": "code",
+                  "lang": "bash",
+                  "code": "export AWS_ENDPOINT_URL=http://localhost:4566\nexport AWS_ACCESS_KEY_ID=test\nexport AWS_SECRET_ACCESS_KEY=test\nexport AWS_DEFAULT_REGION=us-east-1\naws s3 ls",
+                  "caption": "From labs/aws-localstack/README.md (shown, not run)"
+                },
+                {
+                  "t": "code",
+                  "lang": "bash",
+                  "code": "curl http://localhost:4566/_localstack/health | jq .",
+                  "caption": "Health check from the same README"
+                }
+              ]
+            },
+            {
+              "label": "Azure",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "Use a storage connection string. Every endpoint is `localhost:<port>/devstoreaccount1`. The full string (with the public development account key) is in `configs/azurite/README.md` and `.env.example`."
+                },
+                {
+                  "t": "code",
+                  "lang": "bash",
+                  "code": "export AZURE_STORAGE_CONNECTION_STRING=\"<see configs/azurite/README.md>\"\naz storage container list\naz storage container create --name mycontainer",
+                  "caption": "Pattern from configs/azurite/README.md (shown, not run)"
+                }
+              ]
+            },
+            {
+              "label": "GCP",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "Point client libraries at the emulator with an environment variable. The project defaults to `local-dev-project`."
+                },
+                {
+                  "t": "code",
+                  "lang": "bash",
+                  "code": "export PUBSUB_EMULATOR_HOST=localhost:8085\nexport FIRESTORE_EMULATOR_HOST=localhost:8086",
+                  "caption": "From PORTS.md (shown, not run)"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "t": "reveal",
+          "prompt": "`aws s3 ls` on your host lists nothing useful or fails to connect, although LocalStack is running. What did you forget?",
+          "hint": "Where does the CLI send the request by default?",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "Without an endpoint override the CLI talks to real AWS. The lab's troubleshooting notes say to pass `--endpoint-url=http://localhost:4566` or export `AWS_ENDPOINT_URL`, and to use the fake credentials `test` / `test` (otherwise `InvalidClientTokenId`)."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "localstack",
+      "kind": "example",
+      "title": "The LocalStack lab: S3, SQS, SNS, DynamoDB, Lambda",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The AWS lab walks through seven tasks: verify health, S3, SQS, SNS, DynamoDB, Lambda and Terraform. On start, an init script mounted into LocalStack's `ready.d` folder pre-creates resources: buckets `lab-bucket`, `lab-assets`, `lab-logs`, `lab-terraform-state`, queues `lab-queue` (visibility timeout 30) and `lab-queue-dlq`, topic `lab-topic` and DynamoDB table `lab-items`."
+        },
+        {
+          "t": "code",
+          "lang": "bash",
+          "code": "aws sqs create-queue --queue-name my-queue\nQUEUE_URL=$(aws sqs get-queue-url --queue-name my-queue --query 'QueueUrl' --output text)\naws sqs send-message --queue-url \"$QUEUE_URL\" --message-body \"Hello from SQS\"\naws sqs receive-message --queue-url \"$QUEUE_URL\" --max-number-of-messages 10 --wait-time-seconds 5",
+          "caption": "SQS from commands.md (shown, not run)"
+        },
+        {
+          "t": "code",
+          "lang": "bash",
+          "code": "aws dynamodb create-table \\\n  --table-name my-table \\\n  --attribute-definitions AttributeName=id,AttributeType=S \\\n  --key-schema AttributeName=id,KeyType=HASH \\\n  --billing-mode PAY_PER_REQUEST",
+          "caption": "DynamoDB table from commands.md (shown, not run)"
+        },
+        {
+          "t": "stepper",
+          "title": "Task 4: SNS to SQS",
+          "diagram": {
+            "direction": "LR",
+            "nodes": [
+              {
+                "id": "pub",
+                "label": "publish",
+                "detail": "aws sns publish --topic-arn ... --message ...",
+                "group": "send"
+              },
+              {
+                "id": "topic",
+                "label": "my-topic",
+                "detail": "SNS topic created in task 4.",
+                "group": "aws"
+              },
+              {
+                "id": "queue",
+                "label": "my-queue",
+                "detail": "SQS queue subscribed with protocol sqs.",
+                "group": "aws"
+              },
+              {
+                "id": "recv",
+                "label": "receive",
+                "detail": "aws sqs receive-message verifies arrival.",
+                "group": "send"
+              }
+            ],
+            "edges": [
+              [
+                "pub",
+                "topic"
+              ],
+              [
+                "topic",
+                "queue",
+                "subscription"
+              ],
+              [
+                "queue",
+                "recv"
+              ]
+            ]
+          },
+          "steps": [
+            {
+              "title": "Create topic and queue",
+              "text": "`aws sns create-topic --name my-topic`; the queue `my-queue` comes from task 3.",
+              "highlight": [
+                "topic",
+                "queue"
+              ]
+            },
+            {
+              "title": "Subscribe",
+              "text": "Look up the queue ARN with `get-queue-attributes`, then `aws sns subscribe --protocol sqs --notification-endpoint <queue ARN>`.",
+              "highlight": [
+                "topic",
+                "queue"
+              ]
+            },
+            {
+              "title": "Publish",
+              "text": "`aws sns publish --topic-arn ... --message \"Hello from SNS\"`.",
+              "highlight": [
+                "pub",
+                "topic"
+              ]
+            },
+            {
+              "title": "Verify",
+              "text": "Receive from the queue to confirm the message arrived (task 4's last checkbox).",
+              "highlight": [
+                "queue",
+                "recv"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "sketch",
+      "kind": "code",
+      "title": "Runnable sketches: delivery semantics",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Queues in AWS, Azure and GCP share the same core ideas: **at-least-once delivery**, a **visibility timeout** (or ack deadline), **dead-letter queues**, and the need for **idempotent** consumers. These sketches model them in memory with a fake clock. They are teaching models, not the emulators' code."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "class Queue:\n    \"\"\"Tiny in-memory model of an at-least-once queue with a visibility timeout and a dead-letter queue.\n    It teaches the semantics; it is not LocalStack's implementation.\"\"\"\n    def __init__(self, name, visibility=30, max_receives=3, dlq=None):\n        self.name, self.visibility, self.max_receives, self.dlq = name, visibility, max_receives, dlq\n        self.msgs = {}          # id -> dict(body, visible_at, receives)\n        self.next_id = 1\n\n    def send(self, body):\n        mid = \"%s-%d\" % (self.name, self.next_id)\n        self.next_id += 1\n        self.msgs[mid] = {\"body\": body, \"visible_at\": 0, \"receives\": 0}\n        return mid\n\n    def receive(self, now):\n        \"\"\"Return one visible message (hiding it for `visibility` seconds) or None.\"\"\"\n        for mid in sorted(self.msgs):\n            m = self.msgs[mid]\n            if m[\"visible_at\"] > now:\n                continue\n            if m[\"receives\"] >= self.max_receives and self.dlq is not None:\n                self.dlq.msgs[mid] = {\"body\": m[\"body\"], \"visible_at\": 0, \"receives\": 0}\n                del self.msgs[mid]\n                continue\n            m[\"receives\"] += 1\n            m[\"visible_at\"] = now + self.visibility\n            return mid, m[\"body\"]\n        return None\n\n    def delete(self, mid):\n        self.msgs.pop(mid, None)\n\ndlq = Queue(\"lab-queue-dlq\")\nq = Queue(\"lab-queue\", visibility=30, max_receives=2, dlq=dlq)\nq.send(\"order-1\")\n\n# A consumer crashes (never deletes). Within the visibility window the message is hidden.\nfirst = q.receive(now=0)\nassert first == (\"lab-queue-1\", \"order-1\")\nassert q.receive(now=10) is None\n# After the timeout it is delivered again (at-least-once delivery)\nsecond = q.receive(now=31)\nassert second is not None and second[1] == \"order-1\"\n# Third attempt: max_receives reached, so it moves to the dead-letter queue instead\nassert q.receive(now=62) is None\nassert len(q.msgs) == 0 and len(dlq.msgs) == 1\nprint(\"moved to DLQ:\", list(dlq.msgs))\n\n# Idempotent consumer: processing twice must not apply the effect twice\nprocessed, balance = set(), 0\ndef handle(event_id, amount):\n    global balance\n    if event_id in processed:\n        return \"duplicate-skipped\"\n    processed.add(event_id)\n    balance += amount\n    return \"applied\"\n\nassert handle(\"evt-001\", 100) == \"applied\"\nassert handle(\"evt-001\", 100) == \"duplicate-skipped\"\nassert balance == 100\nprint(\"ok\")\n",
+          "caption": "Visibility timeout, redelivery, dead-letter queue and an idempotent consumer"
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "text": "The lab's init script creates `lab-queue-dlq` next to `lab-queue`, but the create-queue call sets only `VisibilityTimeout` and `MessageRetentionPeriod`. It does not link the two queues; that needs a redrive policy, which the script does not set.",
+          "title": "Verified from 01-setup.sh"
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "class Topic:\n    def __init__(self):\n        self.subs = []\n    def subscribe(self, queue):\n        self.subs.append(queue)\n    def publish(self, message):\n        for q in self.subs:       # every subscriber gets its own copy\n            q.append(message)\n        return len(self.subs)\n\norders, billing, audit = [], [], []\ntopic = Topic()\nfor q in (orders, billing, audit):\n    topic.subscribe(q)\n\ndelivered = topic.publish({\"event_id\": \"evt-001\", \"type\": \"order.created\"})\nassert delivered == 3\nassert orders == billing == audit == [{\"event_id\": \"evt-001\", \"type\": \"order.created\"}]\n\n# Consumers are independent: draining one queue does not affect the others\norders.pop()\nassert orders == [] and len(billing) == 1 and len(audit) == 1\n\n# A new subscriber only sees messages published after it subscribed\nlate = []\ntopic.subscribe(late)\ntopic.publish({\"event_id\": \"evt-002\", \"type\": \"order.shipped\"})\nassert [m[\"event_id\"] for m in late] == [\"evt-002\"]\nassert [m[\"event_id\"] for m in billing] == [\"evt-001\", \"evt-002\"]\nprint(\"ok\")\n",
+          "caption": "SNS-style fan-out: one publish, one copy per subscriber"
+        },
+        {
+          "t": "reveal",
+          "prompt": "A consumer processes a message and crashes just before deleting it. What happens next, and what must the consumer's logic guarantee?",
+          "hint": "Think about the visibility timeout.",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "After the visibility timeout the message becomes visible again and is delivered a second time. Processing can therefore run twice, so the handler must be idempotent, for example by recording processed event IDs, as the first sketch does."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "serverless",
+      "kind": "advanced",
+      "title": "Serverless and event-driven flows",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The *serverless-events* lab is a template, but `LABS.md` describes its goals: a LocalStack Lambda (Node.js and Python), EventBridge-style routing, an SQS trigger for Lambda, SNS fan-out to several queues, and Lambda with DynamoDB. The AWS lab's own Lambda task uses Python 3.12 and a role ARN such as `arn:aws:iam::000000000000:role/lambda-role`."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import json\ndef handler(event, context):\n    return {\"statusCode\": 200, \"body\": json.dumps({\"message\": \"Hello from Lambda!\", \"event\": event})}\n\nresult = handler({\"key\": \"value\"}, None)\nassert result[\"statusCode\"] == 200\nassert json.loads(result[\"body\"])[\"event\"] == {\"key\": \"value\"}\nprint(result)",
+          "caption": "The lab's handler, called locally without any cloud (runnable)"
+        },
+        {
+          "t": "md",
+          "text": "The repo also has `apps/serverless-simulator/handler.py`, a small Flask app with `POST /invoke`, `GET /functions` and `GET /health` and sample handlers `hello`, `echo`, `transform` and `fail`. In this checkout it is not defined as a service in `docker-compose.yml`, so `./run.sh start apps` would not start it (verify before relying on it)."
+        },
+        {
+          "t": "expand",
+          "title": "Sample event payloads",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "`data/sample-events/order-events.json` holds order events with `event_id`, `type` (for example `order.created`, `order.payment_received`, `order.shipped`), `timestamp` and `payload`. The stable `event_id` is exactly what an idempotent consumer would deduplicate on."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "limits",
+      "kind": "advanced",
+      "title": "Fidelity limits and parsing connection strings",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "`configs/azurite/README.md` states that Azurite only emulates storage; Azure Functions, App Service, SQL and Cosmos DB, Azure Active Directory and Azure Monitor need real Azure (it suggests Keycloak and Prometheus/Grafana locally). The compose file also starts Azurite with `--loose` and `--skipApiVersionCheck`, which relax strictness, so code that works here may still need fixes against real Azure."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "def parse_connection_string(s):\n    parts = {}\n    for item in s.strip().strip(\";\").split(\";\"):\n        key, _, value = item.partition(\"=\")\n        parts[key] = value\n    return parts\n\n# Same shape as the lab's Azurite string, with a placeholder instead of the account key\nconn = (\"DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=PLACEHOLDER;\"\n        \"BlobEndpoint=http://localhost:10000/devstoreaccount1;\"\n        \"QueueEndpoint=http://localhost:10001/devstoreaccount1;\"\n        \"TableEndpoint=http://localhost:10002/devstoreaccount1;\")\n\np = parse_connection_string(conn)\nassert p[\"AccountName\"] == \"devstoreaccount1\"\n# Every endpoint is host:port/<account name> on localhost\nfor key, port in ((\"BlobEndpoint\", 10000), (\"QueueEndpoint\", 10001), (\"TableEndpoint\", 10002)):\n    assert p[key] == \"http://localhost:%d/%s\" % (port, p[\"AccountName\"]), key\n# A key containing '=' (base64 padding) must survive: partition on the first '=' only\ntricky = parse_connection_string(\"AccountKey=abc==;AccountName=x\")\nassert tricky == {\"AccountKey\": \"abc==\", \"AccountName\": \"x\"}\nprint({k: v for k, v in p.items() if k != \"AccountKey\"})\n",
+          "caption": "Parsing a storage connection string (placeholder key, no network)"
+        },
+        {
+          "t": "callout",
+          "tone": "tip",
+          "text": "The Azurite dev account key is public and documented, but treat any real connection string like a secret: never commit it, and never log it.",
+          "title": "Habit worth keeping"
+        }
+      ]
+    },
+    {
+      "id": "mistakes",
+      "kind": "mistakes",
+      "title": "Common mistakes",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The interactive list covers forgetting the endpoint override, assuming a DLQ exists because a queue named dlq does, trusting redelivery-free processing, and treating an emulator pass as production proof."
+        }
+      ]
+    },
+    {
+      "id": "practices",
+      "kind": "best-practices",
+      "title": "Best practices",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "- Keep endpoint URLs and credentials in environment variables so the same code targets emulator or cloud.\n- Write consumers to be idempotent and set a dead-letter queue on every production queue.\n- Use emulators for fast feedback and run a smaller set of tests against the real service.\n- Reset state between runs; the lab's reset steps remove the LocalStack volume.\n- Never reuse emulator defaults (fake keys, `0.0.0.0` binds) outside a laptop."
+        }
+      ]
+    },
+    {
+      "id": "related",
+      "kind": "related",
+      "title": "Related topics",
+      "level": "beginner",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "This builds on Docker Compose basics and cloud foundations, and leads to the AWS core services lesson."
+        }
+      ]
+    }
+  ],
+  "mistakes": [
+    {
+      "id": "m1",
+      "title": "Forgetting the endpoint override",
+      "wrong": "Run `aws s3 ls` on the host and expect it to hit LocalStack.",
+      "why": "The CLI defaults to real AWS. The lab's notes say to pass `--endpoint-url=http://localhost:4566` or set `AWS_ENDPOINT_URL`, and to use the fake `test` credentials.",
+      "fix": "Export `AWS_ENDPOINT_URL` and the test credentials, or work inside the `cloud-learnings-aws-cli` container where they are preset."
+    },
+    {
+      "id": "m2",
+      "title": "Assuming a dead-letter queue is wired up",
+      "wrong": "Create `lab-queue-dlq` and expect poisoned messages to land there.",
+      "why": "A DLQ is just another queue until the source queue has a redrive policy that names it. The lab's init script creates both queues without one.",
+      "fix": "Attach a redrive policy with a max receive count, then test it by failing a message repeatedly."
+    },
+    {
+      "id": "m3",
+      "title": "Treating delivery as exactly-once",
+      "wrong": "Process messages without checking for duplicates because 'the queue delivers each message once'.",
+      "why": "Queues are at-least-once: a message reappears if it is not deleted before the visibility timeout.",
+      "fix": "Deduplicate on a stable event ID, or make the operation naturally idempotent."
+    },
+    {
+      "id": "m4",
+      "title": "Treating an emulator pass as production proof",
+      "wrong": "Ship because every test passed on LocalStack or Azurite.",
+      "why": "Emulators implement part of each API; Azurite, for example, only covers storage and runs with relaxed checks in this lab.",
+      "fix": "Keep a small set of integration tests against the real service and test IAM and quota behaviour separately."
+    }
+  ],
+  "quiz": [
+    {
+      "id": "q1",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "With no endpoint configuration, `aws s3 ls` on your host talks to LocalStack.",
+      "answer": false,
+      "explain": "The AWS CLI targets real AWS unless you set `--endpoint-url` or `AWS_ENDPOINT_URL`.",
+      "hint": "What is the CLI's default target?"
+    },
+    {
+      "id": "q2",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "Which host port exposes LocalStack's AWS APIs in this lab?",
+      "options": [
+        "4566",
+        "8085",
+        "10000",
+        "9001"
+      ],
+      "answer": 0,
+      "explain": "PORTS.md lists 4566 for all LocalStack services.",
+      "wrong": {
+        "1": "8085 is the GCP Pub/Sub emulator.",
+        "2": "10000 is Azurite Blob.",
+        "3": "9001 is the MinIO S3 API."
+      },
+      "hint": "It is the one in `aws --endpoint-url=http://localhost:...`."
+    },
+    {
+      "id": "q3",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "Which ports do Azurite's Blob, Queue and Table services use?",
+      "options": [
+        "4566, 4567, 4568",
+        "8085, 8086, 8087",
+        "5672, 15672, 9092",
+        "10000, 10001, 10002"
+      ],
+      "answer": 3,
+      "explain": "The compose file maps 10000 (Blob), 10001 (Queue) and 10002 (Table).",
+      "wrong": {
+        "0": "4566 is LocalStack.",
+        "1": "8085 and 8086 are the GCP emulators.",
+        "2": "Those are RabbitMQ and Redpanda ports."
+      },
+      "hint": "Three consecutive ports starting at 10000."
+    },
+    {
+      "id": "q4",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "Which environment variable points Google Pub/Sub client libraries at the local emulator?",
+      "options": [
+        "AZURE_STORAGE_CONNECTION_STRING",
+        "GOOGLE_API_KEY",
+        "PUBSUB_EMULATOR_HOST",
+        "AWS_ENDPOINT_URL"
+      ],
+      "answer": 2,
+      "explain": "PORTS.md shows `PUBSUB_EMULATOR_HOST=localhost:8085`.",
+      "wrong": {
+        "3": "That is for the AWS CLI and SDKs.",
+        "0": "That is for Azure storage clients.",
+        "1": "No lab file uses this variable."
+      },
+      "hint": "The name contains EMULATOR."
+    },
+    {
+      "id": "q5",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 2,
+      "prompt": "A consumer receives a message from a queue with a 30 second visibility timeout and then crashes without deleting it. What happens?",
+      "options": [
+        "It moves to a dead-letter queue immediately",
+        "The message is deleted automatically",
+        "It becomes visible again after the timeout and is redelivered",
+        "It is lost permanently"
+      ],
+      "answer": 2,
+      "explain": "That is the at-least-once model: undeleted messages reappear after the visibility timeout.",
+      "wrong": {
+        "1": "Only an explicit delete (or retention expiry) removes it.",
+        "3": "Redelivery exists to prevent loss.",
+        "0": "A DLQ requires a redrive policy and a max receive count."
+      },
+      "hint": "Think of the visibility timeout."
+    },
+    {
+      "id": "q6",
+      "type": "multi",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "According to the repo's Azurite notes, which of these are NOT emulated and need real Azure?",
+      "options": [
+        "Azure Functions",
+        "Blob storage",
+        "Cosmos DB",
+        "Queue storage"
+      ],
+      "answer": [
+        0,
+        2
+      ],
+      "explain": "The README lists Functions, App Service, SQL/Cosmos DB, Azure AD and Azure Monitor as unsupported; Blob, Queue and Table are supported.",
+      "wrong": {
+        "1": "Blob is supported.",
+        "3": "Queue is supported."
+      },
+      "hint": "Azurite emulates only storage."
+    },
+    {
+      "id": "q7",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "When several SQS queues are subscribed to one SNS topic, a single publish delivers a copy to each queue.",
+      "answer": true,
+      "explain": "That is the fan-out pattern; each subscription receives its own copy.",
+      "hint": "Think fan-out."
+    },
+    {
+      "id": "q8",
+      "type": "mcq",
+      "kind": "debug",
+      "difficulty": 2,
+      "prompt": "This consumer is correct on the happy path. What goes wrong when a message is redelivered?",
+      "code": {
+        "lang": "python",
+        "code": "balance = 0\ndef handle(event):\n    global balance\n    balance += event['amount']\n"
+      },
+      "options": [
+        "The amount is applied again, so the balance is wrong",
+        "The function raises a KeyError",
+        "The queue stops delivering",
+        "Nothing; redelivery never happens"
+      ],
+      "answer": 0,
+      "explain": "The handler is not idempotent. A redelivered event adds its amount twice. Record processed `event_id`s and skip duplicates.",
+      "wrong": {
+        "1": "The key exists on both deliveries.",
+        "2": "Redelivery is not blocked by consumer logic.",
+        "3": "At-least-once delivery means duplicates can happen."
+      },
+      "hint": "Call handle() twice with the same event."
+    },
+    {
+      "id": "q9",
+      "type": "short",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "What fake value does the lab use for AWS_ACCESS_KEY_ID when talking to LocalStack?",
+      "accept": [
+        "test"
+      ],
+      "modelAnswer": "test (with AWS_SECRET_ACCESS_KEY also set to test).",
+      "explain": "The README and commands.md export `test` for both values.",
+      "hint": "It is a four-letter word."
+    },
+    {
+      "id": "q10",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 3,
+      "prompt": "The lab's init script creates `lab-queue` and `lab-queue-dlq`. Poisoned messages on `lab-queue` never appear in `lab-queue-dlq`. Why, based on the script?",
+      "options": [
+        "Because the script sets no redrive policy linking them",
+        "Because LocalStack does not support SQS",
+        "Because the visibility timeout is 30 seconds",
+        "Because `lab-queue-dlq` is a FIFO queue"
+      ],
+      "answer": 0,
+      "explain": "The create-queue call only sets VisibilityTimeout and MessageRetentionPeriod. Without a redrive policy the DLQ is an ordinary unrelated queue.",
+      "wrong": {
+        "3": "Nothing in the script makes it FIFO.",
+        "1": "SQS is in the SERVICES list and used by the lab.",
+        "2": "The timeout controls redelivery, not DLQ routing."
+      },
+      "hint": "Look at which attributes are set."
+    },
+    {
+      "id": "q11",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "Which command starts the AWS emulator profile in this repo?",
+      "options": [
+        "docker run localstack",
+        "./run.sh lab aws",
+        "./run.sh start aws",
+        "./run.sh up localstack"
+      ],
+      "answer": 2,
+      "explain": "The labs' prerequisites use `./run.sh start aws`, which resolves to the core and aws compose profiles.",
+      "wrong": {
+        "3": "`up` is not a documented subcommand in the labs.",
+        "0": "The lab uses compose profiles, not a bare docker run.",
+        "1": "`lab` takes a subcommand such as start, validate or reset."
+      },
+      "hint": "See the lab prerequisites."
+    }
+  ],
+  "exercises": [
+    {
+      "id": "e1",
+      "title": "Point the CLI at LocalStack",
+      "difficulty": 1,
+      "kind": "concept",
+      "objective": "Configure a host AWS CLI to use the emulator.",
+      "concepts": [
+        "endpoint override",
+        "fake credentials"
+      ],
+      "statement": "Write the four exports from the lab that let `aws s3 ls` talk to LocalStack, and the curl command that checks health.",
+      "hints": [
+        "The endpoint is on port 4566.",
+        "Credentials are fake.",
+        "The health path starts with /_localstack."
+      ],
+      "expected": "Exports for endpoint, key, secret and region, plus the health check.",
+      "checklist": [
+        "Endpoint URL set",
+        "Both fake credentials set",
+        "Region set",
+        "Health URL correct"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "bash",
+          "code": "export AWS_ENDPOINT_URL=http://localhost:4566\nexport AWS_ACCESS_KEY_ID=test\nexport AWS_SECRET_ACCESS_KEY=test\nexport AWS_DEFAULT_REGION=us-east-1\ncurl http://localhost:4566/_localstack/health | jq .",
+          "run": false
+        }
+      ],
+      "explanation": "Overriding the endpoint redirects SDK and CLI calls; the credentials only need to be non-empty.",
+      "extra": "Do the same task inside the aws-cli container; what is already set there?"
+    },
+    {
+      "id": "e2",
+      "title": "Add a visibility extension",
+      "difficulty": 2,
+      "kind": "implementation",
+      "objective": "Model changing a message's visibility timeout.",
+      "concepts": [
+        "visibility timeout",
+        "at-least-once delivery"
+      ],
+      "statement": "Extend the lesson's Queue idea: write `extend(msgs, mid, now, extra)` which pushes a received message's `visible_at` forward by `extra` seconds and returns the new value. Test that an extended message stays hidden past its original timeout.",
+      "starter": {
+        "lang": "python",
+        "code": "def extend(msgs, mid, now, extra):\n    ...\n"
+      },
+      "hints": [
+        "A message that was received has visible_at in the future.",
+        "New value is max(visible_at, now) + extra.",
+        "Assert the message is still hidden at the old deadline."
+      ],
+      "expected": "A function with two passing assertions.",
+      "checklist": [
+        "Updates only the named message",
+        "Never moves the deadline backwards",
+        "Returns the new value",
+        "Test covers the old deadline"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "def extend(msgs, mid, now, extra):\n    m = msgs[mid]\n    m['visible_at'] = max(m['visible_at'], now) + extra\n    return m['visible_at']\n\nmsgs = {'q-1': {'body': 'x', 'visible_at': 30, 'receives': 1}}\nnew_deadline = extend(msgs, 'q-1', now=20, extra=60)\nassert new_deadline == 90\nassert msgs['q-1']['visible_at'] > 30          # still hidden at the old deadline\nprint('ok')"
+        }
+      ],
+      "explanation": "A worker that needs longer than the timeout extends it instead of letting the message be redelivered mid-processing.",
+      "extra": "What should happen if the message was already deleted?"
+    },
+    {
+      "id": "e3",
+      "title": "Design an order pipeline with failures",
+      "difficulty": 3,
+      "kind": "design",
+      "objective": "Combine topic, queues, DLQ and idempotency in one design.",
+      "concepts": [
+        "fan-out",
+        "DLQ",
+        "idempotency"
+      ],
+      "statement": "An `order.created` event must reach a billing worker and an audit worker independently. Sketch the AWS-style design using services available in LocalStack, say how a poisoned message is handled, and how duplicates are avoided.",
+      "hints": [
+        "Use one topic and one queue per consumer.",
+        "Each queue gets its own dead-letter queue.",
+        "Deduplicate on event_id."
+      ],
+      "expected": "A topic with two queue subscriptions, per-queue DLQs with redrive policies, and idempotent consumers.",
+      "checklist": [
+        "Fan-out via topic",
+        "Separate queue per consumer",
+        "DLQ with max receive count",
+        "Idempotency key named"
+      ],
+      "solution": [
+        {
+          "t": "md",
+          "text": "Publish `order.created` to one SNS topic. Subscribe two SQS queues (billing, audit). Give each queue its own DLQ via a redrive policy with a max receive count. Each worker records processed `event_id`s (for example in a DynamoDB table) before applying effects, so redelivery is harmless. Verify locally by publishing, then forcing a handler failure until the message lands in the DLQ."
+        }
+      ],
+      "explanation": "Independent queues isolate failures; the DLQ stops a poison message from blocking; idempotency makes at-least-once safe.",
+      "extra": "Where would you put the sample events from data/sample-events/order-events.json in a test?"
+    },
+    {
+      "id": "e4",
+      "title": "Fix the Azurite endpoint",
+      "difficulty": 2,
+      "kind": "debug",
+      "objective": "Spot a malformed emulator endpoint.",
+      "concepts": [
+        "Azurite",
+        "connection string"
+      ],
+      "statement": "A teammate's code uses `http://localhost:10000` as the Blob endpoint and gets errors, while the lab's string has `BlobEndpoint=http://localhost:10000/devstoreaccount1`. What is missing and how do you check it in code?",
+      "hints": [
+        "Compare the two URLs.",
+        "Azurite addresses accounts in the path.",
+        "Write an assertion on the URL suffix."
+      ],
+      "expected": "The account name path segment is missing.",
+      "checklist": [
+        "Identified the missing segment",
+        "Explained path-style account addressing",
+        "Wrote a check"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "endpoint = 'http://localhost:10000'\naccount = 'devstoreaccount1'\nfixed = endpoint + '/' + account\nassert fixed == 'http://localhost:10000/devstoreaccount1'\nassert fixed.endswith('/' + account)\nprint(fixed)"
+        }
+      ],
+      "explanation": "The emulator serves the account under the URL path, unlike real Azure where it is part of the host name.",
+      "extra": "Parse the full connection string and assert all three endpoints."
+    }
+  ],
+  "interview": [
+    {
+      "id": "i1",
+      "level": 1,
+      "type": "conceptual",
+      "question": "What are the pros and cons of developing against cloud emulators like LocalStack?",
+      "hint": "Speed and cost vs fidelity.",
+      "answer": "Pros: free, fast, offline, safe to reset, no credentials at risk. Cons: partial API coverage, no real IAM, quotas or latency, and behaviour can drift from the real service. Use them for fast feedback and keep some tests against the real cloud.",
+      "keyPoints": [
+        "Cost and speed",
+        "Safe resets",
+        "Partial fidelity",
+        "Keep real-cloud tests"
+      ],
+      "commonWrong": [
+        {
+          "answer": "If it passes locally it will pass in production.",
+          "why": "Emulators implement a subset of the API."
+        }
+      ],
+      "followups": [
+        {
+          "q": "Name something Azurite cannot emulate.",
+          "a": "Azure Functions, App Service, SQL/Cosmos DB, Azure AD or Azure Monitor, per the repo notes."
+        }
+      ]
+    },
+    {
+      "id": "i2",
+      "level": 2,
+      "type": "conceptual",
+      "question": "Explain SQS's visibility timeout and why messages can be delivered twice.",
+      "hint": "Receive does not delete.",
+      "answer": "Receiving hides a message for the visibility timeout. If the consumer does not delete it in time, it reappears and is delivered again. Standard queues are at-least-once, so consumers must tolerate duplicates.",
+      "keyPoints": [
+        "Receive hides, delete removes",
+        "Timeout expiry causes redelivery",
+        "At-least-once",
+        "Idempotent consumers"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Receiving a message removes it from the queue.",
+          "why": "Only delete-message removes it."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How do you handle long-running work?",
+          "a": "Extend the visibility timeout or set it above the worst-case processing time."
+        }
+      ]
+    },
+    {
+      "id": "i3",
+      "level": 2,
+      "type": "scenario",
+      "question": "How would you make an order consumer idempotent?",
+      "hint": "Stable identifier.",
+      "answer": "Use the event's stable ID as an idempotency key. Atomically record it (for example conditional write in a database) together with the effect, and skip events already recorded.",
+      "keyPoints": [
+        "Stable event ID",
+        "Atomic check and record",
+        "Safe retries"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Use a timestamp as the key.",
+          "why": "Timestamps are not guaranteed unique or stable across retries."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What if the effect and the record cannot be atomic?",
+          "a": "Make the effect itself idempotent (upsert by key) or use a transactional outbox/inbox."
+        }
+      ]
+    },
+    {
+      "id": "i4",
+      "level": 2,
+      "type": "conceptual",
+      "question": "SNS versus SQS: when do you combine them?",
+      "hint": "One-to-many with buffering.",
+      "answer": "SNS pushes one message to many subscribers; SQS buffers for one consumer group and offers retries and DLQs. Subscribing queues to a topic gives fan-out with independent buffering and failure isolation.",
+      "keyPoints": [
+        "SNS fan-out",
+        "SQS buffering",
+        "Independent failures",
+        "DLQ per queue"
+      ],
+      "commonWrong": [
+        {
+          "answer": "SNS stores messages until consumers are ready.",
+          "why": "Buffering is the queue's job."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How does the lab demonstrate it?",
+          "a": "Task 4 subscribes the SQS queue to an SNS topic, publishes, then receives from the queue."
+        }
+      ]
+    },
+    {
+      "id": "i5",
+      "level": 3,
+      "type": "scenario",
+      "question": "A message keeps failing and blocks processing. What is your strategy?",
+      "hint": "Retry limits and parking.",
+      "answer": "Limit retries with a max receive count and a redrive policy to a DLQ, alert on DLQ depth, inspect and fix, then redrive. Keep consumers idempotent so redrive is safe.",
+      "keyPoints": [
+        "Max receive count",
+        "DLQ plus alarm",
+        "Inspect and redrive",
+        "Idempotency"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Retry forever.",
+          "why": "A poison message wastes capacity and hides real work."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What does the lab's init script do about DLQs?",
+          "a": "It creates lab-queue-dlq but sets no redrive policy, so nothing routes to it."
+        },
+        {
+          "q": "How would you test a DLQ locally?",
+          "a": "Make the handler fail on purpose until the receive count passes the limit, then read the DLQ."
+        }
+      ]
+    },
+    {
+      "id": "i6",
+      "level": 3,
+      "type": "debugging",
+      "question": "Your code works against LocalStack but fails against real AWS with an access error. Where do you look?",
+      "hint": "What did the emulator not enforce?",
+      "answer": "Real IAM policies and resource permissions, regions and account IDs, and quotas. LocalStack uses fake credentials and a dummy account, so permissions are not meaningfully tested there. Review the role's policy and the resource policy.",
+      "keyPoints": [
+        "IAM not enforced locally",
+        "Region and account differences",
+        "Resource policies",
+        "Quotas"
+      ],
+      "commonWrong": [
+        {
+          "answer": "The SDK version is wrong.",
+          "why": "Access errors are almost always permission configuration."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How do you reduce this risk?",
+          "a": "Run a small suite against a real sandbox account and deploy infrastructure as code reviewed for least privilege."
+        }
+      ]
+    }
+  ],
+  "flashcards": [
+    {
+      "id": "f1",
+      "kind": "concept",
+      "front": "LocalStack port and key env var for the AWS CLI",
+      "back": "Port 4566; `AWS_ENDPOINT_URL=http://localhost:4566`."
+    },
+    {
+      "id": "f2",
+      "kind": "concept",
+      "front": "Fake credentials used in the AWS lab",
+      "back": "`AWS_ACCESS_KEY_ID=test` and `AWS_SECRET_ACCESS_KEY=test`."
+    },
+    {
+      "id": "f3",
+      "kind": "concept",
+      "front": "Azurite ports",
+      "back": "10000 Blob, 10001 Queue, 10002 Table; account devstoreaccount1."
+    },
+    {
+      "id": "f4",
+      "kind": "concept",
+      "front": "GCP emulator ports and variables",
+      "back": "Pub/Sub 8085 (`PUBSUB_EMULATOR_HOST`), Firestore 8086 (`FIRESTORE_EMULATOR_HOST`)."
+    },
+    {
+      "id": "f5",
+      "kind": "definition",
+      "front": "Visibility timeout",
+      "back": "The period a received message is hidden; if not deleted by then it is delivered again."
+    },
+    {
+      "id": "f6",
+      "kind": "definition",
+      "front": "Dead-letter queue",
+      "back": "A queue that receives messages that exceeded a max receive count, set through a redrive policy."
+    },
+    {
+      "id": "f7",
+      "kind": "definition",
+      "front": "Idempotent consumer",
+      "back": "A consumer that can process the same message more than once with the same final result."
+    },
+    {
+      "id": "f8",
+      "kind": "concept",
+      "front": "SNS to SQS fan-out",
+      "back": "One topic publish delivers a copy to every subscribed queue."
+    },
+    {
+      "id": "f9",
+      "kind": "concept",
+      "front": "What Azurite does not emulate",
+      "back": "Functions, App Service, SQL/Cosmos DB, Azure AD, Azure Monitor."
+    },
+    {
+      "id": "f10",
+      "kind": "concept",
+      "front": "Command to start the AWS emulators",
+      "back": "`./run.sh start aws`."
+    }
+  ]
+}

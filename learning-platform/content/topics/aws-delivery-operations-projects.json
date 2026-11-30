@@ -1,0 +1,1655 @@
+{
+  "id": "aws-delivery-operations-projects",
+  "summary": "Ship and run workloads on AWS: ECR, ECS and EKS, CodeBuild/CodeDeploy/CodePipeline, CloudFormation, CDK and Terraform, CloudWatch, CloudTrail and Config, with end-to-end project case studies.",
+  "minutes": 75,
+  "tags": [
+    "aws",
+    "ecs",
+    "eks",
+    "ecr",
+    "codepipeline",
+    "codedeploy",
+    "cloudformation",
+    "terraform",
+    "cloudwatch",
+    "cloudtrail",
+    "config",
+    "iac"
+  ],
+  "sources": [
+    {
+      "path": "Cloud-Learnings/05-aws/07-containers/README.md",
+      "note": "ECS vs EKS selection, competency checklist"
+    },
+    {
+      "path": "Cloud-Learnings/05-aws/07-containers/ecr.md",
+      "note": "Repositories, immutable tags, scanning, lifecycle, replication"
+    },
+    {
+      "path": "Cloud-Learnings/05-aws/07-containers/ecs.md",
+      "note": "Task definitions, task vs execution role, services, auto scaling, ECS Exec"
+    },
+    {
+      "path": "Cloud-Learnings/05-aws/07-containers/eks.md",
+      "note": "Managed control plane, node groups, Fargate profiles, IRSA, upgrades"
+    },
+    {
+      "path": "Cloud-Learnings/05-aws/10-observability/README.md",
+      "note": "Three pillars: metrics, audit logs, configuration"
+    },
+    {
+      "path": "Cloud-Learnings/05-aws/10-observability/cloudwatch.md",
+      "note": "Metrics, Logs Insights, alarms, composite alarms"
+    },
+    {
+      "path": "Cloud-Learnings/05-aws/10-observability/cloudtrail.md",
+      "note": "Trails, event types, security metric filters"
+    },
+    {
+      "path": "Cloud-Learnings/05-aws/10-observability/config.md",
+      "note": "Configuration items, rules, remediation, aggregators"
+    },
+    {
+      "path": "Cloud-Learnings/05-aws/11-management/README.md",
+      "note": "Section scope"
+    },
+    {
+      "path": "Cloud-Learnings/05-aws/11-management/systems-manager.md",
+      "note": "Session Manager, Run Command, Parameter Store vs Secrets Manager"
+    },
+    {
+      "path": "Cloud-Learnings/05-aws/12-cicd/README.md",
+      "note": "Pipeline flow"
+    },
+    {
+      "path": "Cloud-Learnings/05-aws/12-cicd/codebuild.md",
+      "note": "buildspec phases and project setup"
+    },
+    {
+      "path": "Cloud-Learnings/05-aws/12-cicd/codedeploy.md",
+      "note": "Strategies by platform, appspec, ECS blue/green, configurations"
+    },
+    {
+      "path": "Cloud-Learnings/05-aws/12-cicd/codepipeline.md",
+      "note": "Stages, approval, V2 pipelines"
+    },
+    {
+      "path": "Cloud-Learnings/05-aws/13-iac/README.md",
+      "note": "IaC tool selection"
+    },
+    {
+      "path": "Cloud-Learnings/05-aws/13-iac/cloudformation.md",
+      "note": "Change sets, drift, nested stacks, stack sets"
+    },
+    {
+      "path": "Cloud-Learnings/05-aws/13-iac/cdk.md",
+      "note": "Constructs, synth, deploy"
+    },
+    {
+      "path": "Cloud-Learnings/05-aws/13-iac/terraform-on-aws.md",
+      "note": "Remote state, plan/apply, workspaces, modules"
+    },
+    {
+      "path": "Cloud-Learnings/05-aws/14-projects/README.md",
+      "note": "Project order"
+    },
+    {
+      "path": "Cloud-Learnings/05-aws/14-projects/3-tier-architecture.md",
+      "note": "ALB, Fargate, Aurora, RDS Proxy, ElastiCache, alarms, cost table"
+    },
+    {
+      "path": "Cloud-Learnings/05-aws/14-projects/secure-vpc.md",
+      "note": "Subnet tiers, endpoints, flow logs"
+    },
+    {
+      "path": "Cloud-Learnings/05-aws/14-projects/static-website.md",
+      "note": "S3 + CloudFront OAC + ACM"
+    },
+    {
+      "path": "Cloud-Learnings/22-projects/README.md",
+      "note": "End-to-end project list"
+    },
+    {
+      "path": "Cloud-Learnings/22-projects/cicd-pipeline.md",
+      "note": "GitHub Actions + OIDC + ECS pipeline"
+    },
+    {
+      "path": "Cloud-Learnings/22-projects/containerized-api.md",
+      "note": "ECS Fargate + RDS Terraform project"
+    },
+    {
+      "path": "Cloud-Learnings/22-projects/data-pipeline.md",
+      "note": "Kinesis, Lambda, Glue, Athena pipeline"
+    },
+    {
+      "path": "Cloud-Learnings/22-projects/dr-setup.md",
+      "note": "Warm standby disaster recovery"
+    }
+  ],
+  "recap": {
+    "summary": "Delivery on AWS is a chain from build to registry to deploy strategy, described as code and watched through metrics, audit logs and configuration history. Safe delivery means immutable artifacts, previewed changes, gradual traffic shifts with alarm gates, and the right visibility service for each question.",
+    "keyPoints": [
+      "Tag images by commit; keep ECR tags immutable",
+      "Execution role for the agent, task role for the app",
+      "IRSA gives pods IAM roles on EKS",
+      "Canary and linear shifts limit blast radius; alarms trigger rollback",
+      "Preview IaC changes; keep state remote and locked",
+      "CloudWatch for health, CloudTrail for who, Config for what and compliant",
+      "Missing metric data can mean failure"
+    ],
+    "definitions": [
+      {
+        "term": "Blue/green",
+        "meaning": "Run a new version beside the old one and move traffic across."
+      },
+      {
+        "term": "Change set",
+        "meaning": "A preview of what a CloudFormation update will do."
+      },
+      {
+        "term": "IRSA",
+        "meaning": "Mapping a Kubernetes service account to an IAM role through OIDC."
+      },
+      {
+        "term": "Drift",
+        "meaning": "A difference between the template or code and the actual resource."
+      },
+      {
+        "term": "Configuration item",
+        "meaning": "A Config snapshot of a resource at a point in time."
+      }
+    ]
+  },
+  "sections": [
+    {
+      "id": "intro",
+      "kind": "intro",
+      "title": "The delivery and operations path",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Getting code onto AWS safely is a chain: **build** an image, **store** it, **deploy** it with a strategy that can roll back, **describe** the infrastructure as code, and then **observe and audit** what happened. The repo notes cover each link: ECR, ECS and EKS for containers; CodeBuild, CodeDeploy and CodePipeline for delivery; CloudFormation, CDK and Terraform for IaC; CloudWatch, CloudTrail and Config for visibility; Systems Manager for fleet operations."
+        },
+        {
+          "t": "diagram",
+          "title": "The AWS delivery chain",
+          "direction": "LR",
+          "nodes": [
+            {
+              "id": "src",
+              "label": "Source",
+              "detail": "CodeCommit, GitHub or Bitbucket. The CI/CD note lists these as the pipeline source.",
+              "group": "ci"
+            },
+            {
+              "id": "build",
+              "label": "CodeBuild",
+              "detail": "Builds, tests and packages; the note's buildspec pushes the image to ECR.",
+              "group": "ci"
+            },
+            {
+              "id": "ecr",
+              "label": "ECR",
+              "detail": "Private registry in your account and region; holds the image the deploy step references.",
+              "group": "registry"
+            },
+            {
+              "id": "pipe",
+              "label": "CodePipeline",
+              "detail": "Orchestrates stages end to end and can include a manual approval action.",
+              "group": "ci"
+            },
+            {
+              "id": "deploy",
+              "label": "CodeDeploy / ECS deploy",
+              "detail": "Rolling, blue/green, canary or linear shift depending on the platform.",
+              "group": "run"
+            },
+            {
+              "id": "run",
+              "label": "ECS / EKS",
+              "detail": "Runs the containers: Fargate or EC2 for ECS, node groups or Fargate profiles for EKS.",
+              "group": "run"
+            },
+            {
+              "id": "cw",
+              "label": "CloudWatch",
+              "detail": "Metrics, logs and alarms; alarms can stop a deployment and trigger rollback.",
+              "group": "obs"
+            },
+            {
+              "id": "trail",
+              "label": "CloudTrail + Config",
+              "detail": "Who called which API, and what each resource looked like over time.",
+              "group": "obs"
+            }
+          ],
+          "edges": [
+            [
+              "src",
+              "build"
+            ],
+            [
+              "build",
+              "ecr",
+              "push image"
+            ],
+            [
+              "pipe",
+              "build",
+              "orchestrates"
+            ],
+            [
+              "ecr",
+              "deploy",
+              "image"
+            ],
+            [
+              "deploy",
+              "run"
+            ],
+            [
+              "run",
+              "cw",
+              "metrics, logs"
+            ],
+            [
+              "cw",
+              "deploy",
+              "alarm: rollback"
+            ],
+            [
+              "run",
+              "trail",
+              "API + config history"
+            ]
+          ],
+          "caption": "Condensed from the CI/CD and observability READMEs; the exact services differ per project."
+        }
+      ]
+    },
+    {
+      "id": "why",
+      "kind": "why",
+      "title": "Why these pieces matter together",
+      "level": "beginner",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Each tool alone is easy to demo. The difficulty is the seams: which identity pulls the image, what makes a bad release stop at 10% instead of 100%, how the infrastructure is reviewed before it changes, and how you prove afterwards who changed what. This lesson focuses on those seams."
+        },
+        {
+          "t": "reveal",
+          "prompt": "A release goes wrong at 02:00. List the three questions you need answered in the first ten minutes.",
+          "hint": "Think: what is broken, what changed, and who or what changed it.",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "1. **Is it still broken?** Alarms and dashboards (CloudWatch).\n2. **What changed?** The deployment record and the configuration history of the affected resources (CodeDeploy/CodePipeline, Config).\n3. **Who or what made the change?** API audit records (CloudTrail).\n\nIf your tooling cannot answer one of these, that is the gap to close first."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "containers",
+      "kind": "concepts",
+      "title": "Containers: ECR, ECS and EKS",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "**ECR** is a private registry, one per account per region. The note recommends **immutable tags** for production (an existing tag cannot be overwritten), scan-on-push (basic) or continuous scanning (enhanced, via Inspector), lifecycle policies to expire old images, cross-region replication, and a pull-through cache to avoid public-registry rate limits."
+        },
+        {
+          "t": "md",
+          "text": "**ECS** runs a *task definition* (image, CPU/memory, ports, roles, volumes) as *tasks*; a *service* keeps N tasks running and integrates with an ALB and auto scaling. Two IAM roles matter and are easy to confuse."
+        },
+        {
+          "t": "compare",
+          "title": "ECS roles and launch types",
+          "columns": [
+            "Task role",
+            "Execution role",
+            "Fargate",
+            "EC2 launch type"
+          ],
+          "rows": [
+            {
+              "label": "Used by",
+              "cells": [
+                "Your application code inside the container",
+                "The ECS agent",
+                "AWS-run infrastructure",
+                "Instances you manage"
+              ]
+            },
+            {
+              "label": "Typical permissions",
+              "cells": [
+                "S3, DynamoDB, SQS the app needs",
+                "Pull from ECR, write logs, read referenced secrets",
+                "Billed per task vCPU and GB-second",
+                "Billed per instance, always on"
+              ]
+            },
+            {
+              "label": "Notable limits",
+              "cells": [
+                "Grant only what the app needs",
+                "Needs Secrets Manager/SSM and KMS access if the task definition injects secrets",
+                "No GPU, no placement strategies (note)",
+                "GPU and bin-packing control (note)"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "reveal",
+          "prompt": "Your container starts but logs nothing and cannot pull its secret. Which role do you inspect first?",
+          "hint": "Who pulls images, writes logs and resolves secrets before your code runs?",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "The **execution role**. The note says the ECS agent uses it to pull images and push logs, and the `secrets` entries in the task definition are resolved with its Secrets Manager / SSM / KMS permissions. The task role only applies once your code is running."
+            }
+          ]
+        },
+        {
+          "t": "md",
+          "text": "**EKS** is a managed Kubernetes control plane (API server, etcd, scheduler across multiple AZs). Workers are managed node groups, self-managed groups, or Fargate profiles. **IRSA** (IAM Roles for Service Accounts) lets a pod assume an IAM role through the cluster's OIDC provider instead of using node-level credentials. The README's rule of thumb: choose ECS for simpler operations, EKS if you want Kubernetes."
+        }
+      ]
+    },
+    {
+      "id": "strategies",
+      "kind": "how",
+      "title": "Deployment strategies and traffic shifting",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "CodeDeploy deploys to EC2/on-premises, ECS and Lambda. Its note describes a *deployment group* (the targets), a *revision* (the artifact), an *appspec* (instructions and lifecycle hooks) and *automatic rollback* (for example on failure or when an alarm fires)."
+        },
+        {
+          "t": "compare",
+          "title": "What the note says about strategies",
+          "columns": [
+            "Rolling / in place",
+            "Blue/green",
+            "Canary",
+            "Linear"
+          ],
+          "rows": [
+            {
+              "label": "Idea",
+              "cells": [
+                "Update N targets at a time",
+                "Build a new set, then move traffic",
+                "A small share first, then everything",
+                "Equal steps at fixed intervals"
+              ]
+            },
+            {
+              "label": "Example config in the note",
+              "cells": [
+                "`CodeDeployDefault.HalfAtATime` (EC2)",
+                "`CodeDeployDefault.ECSAllAtOnce` (ECS)",
+                "`CodeDeployDefault.LambdaCanary10Percent5Minutes`",
+                "`CodeDeployDefault.LambdaLinear10PercentEvery1Minute`"
+              ]
+            },
+            {
+              "label": "Blast radius while shifting",
+              "cells": [
+                "The batch being updated",
+                "None until the shift",
+                "10% until the wait ends, then 100%",
+                "Grows 10% per step"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "stepper",
+          "title": "ECS blue/green with CodeDeploy",
+          "diagram": {
+            "direction": "LR",
+            "nodes": [
+              {
+                "id": "alb",
+                "label": "ALB listeners",
+                "detail": "Production listener (443) and an optional test listener (8080) in the note's example.",
+                "group": "net"
+              },
+              {
+                "id": "blue",
+                "label": "Blue task set",
+                "detail": "Current version behind the blue target group.",
+                "group": "blue"
+              },
+              {
+                "id": "green",
+                "label": "Green task set",
+                "detail": "New task definition behind the green target group.",
+                "group": "green"
+              },
+              {
+                "id": "hooks",
+                "label": "Hooks",
+                "detail": "BeforeAllowTraffic and AfterAllowTraffic Lambda functions validate the release.",
+                "group": "ops"
+              },
+              {
+                "id": "alarm",
+                "label": "Alarms",
+                "detail": "A failing alarm can stop the deployment and roll back.",
+                "group": "ops"
+              }
+            ],
+            "edges": [
+              [
+                "alb",
+                "blue",
+                "prod traffic"
+              ],
+              [
+                "alb",
+                "green",
+                "test traffic"
+              ],
+              [
+                "hooks",
+                "green",
+                "validate"
+              ],
+              [
+                "alarm",
+                "alb",
+                "rollback"
+              ]
+            ]
+          },
+          "steps": [
+            {
+              "title": "Create green",
+              "text": "CodeDeploy starts a second task set from the new task definition; blue keeps serving.",
+              "highlight": [
+                "green"
+              ]
+            },
+            {
+              "title": "Test before real traffic",
+              "text": "With a test listener, you can send test requests to green; BeforeAllowTraffic can validate it.",
+              "highlight": [
+                "green",
+                "hooks",
+                "alb"
+              ]
+            },
+            {
+              "title": "Shift traffic",
+              "text": "The listener moves from blue to green, all at once or in canary/linear steps.",
+              "highlight": [
+                "alb",
+                "blue",
+                "green"
+              ]
+            },
+            {
+              "title": "Validate and keep or roll back",
+              "text": "AfterAllowTraffic and alarms decide. On failure traffic returns to blue.",
+              "highlight": [
+                "hooks",
+                "alarm",
+                "blue"
+              ]
+            },
+            {
+              "title": "Retire blue",
+              "text": "The note's example terminates the blue tasks after a 5-minute wait once the deployment succeeds.",
+              "highlight": [
+                "blue"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "title": "Check the platform before choosing",
+          "text": "The note's strategy table marks canary and linear as Lambda-only, yet its own configuration reference lists `CodeDeployDefault.ECSCanary10Percent5Minutes` and `CodeDeployDefault.ECSLinear10PercentEvery1Minutes` for ECS. Trust the configuration names and confirm in the CodeDeploy docs. Also, as far as I know CodeDeploy blue/green for ECS requires the service to use the `CODE_DEPLOY` deployment controller; the note's plain ECS service uses `type=ECS` (rolling). Verify this in the ECS docs before relying on it."
+        }
+      ]
+    },
+    {
+      "id": "pipeline",
+      "kind": "how",
+      "title": "Build and pipeline: CodeBuild, CodePipeline and the alternatives",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "**CodeBuild** runs a `buildspec.yml` through the phases `install`, `pre_build`, `build` and `post_build`, then uploads declared artifacts. The note's example runs tests in `pre_build`, builds the image tagged with the commit (`CODEBUILD_RESOLVED_SOURCE_VERSION`), pushes it in `post_build`, and emits `imagedefinitions.json` for the deploy stage."
+        },
+        {
+          "t": "code",
+          "lang": "yaml",
+          "code": "version: 0.2\nphases:\n  pre_build:\n    commands:\n      - pytest tests/ --junitxml=test-results/results.xml\n      - aws ecr get-login-password --region $AWS_DEFAULT_REGION | docker login --username AWS --password-stdin $ECR_REGISTRY\n  build:\n    commands:\n      - docker build --tag $ECR_REGISTRY/$IMAGE_REPO:$CODEBUILD_RESOLVED_SOURCE_VERSION .\n  post_build:\n    commands:\n      - docker push $ECR_REGISTRY/$IMAGE_REPO:$CODEBUILD_RESOLVED_SOURCE_VERSION\n      - printf '[{\"name\":\"backend\",\"imageUri\":\"%s\"}]' $ECR_REGISTRY/$IMAGE_REPO:$CODEBUILD_RESOLVED_SOURCE_VERSION > imagedefinitions.json\nartifacts:\n  files:\n    - imagedefinitions.json",
+          "caption": "Trimmed from the buildspec in the CodeBuild note (commit-tagged image only)."
+        },
+        {
+          "t": "md",
+          "text": "**CodePipeline** models stages and actions. The note's pipeline has Source, Build, DeployStaging, ApproveProduction (a Manual approval action with an SNS notification) and DeployProduction (CodeDeployToECS). Artifacts move between stages through an S3 bucket encrypted with KMS. It uses a **V2** pipeline with execution mode `SUPERSEDED`."
+        },
+        {
+          "t": "tabs",
+          "tabs": [
+            {
+              "label": "AWS-native",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "Source (CodeStar connection) -> CodeBuild -> ECS deploy to staging -> manual approval -> CodeDeploy blue/green to production. Everything stays inside AWS IAM; approvals and notifications use SNS."
+                }
+              ]
+            },
+            {
+              "label": "GitHub Actions + OIDC",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "The CI/CD project note builds the same flow in GitHub Actions: lint and tests, build, Trivy scan, Semgrep, push to ECR, deploy to a staging ECS service with smoke tests, then a production job gated by a GitHub *environment* with required reviewers. AWS access uses an **OIDC** role instead of stored keys."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "title": "V2 pricing unit",
+          "text": "The CodePipeline note says V2 costs $0.002 per action per month. AWS's pricing page states $0.002 per **action execution minute** (manual approval actions are not charged; the first 100 minutes each month are free). I checked the pricing page; recheck it before budgeting."
+        }
+      ]
+    },
+    {
+      "id": "iac",
+      "kind": "concepts",
+      "title": "Infrastructure as code: CloudFormation, CDK and Terraform",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The IaC README gives the selection rule: AWS-only and declarative -> **CloudFormation**; AWS-only but prefer code -> **CDK** (it synthesizes to CloudFormation); multi-cloud or existing expertise -> **Terraform/OpenTofu** with a state file in an S3 backend."
+        },
+        {
+          "t": "compare",
+          "title": "Three tools, three ways of tracking state",
+          "columns": [
+            "CloudFormation",
+            "CDK",
+            "Terraform"
+          ],
+          "rows": [
+            {
+              "label": "Language",
+              "cells": [
+                "YAML or JSON",
+                "Python, TypeScript, Java, C#, Go",
+                "HCL"
+              ]
+            },
+            {
+              "label": "State",
+              "cells": [
+                "AWS-managed stack",
+                "CloudFormation (synthesized)",
+                "State file; S3 backend with DynamoDB lock in the note"
+              ]
+            },
+            {
+              "label": "Preview a change",
+              "cells": [
+                "Change set",
+                "`cdk diff`",
+                "`terraform plan`"
+              ]
+            },
+            {
+              "label": "Detect manual changes",
+              "cells": [
+                "Drift detection",
+                "Via the CloudFormation stack",
+                "Plan shows the difference from state"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "md",
+          "text": "Two safety habits recur in the notes. **Preview before applying**: create and review a change set, or save a plan with `terraform plan -out=tfplan` and apply exactly that file. **Protect state and stateful resources**: remote state with versioning and encryption, `DeletionPolicy: Retain` on databases and buckets, and termination protection on production stacks."
+        },
+        {
+          "t": "code",
+          "lang": "hcl",
+          "code": "terraform {\n  backend \"s3\" {\n    bucket         = \"my-terraform-state-123456789012\"\n    key            = \"production/terraform.tfstate\"\n    region         = \"us-east-1\"\n    encrypt        = true\n    dynamodb_table = \"terraform-state-lock\"\n  }\n}",
+          "caption": "Backend shape from the Terraform note (account ID is a placeholder). The lock table has a string hash key named LockID."
+        },
+        {
+          "t": "reveal",
+          "prompt": "Why do the notes insist on a change set or saved plan instead of just running update/apply?",
+          "hint": "Think about replacement of a resource that holds data.",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "A change set reports each resource's action and whether it needs **replacement**. Replacing a database or an instance can mean data loss or downtime; you want to see that before it happens. A saved Terraform plan also guarantees that what you reviewed is what gets applied."
+            }
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "Where Terraform locking is going (verify for your version)",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "The note uses a DynamoDB table for locking. My understanding is that newer Terraform releases can lock in S3 itself (`use_lockfile`) and treat `dynamodb_table` as deprecated. I have not verified the exact version; check the Terraform S3 backend documentation for the version you run."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "observability",
+      "kind": "concepts",
+      "title": "Observability and operations: CloudWatch, CloudTrail, Config, Systems Manager",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The observability README groups three questions. **Metrics** (CloudWatch): what is happening now? **Audit logs** (CloudTrail): who called which API, when and from where? **Configuration** (Config): what did a resource look like at time T, and is it compliant?"
+        },
+        {
+          "t": "compare",
+          "title": "Pick the right service",
+          "columns": [
+            "CloudWatch",
+            "CloudTrail",
+            "Config"
+          ],
+          "rows": [
+            {
+              "label": "Answers",
+              "cells": [
+                "Is the service healthy now?",
+                "Who deleted that bucket?",
+                "What did its configuration look like last Tuesday?"
+              ]
+            },
+            {
+              "label": "Data",
+              "cells": [
+                "Metrics, logs, alarms",
+                "Management, data and Insights events",
+                "Configuration items, rules, remediation"
+              ]
+            },
+            {
+              "label": "Cost note",
+              "cells": [
+                "Custom metrics and logs are billed",
+                "Event History (90 days of management events) is free; data events and Insights are charged",
+                "Rules and recording are billed (see the pricing page)"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "md",
+          "text": "A **CloudWatch alarm** evaluates a metric over a number of periods. The notes use `evaluation-periods`, `statistic`, `period`, `threshold` and `treat-missing-data`. Composite alarms combine alarms with `AND`/`OR` to cut noise. CloudTrail events can be turned into alarms by delivering the trail to CloudWatch Logs and adding metric filters (for example root logins, `StopLogging`, security-group changes)."
+        },
+        {
+          "t": "reveal",
+          "prompt": "An ECS service has zero running tasks and therefore sends no CPU metric. Should the alarm treat missing data as healthy?",
+          "hint": "Silence can be the failure.",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "Not necessarily. AWS documents that ECS sends metrics only for resources with running tasks, so a dead service goes silent. An alarm that treats missing data as `notBreaching` would stay green. The ECS note's task-count alarm uses `breaching` for exactly that reason; choose the mode per metric and test it."
+            }
+          ]
+        },
+        {
+          "t": "md",
+          "text": "**Systems Manager** covers fleet operations: Session Manager (shell without opening port 22), Run Command, Patch Manager, Parameter Store and State Manager. The note's comparison: Parameter Store is free at the standard tier and suited to configuration; Secrets Manager adds built-in rotation, which matters for database credentials."
+        }
+      ]
+    },
+    {
+      "id": "projects",
+      "kind": "example",
+      "title": "Putting it together: the project write-ups",
+      "level": "advanced",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The project notes combine these services into full builds. Read them as case studies: for each one ask which tier is public, which identity touches what, and how a failure is detected."
+        },
+        {
+          "t": "diagram",
+          "title": "3-tier project (condensed)",
+          "direction": "TB",
+          "nodes": [
+            {
+              "id": "r53",
+              "label": "Route 53",
+              "detail": "DNS in front of the ALB.",
+              "group": "edge"
+            },
+            {
+              "id": "alb",
+              "label": "ALB (public, HTTPS)",
+              "detail": "Tier 1; routes /api/* to the app target group.",
+              "group": "web"
+            },
+            {
+              "id": "ecs",
+              "label": "ECS Fargate (private)",
+              "detail": "Tier 2; auto scaling; pulls from ECR; reads secrets from Secrets Manager.",
+              "group": "app"
+            },
+            {
+              "id": "proxy",
+              "label": "RDS Proxy",
+              "detail": "Connection pooling between the tasks and the database.",
+              "group": "data"
+            },
+            {
+              "id": "aurora",
+              "label": "Aurora PostgreSQL",
+              "detail": "Tier 3; writer and reader in isolated subnets.",
+              "group": "data"
+            },
+            {
+              "id": "redis",
+              "label": "ElastiCache Redis",
+              "detail": "Tier 3; sessions and rate limiting.",
+              "group": "data"
+            },
+            {
+              "id": "cw",
+              "label": "CloudWatch alarms",
+              "detail": "5xx count, P99 latency, free storage, Redis evictions.",
+              "group": "obs"
+            }
+          ],
+          "edges": [
+            [
+              "r53",
+              "alb"
+            ],
+            [
+              "alb",
+              "ecs"
+            ],
+            [
+              "ecs",
+              "proxy"
+            ],
+            [
+              "proxy",
+              "aurora"
+            ],
+            [
+              "ecs",
+              "redis"
+            ],
+            [
+              "ecs",
+              "cw"
+            ],
+            [
+              "alb",
+              "cw"
+            ]
+          ]
+        },
+        {
+          "t": "tabs",
+          "tabs": [
+            {
+              "label": "Secure VPC",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "Public subnets (ALB, NAT), private subnets (application, VPC endpoints), isolated subnets (RDS, ElastiCache, no outbound internet). S3 and DynamoDB gateway endpoints are free and avoid NAT charges; interface endpoints are billed per hour. Flow logs go to CloudWatch Logs."
+                }
+              ]
+            },
+            {
+              "label": "Static site",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "Route 53 alias -> CloudFront with Origin Access Control -> a private S3 bucket. The ACM certificate for CloudFront must be in `us-east-1`. Static assets get long cache headers (the note uses a one-year max-age with `immutable`); HTML gets a short cache."
+                }
+              ]
+            },
+            {
+              "label": "Warm standby DR",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "Primary in us-east-1, standby in us-west-2: cross-region RDS read replica, S3 replication, a scaled-down ECS service, and Route 53 failover records tied to a health check (10 s interval, failure threshold 3 in the note). A script promotes the replica and scales the DR service."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "t": "reveal",
+          "prompt": "In the DR note, Route 53 can fail over automatically, but the failover script is run by an operator. What goes wrong if DNS flips first?",
+          "hint": "What state is the DR database and service in before the script runs?",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "Traffic would reach a DR stack that still has a read-only replica and a scaled-down service. The safe order is to promote the database and scale the service **before** (or as part of) moving traffic, or to make automatic failover read-only-aware. This is my analysis of the note's design, not a statement it makes."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "code",
+      "kind": "code",
+      "title": "Runnable models",
+      "level": "advanced",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "These sketches model behaviour so you can reason about it. They are simplified and are not the services' exact algorithms. Each asserts the property it demonstrates."
+        },
+        {
+          "t": "md",
+          "text": "**Traffic shifting.** A canary exposes a bug only after the wait; a linear shift exposes it at 20%."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import math\n\n# A simplified MODEL of CodeDeploy-style traffic shifting (not the service's exact timing).\ndef schedule(kind, step_pct, interval_min):\n    \"\"\"Return [(minute, percent_on_green)] for a canary or linear shift.\"\"\"\n    if kind == \"canary\":                 # e.g. Canary10Percent5Minutes: step_pct, wait, then 100\n        return [(0, step_pct), (interval_min, 100)]\n    steps, pct, minute = [], step_pct, 0  # e.g. Linear10PercentEvery1Minute\n    while pct < 100:\n        steps.append((minute, pct))\n        pct += step_pct\n        minute += interval_min\n    steps.append((minute, 100))\n    return steps\n\ndef run(sched, green_error_rate, alarm_threshold=0.01):\n    \"\"\"Roll back to 0% green the first time the alarm condition holds at a step.\"\"\"\n    for minute, pct in sched:\n        if green_error_rate(pct) > alarm_threshold:\n            return (\"ROLLED_BACK\", minute, pct)\n    return (\"SUCCEEDED\", sched[-1][0], 100)\n\ncanary = schedule(\"canary\", 10, 5)\nlinear = schedule(\"linear\", 10, 1)\nassert canary == [(0, 10), (5, 100)]\nassert linear[0] == (0, 10) and linear[-1] == (9, 100) and len(linear) == 10\n\nhealthy = lambda pct: 0.001\nleaky = lambda pct: 0.0 if pct <= 10 else 0.05      # bug only shows up under real load\nassert run(canary, healthy) == (\"SUCCEEDED\", 5, 100)\n# The canary soaks 5 minutes at 10% and sees nothing wrong; the bug is only caught once ALL traffic is on green:\nassert run(canary, leaky) == (\"ROLLED_BACK\", 5, 100)\n# Linear exposes the bug at 20% (minute 1) instead of 100%:\nassert run(linear, leaky) == (\"ROLLED_BACK\", 1, 20)\nprint(\"canary:\", canary, \"linear first rollback exposure:\", run(linear, leaky))"
+        },
+        {
+          "t": "md",
+          "text": "**Alarm evaluation.** M datapoints out of N, plus the effect of the missing-data setting."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "# A simplified model of a CloudWatch alarm: M datapoints breaching out of the last N periods.\ndef evaluate(points, threshold, n, m, treat_missing=\"missing\", prev_state=\"OK\"):\n    \"\"\"points: list of floats or None (missing). Higher-than-threshold is 'breaching'.\"\"\"\n    window = points[-n:]\n    marks = []\n    for p in window:\n        if p is None:\n            if treat_missing == \"breaching\":\n                marks.append(True)\n            elif treat_missing == \"notBreaching\":\n                marks.append(False)\n            # \"ignore\" and \"missing\": the point is dropped from the evaluation\n        else:\n            marks.append(p > threshold)\n    if not marks:                                 # nothing to evaluate\n        return prev_state if treat_missing == \"ignore\" else \"INSUFFICIENT_DATA\"\n    if sum(marks) >= m:\n        return \"ALARM\"\n    return \"OK\"\n\ncpu = [50, 85, 90]                                    # 2 breaching of the last 3\nassert evaluate(cpu, 80, n=3, m=2) == \"ALARM\"         # 2 out of 3\nassert evaluate(cpu, 80, n=3, m=3) == \"OK\"            # 3 out of 3 is stricter\nassert evaluate([50, 85, 50], 80, n=3, m=2) == \"OK\"   # a single spike does not page anyone\n\n# Fargate sends no ECS metrics for a service with zero running tasks, so the series goes silent.\nsilent = [None, None, None]\nassert evaluate(silent, 80, 3, 2, \"notBreaching\") == \"OK\"\nassert evaluate(silent, 80, 3, 2, \"breaching\") == \"ALARM\"\nassert evaluate(silent, 80, 3, 2, \"missing\") == \"INSUFFICIENT_DATA\"\nassert evaluate(silent, 80, 3, 2, \"ignore\", prev_state=\"ALARM\") == \"ALARM\"\nprint(\"alarm model OK\")"
+        },
+        {
+          "t": "md",
+          "text": "**Capacity arithmetic.** ECS deployment bounds and target-tracking sizing for the note's settings (50% / 200%, target 1000, min 2, max 20). Target tracking is approximated as a proportional calculation."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import math\n\n# ECS service settings from the ecs.md note.\ndef deployment_bounds(desired, min_healthy_pct, max_pct):\n    return math.ceil(desired * min_healthy_pct / 100), math.floor(desired * max_pct / 100)\n\nlo, hi = deployment_bounds(desired=2, min_healthy_pct=50, max_pct=200)\nassert (lo, hi) == (1, 4)       # a rolling deploy may drop to 1 healthy task and run up to 4 in total\n\n# Target tracking on ALBRequestCountPerTarget (target 1000), min 2 / max 20 as in the note.\ndef desired_tasks(total_requests_per_min, target=1000, mn=2, mx=20):\n    return max(mn, min(mx, math.ceil(total_requests_per_min / target)))\n\nassert desired_tasks(500) == 2        # floor of min-capacity\nassert desired_tasks(7_300) == 8\nassert desired_tasks(50_000) == 20    # capped by max-capacity\nprint(lo, hi, desired_tasks(7_300))"
+        },
+        {
+          "t": "md",
+          "text": "**Network and cost arithmetic** from the secure-VPC and 3-tier notes."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import ipaddress, math\n\n# Subnet plan from the secure-vpc project note.\nvpc = ipaddress.ip_network(\"10.0.0.0/16\")\nplan = {\n    \"public-a\": \"10.0.1.0/24\", \"public-b\": \"10.0.2.0/24\",\n    \"private-a\": \"10.0.11.0/24\", \"private-b\": \"10.0.12.0/24\",\n    \"isolated-a\": \"10.0.21.0/28\", \"isolated-b\": \"10.0.22.0/28\",\n}\nnets = {k: ipaddress.ip_network(v) for k, v in plan.items()}\nassert all(n.subnet_of(vpc) for n in nets.values())\nnames = list(nets)\nassert not any(nets[a].overlaps(nets[b]) for i, a in enumerate(names) for b in names[i + 1:])\n\nAWS_RESERVED = 5                                   # 5 addresses per subnet are reserved by AWS\nusable = {k: n.num_addresses - AWS_RESERVED for k, n in nets.items()}\nassert usable[\"public-a\"] == 251 and usable[\"isolated-a\"] == 11   # a /28 leaves only 11 addresses\n\n# Terraform's cidrsubnet(var.vpc_cidr, 8, i) on a /16 gives /24s, as in the Terraform note.\nsubs = list(vpc.subnets(new_prefix=24))\nassert [str(subs[i]) for i in (0, 1, 10, 11)] == [\"10.0.0.0/24\", \"10.0.1.0/24\", \"10.0.10.0/24\", \"10.0.11.0/24\"]\n\n# Cost table from the 3-tier note, recomputed from its own unit prices (730 h/month).\nfargate = 2 * (1 * 0.04856 + 2 * 0.00532) * 730    # 2 tasks of 1 vCPU / 2 GB\nassert round(fargate) == 86                        # the note says ~$80\nrows = {\"fargate\": 80, \"alb\": 18, \"aurora\": 280, \"proxy\": 15, \"redis\": 220, \"nat\": 65, \"cw\": 20}\nassert sum(rows.values()) == 698                   # the note's \"~$700\" total is consistent with its rows\nprint(\"usable:\", usable[\"isolated-a\"], \"fargate:\", round(fargate, 1))"
+        }
+      ]
+    },
+    {
+      "id": "verify",
+      "kind": "advanced",
+      "title": "Verify before you copy",
+      "level": "advanced",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The notes are a good map but contain command-level slips. Treat any copied command as unverified until you check it against current AWS documentation."
+        },
+        {
+          "t": "expand",
+          "title": "Points checked while writing this lesson",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "- `PutMetricData` accepts up to 1000 metrics per call (AWS API reference); the CloudWatch note says 20.\n- `RunningTaskCount` is not in the AWS/ECS metrics list on AWS's ECS metrics page (that page lists `LiveTaskCount`). I believe `RunningTaskCount` belongs to Container Insights; verify.\n- ECR immutable tags and a build that pushes `latest` every time cannot coexist: the second push of an existing tag is rejected.\n- A single-line HCL block holds one argument, so `{ name = \"containerInsights\"; value = \"enabled\" }` should be written as a multi-line block.\n- RDS Proxy with `IAMAuth: REQUIRED` and `--no-require-tls` looks contradictory; check the RDS Proxy docs."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "best",
+      "kind": "best-practices",
+      "title": "Best practices",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "- Tag images with the commit and keep ECR tags immutable; expire old images with a lifecycle policy.\n- Keep task role and execution role minimal and separate; prefer IRSA over node credentials on EKS.\n- Put an alarm gate and rollback on every deployment strategy; shift traffic gradually for risky changes.\n- Preview every IaC change; store state remotely, versioned and locked.\n- Alert on CloudTrail events that weaken your controls (root login, `StopLogging`, security-group and IAM policy changes).\n- Use OIDC roles for CI instead of long-lived keys, and gate production with approvals.\n- Prefer VPC gateway endpoints for S3 and DynamoDB to reduce NAT traffic."
+        }
+      ]
+    },
+    {
+      "id": "mistakes",
+      "kind": "mistakes",
+      "title": "Common mistakes",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The interactive mistakes list covers mutable tags, mixing the two ECS roles, treating CloudWatch, CloudTrail and Config as interchangeable, applying IaC without a preview, and defaulting missing data to healthy."
+        }
+      ]
+    },
+    {
+      "id": "related",
+      "kind": "related",
+      "title": "Related topics",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Build on the AWS core services map, then pair this lesson with CI/CD, infrastructure as code and observability fundamentals. The AWS Deep Dive path continues from IAM and networking, and compute and data, into this delivery layer."
+        }
+      ]
+    }
+  ],
+  "mistakes": [
+    {
+      "id": "m1",
+      "title": "Deploying a moving tag",
+      "wrong": "Push `latest` on every build and let the service pull it.",
+      "why": "The same tag points at different images over time, so you cannot tell what is running, roll back precisely, or use immutable tags.",
+      "fix": "Tag with the commit, keep repository tags immutable, and reference that tag in the task definition."
+    },
+    {
+      "id": "m2",
+      "title": "Mixing up task role and execution role",
+      "wrong": "Add S3 permissions to the execution role so the app can read a bucket.",
+      "why": "The execution role is for the ECS agent (pull image, write logs, resolve secrets). Application code uses the task role.",
+      "fix": "Grant app permissions to the task role and keep the execution role to pull, log and secret access."
+    },
+    {
+      "id": "m3",
+      "title": "Using one visibility service for every question",
+      "wrong": "Search CloudWatch logs to find who deleted a bucket.",
+      "why": "Application logs do not record API callers. CloudTrail does; Config shows the configuration over time.",
+      "fix": "Metrics and logs for health, CloudTrail for who did what, Config for what it looked like and compliance."
+    },
+    {
+      "id": "m4",
+      "title": "Applying infrastructure changes blind",
+      "wrong": "Run update-stack or terraform apply straight from a laptop.",
+      "why": "You cannot see replacements or deletions before they happen, and the reviewed change may differ from the applied one.",
+      "fix": "Create a change set or save a plan, review it, then apply that exact artifact, ideally from CI."
+    },
+    {
+      "id": "m5",
+      "title": "Treating silence as healthy",
+      "wrong": "Leave missing data as healthy on an alarm for a metric that stops when the service dies.",
+      "why": "A service with no running tasks sends no metrics, so the alarm never fires.",
+      "fix": "Choose treat-missing-data per alarm, and add an alarm on a metric that must always exist."
+    }
+  ],
+  "quiz": [
+    {
+      "id": "q1",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "Which IAM role does the ECS agent use to pull the image from ECR and push container logs?",
+      "options": [
+        "Task role",
+        "The EC2 instance profile of your laptop",
+        "Execution role",
+        "The CodePipeline service role"
+      ],
+      "answer": 2,
+      "explain": "The ECS note defines the execution role as the one the ECS agent uses to pull images and push logs; the task role is for application code.",
+      "wrong": {
+        "0": "The task role is assumed by your application code, not by the agent.",
+        "1": "Your laptop is not involved in running tasks.",
+        "3": "The pipeline role deploys; it does not run tasks."
+      },
+      "hint": "One role is for the agent, the other for your code."
+    },
+    {
+      "id": "q2",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "With immutable tags enabled on an ECR repository, you can push a different image under a tag that already exists.",
+      "answer": false,
+      "explain": "Immutable tags prevent overwriting an existing tag, which is why the note recommends them for production.",
+      "hint": "Read the word 'immutable'."
+    },
+    {
+      "id": "q3",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "Why do the notes tell you to create a CloudFormation change set before updating a production stack?",
+      "options": [
+        "It shows each resource's action and whether it will be replaced before anything changes",
+        "It makes the update faster",
+        "It disables drift detection during the update",
+        "It copies the stack to another region"
+      ],
+      "answer": 0,
+      "explain": "A change set previews changes, including replacement, so a destructive update is visible before you execute it.",
+      "wrong": {
+        "1": "Speed is unaffected.",
+        "2": "Drift detection is separate.",
+        "3": "Cross-region deployment is a different feature (stack sets)."
+      },
+      "hint": "Think about preview versus apply."
+    },
+    {
+      "id": "q4",
+      "type": "multi",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "According to the CloudTrail note, which of these are charged in addition to the free 90-day Event History of management events?",
+      "options": [
+        "Viewing management events in Event History",
+        "S3 object-level data events",
+        "Insights events",
+        "Looking up CreateUser in Event History"
+      ],
+      "answer": [
+        1,
+        2
+      ],
+      "explain": "The note says Event History management events are free, while data events and Insights events are charged.",
+      "wrong": {
+        "0": "Event History management events are free.",
+        "3": "A lookup in Event History is part of the free feature."
+      },
+      "hint": "Two of the three event types are billed."
+    },
+    {
+      "id": "q5",
+      "type": "mcq",
+      "kind": "debug",
+      "difficulty": 2,
+      "prompt": "The ECR repository was created with `--image-tag-mutability IMMUTABLE`. This buildspec runs for every commit. What fails on the second build and what is the fix?",
+      "code": {
+        "lang": "yaml",
+        "code": "post_build:\n  commands:\n    - docker push $ECR_REGISTRY/$IMAGE_REPO:$CODEBUILD_RESOLVED_SOURCE_VERSION\n    - docker push $ECR_REGISTRY/$IMAGE_REPO:latest"
+      },
+      "options": [
+        "The commit-tagged push is rejected because every commit differs",
+        "docker push cannot run in post_build",
+        "Nothing fails; immutable tags only affect pulls",
+        "Pushing `latest` again is rejected because the tag exists; drop it and deploy by commit tag"
+      ],
+      "answer": 3,
+      "explain": "The first build creates `latest`; with immutable tags a later push to the same tag is rejected. The commit tag is unique per build and is the right deploy reference.",
+      "wrong": {
+        "0": "A new commit produces a new tag, which is allowed.",
+        "1": "post_build is where the note pushes images.",
+        "2": "Immutability applies to pushes."
+      },
+      "hint": "Which tag name repeats across builds?"
+    },
+    {
+      "id": "q6",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 3,
+      "prompt": "A Lambda deployment uses a 10% canary for 5 minutes with an error alarm. It passes, then errors spike once 100% of traffic arrives. What is the most plausible cause and a sensible mitigation?",
+      "options": [
+        "CodeDeploy ignored the alarm; remove alarms",
+        "The 10% sample or 5-minute window never exercised the failing path or load; use a longer soak or a linear shift with alarms at each step",
+        "The Lambda needs more memory in every case",
+        "Canaries cannot be combined with alarms"
+      ],
+      "answer": 1,
+      "explain": "A small, short sample can miss load- or path-dependent faults. Linear shifting or a longer soak exposes more steps to the alarm before full traffic.",
+      "wrong": {
+        "0": "Removing alarms removes the safety net.",
+        "2": "Nothing in the scenario points to memory.",
+        "3": "The note configures alarms with rollback on Lambda deployments."
+      },
+      "hint": "What did the first 10% actually test?"
+    },
+    {
+      "id": "q7",
+      "type": "short",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "What mechanism lets an EKS pod assume an IAM role without node-level credentials? Give the name or acronym.",
+      "accept": [
+        "irsa",
+        "iam roles for service accounts"
+      ],
+      "modelAnswer": "IRSA, IAM Roles for Service Accounts: the service account is annotated with a role ARN and the cluster's OIDC provider exchanges the Kubernetes token for temporary AWS credentials.",
+      "explain": "The EKS note describes IRSA with an OIDC provider and an annotated service account.",
+      "hint": "Four letters."
+    },
+    {
+      "id": "q8",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "In the Terraform note's S3 backend setup, bucket versioning is what prevents two engineers from running apply at the same time.",
+      "answer": false,
+      "explain": "State locking is provided by the DynamoDB table (hash key LockID). Versioning keeps history of the state file but does not lock it.",
+      "hint": "Which resource holds LockID?"
+    },
+    {
+      "id": "q9",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 3,
+      "prompt": "Two requests arrive: (1) who deleted the bucket `reports-prod` on Tuesday, and (2) what was its public-access configuration the Friday before? Which services answer them?",
+      "options": [
+        "(1) Config, (2) CloudTrail",
+        "(1) CloudWatch Logs, (2) CloudWatch metrics",
+        "(1) CloudTrail, (2) Config",
+        "Both only through CloudWatch dashboards"
+      ],
+      "answer": 2,
+      "explain": "CloudTrail records API calls (who, what, when). Config keeps a timeline of configuration items per resource.",
+      "wrong": {
+        "0": "Reversed: Config does not record callers.",
+        "1": "Application logs and metrics do not record API callers or configuration history.",
+        "3": "Dashboards display data; they are not the source."
+      },
+      "hint": "Audit of calls versus history of state."
+    },
+    {
+      "id": "q10",
+      "type": "mcq",
+      "kind": "code",
+      "difficulty": 3,
+      "prompt": "Using the same formulas as the runnable ECS model, what are the (minimum healthy, maximum total) task counts for desired count 4 with minimumHealthyPercent=50 and maximumPercent=200?",
+      "code": {
+        "lang": "python",
+        "code": "import math\ndesired, min_pct, max_pct = 4, 50, 200\nlo = math.ceil(desired * min_pct / 100)\nhi = math.floor(desired * max_pct / 100)\nprint(lo, hi)"
+      },
+      "options": [
+        "4 and 4",
+        "2 and 8",
+        "1 and 4",
+        "2 and 6"
+      ],
+      "answer": 1,
+      "explain": "ceil(4*0.5) = 2 and floor(4*2.0) = 8.",
+      "wrong": {
+        "0": "That would be 100% and 100%.",
+        "2": "That is the desired-count-2 result.",
+        "3": "200% of 4 is 8, not 6."
+      },
+      "hint": "Apply the percentages to 4."
+    },
+    {
+      "id": "q11",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "Where does CodePipeline keep the artifacts passed between stages, according to the note?",
+      "options": [
+        "An S3 artifact bucket, encrypted with KMS",
+        "Inside the CodeBuild container only",
+        "CloudTrail",
+        "The ECS task definition"
+      ],
+      "answer": 0,
+      "explain": "The note states artifacts are passed between stages via S3, encrypted with KMS.",
+      "wrong": {
+        "1": "Containers are ephemeral and not the handoff mechanism.",
+        "2": "CloudTrail records API calls.",
+        "3": "A task definition holds container settings."
+      },
+      "hint": "A durable store."
+    }
+  ],
+  "exercises": [
+    {
+      "id": "e1",
+      "title": "Implement M-out-of-N alarm evaluation",
+      "difficulty": 1,
+      "kind": "code",
+      "objective": "Model how an alarm decides between OK, ALARM and INSUFFICIENT_DATA.",
+      "concepts": [
+        "alarm",
+        "treat-missing-data"
+      ],
+      "statement": "Write `evaluate(points, threshold, n, m, treat_missing)`. `points` is a list of numbers or `None`. Look at the last `n` points. A point above `threshold` is breaching. With `breaching` a missing point counts as breaching, with `notBreaching` as fine, otherwise it is dropped. Return `ALARM` if at least `m` points breach, `INSUFFICIENT_DATA` if nothing is left to evaluate, else `OK`.",
+      "starter": {
+        "lang": "python",
+        "code": "def evaluate(points, threshold, n, m, treat_missing=\"missing\"):\n    pass"
+      },
+      "hints": [
+        "Slice with points[-n:].",
+        "Build a list of booleans, skipping None unless a mode maps it.",
+        "Handle the empty list before counting."
+      ],
+      "expected": "[50, 85, 90] with n=3, m=2, threshold 80 is ALARM; [None]*3 is OK with notBreaching, ALARM with breaching, INSUFFICIENT_DATA otherwise.",
+      "checklist": [
+        "Only the last n points are used",
+        "Missing handling matches the mode",
+        "m controls how many breaches are needed",
+        "Empty evaluation returns INSUFFICIENT_DATA"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "def evaluate(points, threshold, n, m, treat_missing=\"missing\"):\n    marks = []\n    for p in points[-n:]:\n        if p is None:\n            if treat_missing == \"breaching\":\n                marks.append(True)\n            elif treat_missing == \"notBreaching\":\n                marks.append(False)\n        else:\n            marks.append(p > threshold)\n    if not marks:\n        return \"INSUFFICIENT_DATA\"\n    return \"ALARM\" if sum(marks) >= m else \"OK\"\n\nassert evaluate([50, 85, 90], 80, 3, 2) == \"ALARM\"\nassert evaluate([None] * 3, 80, 3, 2, \"notBreaching\") == \"OK\"\nassert evaluate([None] * 3, 80, 3, 2, \"breaching\") == \"ALARM\"\nassert evaluate([None] * 3, 80, 3, 2) == \"INSUFFICIENT_DATA\""
+        }
+      ],
+      "explanation": "A boolean list per evaluation window keeps the logic small. This is a simplified model; CloudWatch has more states and options.",
+      "extra": "Add an `ignore` mode that keeps the previous state when nothing can be evaluated."
+    },
+    {
+      "id": "e2",
+      "title": "Fix the partial-batch response",
+      "difficulty": 2,
+      "kind": "debug",
+      "objective": "Report only failed records so a stream consumer retries them, instead of dropping them silently.",
+      "concepts": [
+        "Kinesis",
+        "partial batch response"
+      ],
+      "statement": "The data-pipeline note enables `ReportBatchItemFailures` but its handler logs parse errors and always returns `{\"batchItemFailures\": []}`. Rewrite `process(records)` so bad records are returned as failures using their `sequenceNumber`. A record is bad if its `data` is not valid JSON.",
+      "starter": {
+        "lang": "python",
+        "code": "import json\n\ndef process(records):\n    rows = []\n    for r in records:\n        try:\n            rows.append(json.loads(r[\"data\"]))\n        except ValueError:\n            pass\n    return rows, {\"batchItemFailures\": []}"
+      },
+      "hints": [
+        "Collect the identifiers of failed records in a list.",
+        "The response item shape is {\"itemIdentifier\": sequence_number}.",
+        "Return the lowest failing sequence number first; the stream retries from there."
+      ],
+      "expected": "Valid records are processed; each bad one appears in batchItemFailures with its sequence number.",
+      "checklist": [
+        "Bad records are no longer silently dropped",
+        "Response uses itemIdentifier",
+        "Good rows are still returned",
+        "Empty failure list when all records are good"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import json\n\ndef process(records):\n    rows, failures = [], []\n    for r in records:\n        try:\n            rows.append(json.loads(r[\"data\"]))\n        except ValueError:\n            failures.append({\"itemIdentifier\": r[\"sequenceNumber\"]})\n    return rows, {\"batchItemFailures\": failures}\n\nrecs = [{\"sequenceNumber\": \"1\", \"data\": '{\"a\": 1}'}, {\"sequenceNumber\": \"2\", \"data\": \"oops\"}]\nrows, resp = process(recs)\nassert rows == [{\"a\": 1}]\nassert resp == {\"batchItemFailures\": [{\"itemIdentifier\": \"2\"}]}\nassert process([recs[0]])[1] == {\"batchItemFailures\": []}"
+        }
+      ],
+      "explanation": "With partial batch responses the event source retries from the first reported failure. Returning an empty list tells Lambda everything succeeded, so errors vanish. Consider a dead-letter destination for records that fail repeatedly.",
+      "extra": "Why might one bad record retried forever block a shard, and what setting in the note limits that? (Look at the bisect option.)"
+    },
+    {
+      "id": "e3",
+      "title": "Make the DR failover order safe",
+      "difficulty": 3,
+      "kind": "design",
+      "objective": "Design the sequence that prevents traffic reaching an unready standby.",
+      "concepts": [
+        "Route 53 failover",
+        "RDS promotion",
+        "warm standby"
+      ],
+      "statement": "In the DR project, Route 53 fails over to the standby ALB automatically once the primary health check fails, but the standby has a read replica and a scaled-down ECS service until an operator runs the script. Propose a safer design, and list what you would test monthly.",
+      "hints": [
+        "What must be true of the database before the standby accepts writes?",
+        "Could the health check for the secondary depend on readiness?",
+        "Think about who decides: automation or a human."
+      ],
+      "expected": "A sequence where promotion and scaling complete before traffic is accepted, or traffic is held until readiness is proven, plus a DR test checklist.",
+      "checklist": [
+        "Database is promoted before writes arrive",
+        "Service is scaled before DNS moves",
+        "A readiness signal gates the cutover",
+        "The test plan includes replica lag and a smoke test"
+      ],
+      "solution": [
+        {
+          "t": "md",
+          "text": "One workable design: keep Route 53 failover records, but make the standby's health depend on a readiness endpoint that returns healthy only when the database is writable and the service is at capacity. Automation (or the on-call operator) first promotes the replica and scales the service; only then does the standby pass its health check and receive traffic. Alternatively make the standby serve a read-only maintenance response until promotion."
+        },
+        {
+          "t": "md",
+          "text": "Monthly test (from the note's testing step): check replica lag, send a test record to the standby, run smoke tests against it before making it live, then record the measured time against the 30-minute target."
+        }
+      ],
+      "explanation": "The note's automatic DNS failover and manual promotion run on different clocks; closing that gap is the design work. This solution is my proposal, not the note's.",
+      "extra": "Estimate the detection time from the note's health check settings (10 second interval, failure threshold 3)."
+    },
+    {
+      "id": "e4",
+      "title": "Check a subnet plan",
+      "difficulty": 2,
+      "kind": "implementation",
+      "objective": "Use `ipaddress` to validate containment, overlap and usable addresses.",
+      "concepts": [
+        "CIDR",
+        "subnets"
+      ],
+      "statement": "Given a VPC CIDR and a dict of named subnets, return (a) whether all subnets sit inside the VPC, (b) whether any overlap, and (c) usable addresses per subnet assuming AWS reserves 5 per subnet. Test it on the secure-VPC plan.",
+      "starter": {
+        "lang": "python",
+        "code": "import ipaddress\n\ndef check(vpc, subnets):\n    pass"
+      },
+      "hints": [
+        "ip_network(...).subnet_of(vpc).",
+        "Compare every pair with overlaps().",
+        "usable = num_addresses - 5."
+      ],
+      "expected": "(True, False, usable) with 251 for each /24 and 11 for each /28.",
+      "checklist": [
+        "Containment checked for every subnet",
+        "Pairwise overlap check",
+        "Usable count uses num_addresses",
+        "Returns a tuple"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import ipaddress\n\ndef check(vpc, subnets):\n    v = ipaddress.ip_network(vpc)\n    nets = {k: ipaddress.ip_network(c) for k, c in subnets.items()}\n    inside = all(n.subnet_of(v) for n in nets.values())\n    names = list(nets)\n    overlap = any(nets[a].overlaps(nets[b]) for i, a in enumerate(names) for b in names[i + 1:])\n    return inside, overlap, {k: n.num_addresses - 5 for k, n in nets.items()}\n\ninside, overlap, usable = check(\"10.0.0.0/16\", {\"pub\": \"10.0.1.0/24\", \"iso\": \"10.0.21.0/28\"})\nassert inside and not overlap\nassert usable == {\"pub\": 251, \"iso\": 11}"
+        }
+      ],
+      "explanation": "Standard-library networking checks catch overlaps before you call the API.",
+      "extra": "Would a /28 isolated subnet comfortably host Aurora, RDS Proxy and ElastiCache? Discuss headroom."
+    }
+  ],
+  "interview": [
+    {
+      "id": "i1",
+      "level": 1,
+      "type": "conceptual",
+      "question": "Explain ECS task role versus execution role, and when you would pick ECS over EKS.",
+      "hint": "One role is used before your code runs.",
+      "answer": "The **execution role** is used by the ECS agent to pull the image, write logs and resolve secrets referenced in the task definition. The **task role** is assumed by the application code and holds app permissions (S3, DynamoDB, SQS). Choose ECS for simpler operations (Fargate removes node management); choose EKS when you need Kubernetes APIs and tooling.",
+      "keyPoints": [
+        "Execution role: agent, image, logs, secrets",
+        "Task role: application permissions",
+        "ECS simpler; EKS for Kubernetes",
+        "Fargate removes node management"
+      ],
+      "commonWrong": [
+        {
+          "answer": "They are the same role with two names.",
+          "why": "They have different principals and purposes."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How do EKS pods get AWS permissions?",
+          "a": "IRSA: an annotated service account and the cluster OIDC provider issue temporary credentials; no node-level credentials."
+        },
+        {
+          "q": "When would you use the EC2 launch type?",
+          "a": "For GPUs or placement control; the note lists both as unavailable on Fargate."
+        }
+      ]
+    },
+    {
+      "id": "i2",
+      "level": 2,
+      "type": "scenario",
+      "question": "Design a pipeline that deploys a container service to production with approval and fast rollback.",
+      "hint": "Think build once, promote the same artifact.",
+      "answer": "Build once, tag the image with the commit, push to ECR, deploy to staging, run smoke tests, require manual approval, then deploy to production with a strategy that can shift traffic and roll back (CodeDeploy blue/green on ECS, or an ECS rolling deployment with a circuit breaker). Gate on CloudWatch alarms, and authenticate CI with a role (OIDC or pipeline service role), not long-lived keys.",
+      "keyPoints": [
+        "Build once, promote the same image",
+        "Immutable commit tag",
+        "Staging smoke test and approval",
+        "Alarm-gated rollback",
+        "Role-based CI credentials"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Rebuild the image for production from the same commit.",
+          "why": "A rebuild can differ; promote the tested artifact."
+        }
+      ],
+      "followups": [
+        {
+          "q": "Blue/green versus rolling?",
+          "a": "Blue/green runs two task sets and shifts traffic (instant rollback). Rolling replaces tasks in place, with the minimum and maximum healthy percentages bounding capacity."
+        },
+        {
+          "q": "Where do secrets come from?",
+          "a": "Task definition `secrets` referencing Secrets Manager or Parameter Store, resolved with the execution role."
+        },
+        {
+          "q": "What can still go wrong?",
+          "a": "Database migrations that are not backward compatible; run them as a separate one-off task and design for two versions at once."
+        }
+      ]
+    },
+    {
+      "id": "i3",
+      "level": 2,
+      "type": "conceptual",
+      "question": "CloudFormation, CDK or Terraform: how do you choose, and how does each track state and detect drift?",
+      "hint": "AWS-only versus multi-cloud.",
+      "answer": "CloudFormation is declarative and AWS-managed, with change sets and drift detection. CDK is code that synthesizes to CloudFormation, so state and drift are CloudFormation's. Terraform keeps its own state (S3 backend with locking) and works across providers; `plan` shows the difference between config, state and reality.",
+      "keyPoints": [
+        "CloudFormation: AWS-managed stacks",
+        "CDK compiles to CloudFormation",
+        "Terraform state file and locking",
+        "Preview before apply",
+        "Drift handling differs"
+      ],
+      "commonWrong": [
+        {
+          "answer": "CDK deploys directly without CloudFormation.",
+          "why": "CDK synthesizes templates and deploys through CloudFormation."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What protects stateful resources?",
+          "a": "DeletionPolicy Retain, termination protection, and reviewing replacements in the change set or plan."
+        },
+        {
+          "q": "Why remote state?",
+          "a": "Teams share one source of truth; versioning, encryption and locking prevent corruption."
+        }
+      ]
+    },
+    {
+      "id": "i4",
+      "level": 2,
+      "type": "debugging",
+      "question": "After a deployment, new ECS tasks keep being replaced. How do you investigate?",
+      "hint": "Health checks, logs, then permissions.",
+      "answer": "Check the service events and stopped-task reasons, then the container logs in the awslogs group. Compare the task health check and `startPeriod` and the service health-check grace period with the real startup time. Verify the execution role can pull the image and resolve secrets. Use ECS Exec (if enabled) to inspect a running task. If the circuit breaker with rollback is configured, confirm it rolled back.",
+      "keyPoints": [
+        "Service events and stopped reasons",
+        "Logs",
+        "Health check timing versus startup",
+        "Execution role pull/secret access",
+        "ECS Exec"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Increase desired count.",
+          "why": "More failing tasks do not fix a startup or health check failure."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What does the grace period do?",
+          "a": "It delays the load balancer health check results counting against a new task while it starts."
+        },
+        {
+          "q": "What if secrets fail to resolve?",
+          "a": "Inspect the execution role's Secrets Manager/SSM and KMS permissions and the ARN in the task definition."
+        },
+        {
+          "q": "How to avoid shipping a bad revision?",
+          "a": "Staging smoke tests, circuit breaker with rollback, or alarm-gated blue/green."
+        }
+      ]
+    },
+    {
+      "id": "i5",
+      "level": 3,
+      "type": "scenario",
+      "question": "A security group was opened to the internet at 02:00. How do you detect, investigate and remediate?",
+      "hint": "Combine CloudTrail, CloudWatch and Config.",
+      "answer": "Detect: deliver CloudTrail to CloudWatch Logs and alarm on a metric filter for `AuthorizeSecurityGroupIngress`; also a Config rule on the resource. Investigate: CloudTrail shows the principal, time and source IP; Config history shows the before and after configuration. Remediate: revoke the rule, and consider Config remediation using an SSM Automation document. Prevent: restrict who can change security groups and review IaC drift.",
+      "keyPoints": [
+        "CloudTrail metric filter + alarm",
+        "Config rule and history",
+        "CloudTrail for the caller",
+        "SSM remediation",
+        "Preventive permissions"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Search application logs.",
+          "why": "They do not record infrastructure API calls."
+        }
+      ],
+      "followups": [
+        {
+          "q": "Why also Config?",
+          "a": "It shows the state change and evaluates compliance continuously, including changes made outside Terraform."
+        },
+        {
+          "q": "Risk of auto-remediation?",
+          "a": "It can break legitimate changes; scope it and test, as the note limits attempts."
+        },
+        {
+          "q": "Multi-account?",
+          "a": "Organization trail and a Config aggregator."
+        }
+      ]
+    },
+    {
+      "id": "i6",
+      "level": 3,
+      "type": "scenario",
+      "question": "Design warm-standby DR for a containerized API with a database. How do you estimate RTO and what do you test?",
+      "hint": "List steps with their durations.",
+      "answer": "Primary region plus a standby: cross-region read replica, replicated storage, a scaled-down service, Route 53 failover with a health check. RTO is the sum of detection (interval times threshold), replica promotion, service scale-up and verification, and DNS propagation. Test regularly: replica lag, promotion, smoke tests, and record measured time against the target.",
+      "keyPoints": [
+        "Replica, replication, minimal standby",
+        "Detection time from health check settings",
+        "Promotion and scale-up durations",
+        "Order of cutover",
+        "Regular tests"
+      ],
+      "commonWrong": [
+        {
+          "answer": "DNS failover alone is the whole plan.",
+          "why": "Data and capacity must be ready first."
+        }
+      ],
+      "followups": [
+        {
+          "q": "RPO?",
+          "a": "Bounded by replication lag at failure; monitor it."
+        },
+        {
+          "q": "Failback?",
+          "a": "Rebuild replication back to the original region and cut over deliberately."
+        },
+        {
+          "q": "Cost?",
+          "a": "Warm standby costs more than backup-restore but less than active-active; the note estimates a modest monthly figure."
+        }
+      ]
+    }
+  ],
+  "flashcards": [
+    {
+      "id": "f1",
+      "kind": "definition",
+      "front": "ECS execution role",
+      "back": "Role the ECS agent uses to pull images, push logs and resolve injected secrets."
+    },
+    {
+      "id": "f2",
+      "kind": "definition",
+      "front": "ECS task role",
+      "back": "Role assumed by the application code inside the container."
+    },
+    {
+      "id": "f3",
+      "kind": "concept",
+      "front": "Why immutable ECR tags?",
+      "back": "An existing tag cannot be overwritten, so a tag always identifies one image."
+    },
+    {
+      "id": "f4",
+      "kind": "definition",
+      "front": "IRSA",
+      "back": "IAM Roles for Service Accounts: pods assume IAM roles through the cluster OIDC provider."
+    },
+    {
+      "id": "f5",
+      "kind": "concept",
+      "front": "Canary vs linear shift",
+      "back": "Canary: small share, wait, then all. Linear: equal steps at fixed intervals."
+    },
+    {
+      "id": "f6",
+      "kind": "concept",
+      "front": "Change set / saved plan",
+      "back": "A reviewed preview of an IaC update, including replacements."
+    },
+    {
+      "id": "f7",
+      "kind": "concept",
+      "front": "CloudTrail vs Config",
+      "back": "CloudTrail: who called which API. Config: what the resource looked like over time."
+    },
+    {
+      "id": "f8",
+      "kind": "concept",
+      "front": "Terraform S3 backend locking (per the note)",
+      "back": "A DynamoDB table with hash key LockID; versioning only keeps history."
+    },
+    {
+      "id": "f9",
+      "kind": "concept",
+      "front": "treat-missing-data",
+      "back": "Alarm setting for how absent datapoints count; choose it per metric."
+    },
+    {
+      "id": "f10",
+      "kind": "definition",
+      "front": "Composite alarm",
+      "back": "An alarm that combines other alarms with AND/OR to reduce noise."
+    },
+    {
+      "id": "f11",
+      "kind": "concept",
+      "front": "Parameter Store vs Secrets Manager",
+      "back": "Parameter Store: config and secrets, free standard tier. Secrets Manager: built-in rotation."
+    }
+  ]
+}

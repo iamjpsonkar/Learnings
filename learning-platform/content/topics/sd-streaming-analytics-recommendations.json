@@ -1,0 +1,1725 @@
+{
+  "id": "sd-streaming-analytics-recommendations",
+  "summary": "Design a stream-processing engine, a real-time analytics dashboard, a recommender and a photo pipeline, with the lease, revision and pending-state primitives they share.",
+  "minutes": 80,
+  "tags": [
+    "system design",
+    "stream processing",
+    "watermarks",
+    "exactly-once",
+    "analytics",
+    "recommendations",
+    "leases",
+    "service discovery"
+  ],
+  "sources": [
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/53-stream-processing-engine/README.md",
+      "note": "Scope and key trade-off"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/53-stream-processing-engine/SOLUTION.md",
+      "note": "Watermarks, windows, key groups, barrier checkpoints, transactional sinks, capacity"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/58-real-time-analytics-dashboard/README.md",
+      "note": "Scope and key trade-off"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/58-real-time-analytics-dashboard/SOLUTION.md",
+      "note": "Cubes, revisioned upserts, late corrections, mergeable aggregates, capacity"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/30-recommendation-service/README.md",
+      "note": "Scope and key trade-off"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/30-recommendation-service/SOLUTION.md",
+      "note": "Candidate sources, features, ranking, hard policy, exposure logging, capacity"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/22-photo-sharing-platform/README.md",
+      "note": "Scope and key trade-off"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/22-photo-sharing-platform/SOLUTION.md",
+      "note": "Upload states, generation-scoped immutable variants, idempotent pipeline, capacity"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/02-paste-service/README.md",
+      "note": "Scope and key trade-off"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/02-paste-service/SOLUTION.md",
+      "note": "PENDING to ACTIVE, immutable keys, outbox and reconciliation, capacity"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/07-service-discovery/README.md",
+      "note": "Scope and key trade-off"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/07-service-discovery/SOLUTION.md",
+      "note": "Leases, epochs, revisioned watches, relays, last-known-good, capacity"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/09-distributed-task-scheduler/README.md",
+      "note": "Scope and key trade-off"
+    },
+    {
+      "path": "SYSTEM_DESIGN/system-design-examples/09-distributed-task-scheduler/SOLUTION.md",
+      "note": "Deterministic execution IDs, leases, fencing, reconciliation, capacity"
+    }
+  ],
+  "recap": {
+    "summary": "Streaming, analytics, recommendation and media pipelines stay correct by keeping immutable or versioned truth, making writes idempotent, fencing long-lived actors with epochs, and showing readers how final and how exact each number is.",
+    "keyPoints": [
+      "A watermark is a policy: no normal event at or before it is expected; late data follows an explicit policy.",
+      "Exactly-once covers engine state and a transactional or idempotent sink, not arbitrary external effects.",
+      "Aligned checkpoints cut a consistent snapshot of offsets, state and prepared sink transactions.",
+      "Cube updates are absolute and revisioned; averages come from sum and count, percentiles from merged sketches.",
+      "Recommenders use bounded sources, a feature join, then hard policy filters after scoring, with an exposure log.",
+      "Leases come with epochs; deterministic execution IDs and idempotent handlers turn duplicates into one effect.",
+      "Service discovery applies gap-free revisions or replaces them with a verified snapshot."
+    ],
+    "definitions": [
+      {
+        "term": "Watermark",
+        "meaning": "maxObservedEventTime minus allowed out-of-orderness; operators take the minimum over non-idle inputs."
+      },
+      {
+        "term": "Key group",
+        "meaning": "Fixed hash bucket of keys (up to max parallelism) that is the unit of state redistribution."
+      },
+      {
+        "term": "Barrier",
+        "meaning": "Marker injected at sources that separates records before and after a checkpoint."
+      },
+      {
+        "term": "Revision",
+        "meaning": "Monotonic version on a cube value or registry change; stale revisions are ignored."
+      },
+      {
+        "term": "Lease epoch",
+        "meaning": "Counter incremented at each lease grant so an older holder cannot complete work."
+      }
+    ]
+  },
+  "sections": [
+    {
+      "id": "intro",
+      "kind": "intro",
+      "title": "One toolbox, seven designs",
+      "level": "beginner",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "A stream processor, a real-time dashboard, a recommender and a photo pipeline look unrelated, yet the notes solve them with the same few moves: keep **immutable or versioned truth**, make every write idempotent, give each long-lived actor a fence, and treat derived data as rebuildable. Three smaller notes (paste service, service discovery, task scheduler) supply the coordination primitives the big ones lean on."
+        },
+        {
+          "t": "compare",
+          "title": "What each large design treats as truth",
+          "columns": [
+            "Stream engine",
+            "Analytics dashboard",
+            "Recommender",
+            "Photo pipeline"
+          ],
+          "rows": [
+            {
+              "label": "Durable truth",
+              "cells": [
+                "Completed checkpoint: source offsets plus state snapshots",
+                "Immutable event log and raw archive; cubes are disposable",
+                "Exact exposure log plus versioned artifacts",
+                "Versioned metadata state machine; immutable generation-scoped objects"
+              ]
+            },
+            {
+              "label": "Safe retry mechanism",
+              "cells": [
+                "Replay from the checkpoint into a transactional or idempotent sink",
+                "Dedupe by (tenant, event id) and absolute revisioned upserts",
+                "Event dedupe on (request, item, event type)",
+                "Idempotent jobs with conditional generation checks"
+              ]
+            },
+            {
+              "label": "Brief's trade-off",
+              "cells": [
+                "Exactly-once adds checkpoint and sink coordination; at-least-once is fine with idempotent outputs",
+                "Pre-aggregation is fast and cheap but fixes dimensions early",
+                "Richer models raise relevance but also latency, opacity and rollback risk",
+                "Pre-generating sizes speeds views but costs storage; on-demand adds cold latency and abuse risk"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "title": "Source map",
+          "text": "Folders 53, 58, 30 and 22 under `SYSTEM_DESIGN/system-design-examples/` are the large designs; 02, 07 and 09 are the coordination primitives. Sections marked repo come from those files. Runnable sketches are supplement models of the described rules."
+        }
+      ]
+    },
+    {
+      "id": "why",
+      "kind": "why",
+      "title": "Why correctness gets harder when data keeps moving",
+      "level": "beginner",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "A batch job can be rerun until it is right. A stream job runs forever on data that arrives late, twice, or out of order, and its outputs are read while still being computed. So these designs make three promises explicit: **when a result is final** (watermarks), **what a retry may repeat** (idempotent writes) and **how fresh and how exact** a number is (watermark, revision and approximation bounds shown to the reader)."
+        },
+        {
+          "t": "reveal",
+          "prompt": "A dashboard shows revenue for 10:00-10:05. Ten minutes later one more event for that window arrives. What should the system do, and what should the reader see?",
+          "hint": "Think about 'final' versus 'provisional'.",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "If the window has not been finalized, revise it in place. After finalization the note sends the event to a **correction log**, batch recomputation publishes a higher revision, and caches for that generation are invalidated. Beyond correction retention the event is archived and counted, not silently included. Query results carry the watermark, revision and a completeness flag so a provisional value is never presented as exact."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "numbers",
+      "kind": "concepts",
+      "title": "The numbers, re-derived",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Recomputed from each note's assumptions (86,400 s/day, 1 KB = 1,000 B):\n\n| Design | Assumption | Result |\n|---|---|---|\n| Stream | 10 M events/s x 1 KB | 10 GB/s ingress |\n| Stream | 1% of 10 TB state changes per s | 100 GB/s of change |\n| Stream | 30 s outage at 10 M/s | 300 M events to replay |\n| Analytics | 1 M events/s x 500 B | 500 MB/s, 43.2 TB/day |\n| Recs | 100k QPS x 1,000 candidates | 100 M IDs/s |\n| Recs | 20 items x 500 B x 100k QPS | 1 GB/s |\n| Recs | 256-d float32, 100 M items | 1 KB each, 100 GB |"
+        },
+        {
+          "t": "md",
+          "text": "| Design | Assumption | Result |\n|---|---|---|\n| Photo | 10 M uploads/day, 5x peak | 116/s average, about 579/s peak |\n| Photo | 5 MB original, 2 MB variants | 50 TB/day and 20 TB/day |\n| Photo | 50 views/upload/day | about 5,787/s, peak near 29k/s |\n| Paste | 10 M pastes/month | 3.9/s, 40/s at 10x peak |\n| Paste | 20 reads/paste | 77/s, 770/s at peak |\n| Discovery | 1 M instances, 30 s heartbeat | 33,333/s |\n| Scheduler | 100k/s x 86,400 x 2 KB | 17.3 TB/day at sustained peak |"
+        },
+        {
+          "t": "reveal",
+          "prompt": "Service discovery stores only about 200 MB of live state for a million instances. Why is it still considered hard to scale?",
+          "hint": "Count clients, not instances.",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "The scale concern is **watch traffic, not storage**: ten million clients cannot all watch a small consensus cluster directly. The note puts stateless regional relays between registry and clients so each relay consumes one authoritative watch and fans out snapshots and deltas."
+            }
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "tip",
+          "title": "Reading the scheduler figure",
+          "text": "The scheduler's 17.3 TB/day assumes 100k executions/s all day. The note itself says the real average should be much lower and that history needs retention and tiering. It is an upper bound, not an expectation."
+        }
+      ]
+    },
+    {
+      "id": "event-time",
+      "kind": "concepts",
+      "title": "Event time, watermarks and windows",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The engine processes in **event time**, the timestamp inside the record. A source partition estimates `watermark = maxObservedEventTime - allowedOutOfOrderness`, and an operator's watermark is the minimum over its non-idle inputs. The note stresses that a watermark is a **policy, not a fact**: it asserts no normal event at or before it is expected.\n\nWindows are tumbling `[floor(t/S)*S, +S)`, sliding, or sessions merged by an inactivity gap. State is keyed by `(key, window)`."
+        },
+        {
+          "t": "diagram",
+          "title": "Watermark propagation",
+          "direction": "LR",
+          "nodes": [
+            {
+              "id": "p1",
+              "label": "Partition 1",
+              "detail": "Active; its watermark follows its own max event time minus allowed out-of-orderness.",
+              "group": "source"
+            },
+            {
+              "id": "p2",
+              "label": "Partition 2 (idle)",
+              "detail": "Marked idle only after configured silence and source evidence, so it stops holding windows open.",
+              "group": "source"
+            },
+            {
+              "id": "p3",
+              "label": "Partition 3",
+              "detail": "Active; may lag, which is why the operator takes a minimum.",
+              "group": "source"
+            },
+            {
+              "id": "op",
+              "label": "Window operator",
+              "detail": "Operator watermark = minimum of non-idle input watermarks; fires windows whose end it has passed.",
+              "group": "op"
+            },
+            {
+              "id": "timer",
+              "label": "Event-time timers",
+              "detail": "Window-end timer emits results; cleanup timer at end plus allowed lateness deletes state.",
+              "group": "op"
+            },
+            {
+              "id": "sink",
+              "label": "Sink",
+              "detail": "Must understand append versus update or retraction changelogs.",
+              "group": "out"
+            },
+            {
+              "id": "side",
+              "label": "Late side output",
+              "detail": "Records later than cleanup go to a side output or are dropped per explicit policy, with a metric.",
+              "group": "out"
+            }
+          ],
+          "edges": [
+            [
+              "p1",
+              "op"
+            ],
+            [
+              "p2",
+              "op",
+              "excluded"
+            ],
+            [
+              "p3",
+              "op"
+            ],
+            [
+              "op",
+              "timer"
+            ],
+            [
+              "timer",
+              "sink",
+              "INSERT/UPDATE"
+            ],
+            [
+              "op",
+              "side",
+              "too late"
+            ]
+          ],
+          "caption": "An idle partition's watermark cannot regress the global watermark when it resumes; its late events follow the lateness policy."
+        },
+        {
+          "t": "reveal",
+          "prompt": "One of three source partitions goes quiet. What happens to every window downstream, and what does the note do about it?",
+          "hint": "The operator watermark is a minimum.",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "With a plain minimum, the quiet partition's stale watermark holds **all windows open forever**. The note marks a partition idle only after configured silence and source evidence, excludes it from the minimum, and guarantees that when it resumes it cannot regress the global watermark; its late events then follow allowed lateness."
+            }
+          ]
+        },
+        {
+          "t": "md",
+          "text": "**Late updates.** A window fires an `INSERT` or `UPSERT` at its end. A late record before cleanup updates the accumulator and emits an update or retraction pair; after cleanup it goes to a side output or is dropped. State TTL must never delete state before watermark plus allowed lateness. Multi-input operators take the minimum of inputs, and watermark alignment can pause faster sources so their state does not grow unbounded."
+        }
+      ]
+    },
+    {
+      "id": "checkpoints",
+      "kind": "how",
+      "title": "Checkpoints and exactly-once",
+      "level": "advanced",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "In the note, **exactly-once** means each input affects managed operator state, and a compatible transactional or idempotent sink, once after recovery. It does *not* make arbitrary HTTP, email or database effects inside a UDF exactly-once. Jobs may choose at-least-once for lower checkpoint cost."
+        },
+        {
+          "t": "stepper",
+          "title": "One aligned checkpoint, then a failure",
+          "diagram": {
+            "direction": "LR",
+            "nodes": [
+              {
+                "id": "src",
+                "label": "Replayable source",
+                "detail": "Checkpoints partition offsets with operator state and seeks back on restore.",
+                "group": "flow"
+              },
+              {
+                "id": "coord",
+                "label": "Coordinator",
+                "detail": "Injects barriers at every source, waits for current-epoch ACKs and persists the checkpoint manifest.",
+                "group": "control"
+              },
+              {
+                "id": "op",
+                "label": "Keyed operator",
+                "detail": "Aligns barriers across inputs, snapshots keyed state and timers, forwards the barrier.",
+                "group": "flow"
+              },
+              {
+                "id": "store",
+                "label": "Checkpoint store",
+                "detail": "Immutable, checksummed incremental state files in object storage.",
+                "group": "control"
+              },
+              {
+                "id": "sink",
+                "label": "Transactional sink",
+                "detail": "Pre-commits on the barrier; commits only after the global checkpoint completes.",
+                "group": "flow"
+              }
+            ],
+            "edges": [
+              [
+                "coord",
+                "src",
+                "barrier"
+              ],
+              [
+                "src",
+                "op"
+              ],
+              [
+                "op",
+                "sink"
+              ],
+              [
+                "op",
+                "store",
+                "snapshot"
+              ],
+              [
+                "coord",
+                "sink",
+                "commit"
+              ]
+            ]
+          },
+          "steps": [
+            {
+              "title": "Inject barriers",
+              "text": "The coordinator injects a checkpoint barrier at every source. Records before the barrier belong to this snapshot; records after do not.",
+              "highlight": [
+                "coord",
+                "src"
+              ]
+            },
+            {
+              "title": "Align and snapshot",
+              "text": "A task blocks an input once its barrier arrives, waits for the barrier on all inputs, snapshots keyed state, timers and offsets asynchronously from a consistent immutable view, then forwards the barrier.",
+              "highlight": [
+                "op",
+                "store"
+              ]
+            },
+            {
+              "title": "Prepare the sink",
+              "text": "A transactional sink pre-commits its open transaction on the barrier and stores the transaction handle in the task checkpoint, then begins the next transaction.",
+              "highlight": [
+                "sink"
+              ]
+            },
+            {
+              "title": "Complete globally",
+              "text": "After every task ACKs with checksums, the coordinator atomically marks the checkpoint complete and notifies sinks to commit, idempotently.",
+              "highlight": [
+                "coord",
+                "sink"
+              ]
+            },
+            {
+              "title": "Failure and restore",
+              "text": "On failure, fence the old attempt epoch, restore all tasks from the latest completed checkpoint, reset sources and sinks, and replay deterministically. Uncommitted transactions are aborted.",
+              "highlight": [
+                "src",
+                "op",
+                "sink"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "md",
+          "text": "The alternative to two-phase sinks is an **idempotent upsert** keyed by something like `(job, operator, source identity, window or version)`. Replays then repeat writes that have no additional effect. The analytics note uses the same idea with absolute cube values and monotonically increasing revisions."
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "title": "Replay needs determinism",
+          "text": "Exactly-once replay assumes deterministic logic for fixed input and state. Calling `now()`, random numbers or a live HTTP service inside a UDF makes a replay differ; use engine clocks and timers, seeded randomness kept in state, and checkpointed or idempotent lookups."
+        }
+      ]
+    },
+    {
+      "id": "analytics",
+      "kind": "how",
+      "title": "Real-time analytics: cubes, revisions and mergeable math",
+      "level": "advanced",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The dashboard design keeps the immutable log and raw archive as replayable truth. Stream processors maintain **cubes**: per `(metric version, window, dimension key)` they hold count, sum, min, max, a distinct-count sketch and a quantile sketch, plus a `revision` and `final` flag. A cube update is an **absolute versioned value**, never an increment, so the sink can ignore anything that is not newer."
+        },
+        {
+          "t": "diagram",
+          "title": "Real-time analytics data path",
+          "direction": "LR",
+          "nodes": [
+            {
+              "id": "gw",
+              "label": "Gateways",
+              "detail": "Authenticate, validate schema, time and dimensions, apply quotas and append durably.",
+              "group": "in"
+            },
+            {
+              "id": "log",
+              "label": "Partitioned log",
+              "detail": "Durable ack means accepted; results are eventually consistent up to a published watermark.",
+              "group": "in"
+            },
+            {
+              "id": "proc",
+              "label": "Stream processors",
+              "detail": "Dedupe by (tenant, event id), update every applicable window, checkpoint offsets, state and sink progress together.",
+              "group": "compute"
+            },
+            {
+              "id": "olap",
+              "label": "Real-time cubes",
+              "detail": "Upsert only when the incoming revision is newer.",
+              "group": "store"
+            },
+            {
+              "id": "raw",
+              "label": "Raw archive",
+              "detail": "Replayable truth; batch correction recomputes from it and publishes a higher revision.",
+              "group": "store"
+            },
+            {
+              "id": "query",
+              "label": "Semantic query layer",
+              "detail": "Splits finalized history and the mutable recent region, merges compatible states, reports watermark and completeness.",
+              "group": "serve"
+            },
+            {
+              "id": "ui",
+              "label": "Dashboard",
+              "detail": "One subscription per dashboard; revision hints trigger refetch of affected panels.",
+              "group": "serve"
+            }
+          ],
+          "edges": [
+            [
+              "gw",
+              "log"
+            ],
+            [
+              "log",
+              "proc"
+            ],
+            [
+              "proc",
+              "olap"
+            ],
+            [
+              "log",
+              "raw"
+            ],
+            [
+              "raw",
+              "olap",
+              "batch correction"
+            ],
+            [
+              "olap",
+              "query"
+            ],
+            [
+              "query",
+              "ui"
+            ]
+          ]
+        },
+        {
+          "t": "compare",
+          "title": "Pre-aggregated cubes versus raw scans",
+          "columns": [
+            "Pre-aggregated cubes",
+            "Raw scans"
+          ],
+          "rows": [
+            {
+              "label": "Query cost",
+              "cells": [
+                "Fast and cheap: merges small aggregate states",
+                "Expensive; budgets on rows, bytes and time are needed"
+              ]
+            },
+            {
+              "label": "Flexibility",
+              "cells": [
+                "Dimensions fixed early; metric definitions allow only declared groupings",
+                "Any dimension combination, at higher latency"
+              ]
+            },
+            {
+              "label": "Where it fits",
+              "cells": [
+                "Common dashboard panels",
+                "Bounded fallback and drill-down, protected separately"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "reveal",
+          "prompt": "Why can't you average per-partition averages or per-partition p95s to get the global value?",
+          "hint": "What information does an average throw away?",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "An average discards its weight: three values averaging 20 and one value of 100 average to 40 overall, not 60. The note derives averages from merged `sum` and `count`, and percentiles from **merged sketches**, never from averaged percentiles. Distinct counts likewise use mergeable sketches (HLL in the note) because exact distinct sets are unbounded."
+            }
+          ]
+        },
+        {
+          "t": "md",
+          "text": "**Query rules.** The semantic layer resolves one metric version per time segment, rejects excessive scans, splits finalized history from the mutable recent region without overlapping boundaries, and merges only compatible states. Cache keys include tenant, normalized query, metric versions, interval, resolution and cube generations; mutable-window entries are short-lived or invalidated by revision."
+        }
+      ]
+    },
+    {
+      "id": "recommendations",
+      "kind": "how",
+      "title": "Recommendations: bounded candidates, features and hard policy",
+      "level": "advanced",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "A request fans out concurrently to several **candidate sources** (collaborative ANN, content-similar, recent continuation, followed entities, regional trending, editorial), each with its own timeout, cap and circuit breaker. Results are merged, deduplicated and pre-ranked to about 200, fresh features are batch-fetched, a pinned model scores them, then **current hard policy** and constrained selection pick the final list."
+        },
+        {
+          "t": "diagram",
+          "title": "Serving funnel",
+          "direction": "LR",
+          "nodes": [
+            {
+              "id": "src",
+              "label": "Candidate sources",
+              "detail": "Six concurrent sources under individual budgets; scores are calibrated before they are compared.",
+              "group": "recall"
+            },
+            {
+              "id": "merge",
+              "label": "Merge and pre-rank",
+              "detail": "Dedupe IDs, drop excluded and cheaply ineligible items, keep about 200 of roughly 1,000.",
+              "group": "recall"
+            },
+            {
+              "id": "feat",
+              "label": "Feature join",
+              "detail": "Batch multiget; missing or stale features get declared defaults plus a missingness indicator.",
+              "group": "rank"
+            },
+            {
+              "id": "rank",
+              "label": "Ranker",
+              "detail": "Pinned model computes a calibrated utility.",
+              "group": "rank"
+            },
+            {
+              "id": "policy",
+              "label": "Hard policy",
+              "detail": "Safety, block, entitlement, age/region and availability rules; never model weights.",
+              "group": "rules"
+            },
+            {
+              "id": "select",
+              "label": "Diversity selection",
+              "detail": "Constrained selection: per-creator limits, category diversity, freshness floor, exploration slots.",
+              "group": "rules"
+            },
+            {
+              "id": "log",
+              "label": "Exposure log",
+              "detail": "Exact ordered result with request, model and experiment versions, written before returning the token.",
+              "group": "learn"
+            }
+          ],
+          "edges": [
+            [
+              "src",
+              "merge"
+            ],
+            [
+              "merge",
+              "feat"
+            ],
+            [
+              "feat",
+              "rank"
+            ],
+            [
+              "rank",
+              "policy"
+            ],
+            [
+              "policy",
+              "select"
+            ],
+            [
+              "select",
+              "log"
+            ]
+          ],
+          "caption": "Roughly 1,000 raw candidates, 200 pre-ranked, 20 returned, as in the note."
+        },
+        {
+          "t": "md",
+          "text": "**Learning loop.** The service logs what was actually served, not merely generated. Outcomes join only to items that were exposed, within attribution windows, with point-in-time feature values so training never sees the future. Negative examples come from exposed-but-not-acted items rather than arbitrary catalog items."
+        },
+        {
+          "t": "reveal",
+          "prompt": "Why must a blocked item be removed after scoring by a filter, instead of giving it a very low model weight?",
+          "hint": "What if the weights are wrong or stale?",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "A weight can be outweighed, miscalibrated or stale, and the model may not see fresh state. The note makes hard safety, block, entitlement, age/region, availability and already-consumed rules **filters applied after scoring on sufficiently fresh state**, and fails closed for an item whose eligibility is uncertain."
+            }
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "tip",
+          "title": "The fallback ladder",
+          "text": "Full personalized, then fewer sources, then a lightweight model, then contextual popular and diverse, then a curated safe list. Hard policy is met at every rung, and a safe fallback must be available within 20 ms."
+        }
+      ]
+    },
+    {
+      "id": "coordination",
+      "kind": "how",
+      "title": "Coordination primitives: pending states, leases and revisions",
+      "level": "advanced",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Four small notes keep returning the same trick: move through **explicit states**, advance them with a conditional update, and hand out a **fence** so slow or stale actors cannot act on old assumptions."
+        },
+        {
+          "t": "compare",
+          "title": "The same toolbox in four notes",
+          "columns": [
+            "Paste service",
+            "Photo pipeline",
+            "Service discovery",
+            "Task scheduler"
+          ],
+          "rows": [
+            {
+              "label": "Explicit states",
+              "cells": [
+                "PENDING, then ACTIVE or BLOCKED",
+                "UPLOADING through READY, REJECTED, DELETED",
+                "Instance with lease, health, revision",
+                "READY, LEASED, SUCCEEDED, RETRY_WAIT, FAILED"
+              ]
+            },
+            {
+              "label": "Fence or version",
+              "cells": [
+                "Versioned compare-and-set on status",
+                "Generation checks on every job and finalizer",
+                "Lease epoch; gap-free revision sequence",
+                "Lease epoch on every completion"
+              ]
+            },
+            {
+              "label": "Idempotence or recovery key",
+              "cells": [
+                "Idempotency-Key plus request hash",
+                "Immutable generation-scoped object keys",
+                "Checksummed snapshot replaces a broken delta stream",
+                "execution_id = hash(schedule_id, occurrence_at)"
+              ]
+            },
+            {
+              "label": "Repair loop",
+              "cells": [
+                "Reconcile PENDING, orphans and deleted blobs",
+                "Sweeper for UPLOADED state; orphan reconciler",
+                "Expiry with grace; relay resync",
+                "Reconciler for missed runs and stuck executions"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "diagram",
+          "title": "Service discovery data path",
+          "direction": "LR",
+          "nodes": [
+            {
+              "id": "agent",
+              "label": "Instance agent",
+              "detail": "Registers with workload identity and renews at about one third of the TTL with jitter.",
+              "group": "edge"
+            },
+            {
+              "id": "quorum",
+              "label": "Registry quorum",
+              "detail": "Consensus-backed authority; assigns monotonic revisions and lease epochs.",
+              "group": "core"
+            },
+            {
+              "id": "relay",
+              "label": "Regional relay",
+              "detail": "Stateless; holds one snapshot per service and fans out ordered deltas.",
+              "group": "core"
+            },
+            {
+              "id": "sdk",
+              "label": "Client SDK cache",
+              "detail": "Atomically swaps an immutable endpoint set; persists last-known-good.",
+              "group": "client"
+            },
+            {
+              "id": "probe",
+              "label": "Health probes",
+              "detail": "Independent observers; lease freshness alone does not prove the app can serve.",
+              "group": "edge"
+            }
+          ],
+          "edges": [
+            [
+              "agent",
+              "quorum",
+              "register, renew"
+            ],
+            [
+              "probe",
+              "quorum"
+            ],
+            [
+              "quorum",
+              "relay",
+              "change log"
+            ],
+            [
+              "relay",
+              "sdk",
+              "snapshot, deltas"
+            ]
+          ]
+        },
+        {
+          "t": "reveal",
+          "prompt": "A client holds endpoints at revision 10 and receives a delta labelled revision 12. What should it do?",
+          "hint": "It cannot know what revision 11 said.",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "Request a full snapshot. The note applies a delta only if its revision is exactly `lastRevision + 1`; otherwise it asks the relay for a snapshot, checks the checksum, and atomically swaps the whole endpoint set. If history was compacted the relay itself answers `SNAPSHOT_REQUIRED`."
+            }
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "title": "A subtle consistency check",
+          "text": "The discovery note counts 30-second heartbeats and renews at roughly one third of the TTL, which implies a TTL near 90 s. Its target is no stale instance advertised beyond 60 s. Lease expiry alone would therefore exceed 60 s in the worst case; the note's independent probes and hysteresis are what must close that gap. This is derived arithmetic from the note's own numbers, not a statement the note makes."
+        }
+      ]
+    },
+    {
+      "id": "code",
+      "kind": "code",
+      "title": "Runnable sketches",
+      "level": "advanced",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "These sketches model rules described in the notes; they are not code from the repo. Each asserts the property it shows and uses only the standard library."
+        },
+        {
+          "t": "md",
+          "text": "**1. Event-time windows with a watermark.** Includes a late update inside allowed lateness and a record that goes to the side output."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "def tumbling(t, size):\n    start = (t // size) * size\n    return [(start, start + size)]                       # half-open [start, end)\n\ndef sliding(t, size, slide):\n    last = (t // slide) * slide\n    return sorted((s, s + size) for s in range(last, t - size, -slide) if s >= 0)\n\nassert tumbling(12, 10) == [(10, 20)]\nassert sliding(12, 10, 5) == [(5, 15), (10, 20)]          # one event lands in two windows\n\nclass WindowSum:\n    \"\"\"Event-time tumbling sums with a watermark, allowed lateness and a late side output.\"\"\"\n    def __init__(self, size, out_of_orderness, allowed_lateness):\n        self.size, self.ooo, self.lateness = size, out_of_orderness, allowed_lateness\n        self.max_t, self.sums, self.fired, self.results, self.side = None, {}, set(), {}, []\n\n    def watermark(self):\n        return None if self.max_t is None else self.max_t - self.ooo\n\n    def on_event(self, t, key, value):\n        self.max_t = t if self.max_t is None else max(self.max_t, t)\n        wm = self.watermark()\n        (w,) = tumbling(t, self.size)\n        if wm >= w[1] + self.lateness:                   # window state already cleaned up\n            self.side.append((t, key, value))\n            return\n        self.sums[(key, w)] = self.sums.get((key, w), 0) + value\n        if (key, w) in self.fired:                       # late but within allowed lateness: UPDATE\n            self.results[(key, w)] = (self.sums[(key, w)], self.results[(key, w)][1] + 1)\n        for (k, win) in sorted(self.sums):               # fire windows the watermark has passed\n            if wm >= win[1] and (k, win) not in self.fired:\n                self.fired.add((k, win))\n                self.results[(k, win)] = (self.sums[(k, win)], 1)   # (value, revision)\n        for (k, win) in list(self.sums):                 # cleanup timer: drop old state\n            if wm >= win[1] + self.lateness:\n                del self.sums[(k, win)]\n\nagg = WindowSum(size=10, out_of_orderness=5, allowed_lateness=10)\nfor ev in [(3, \"a\", 1), (8, \"a\", 1), (16, \"a\", 1), (7, \"a\", 1), (25, \"a\", 1), (2, \"a\", 1)]:\n    agg.on_event(*ev)\n\nprint(agg.results, agg.side)\nassert agg.results[(\"a\", (0, 10))] == (3, 2)             # fired at 2, corrected to 3 by the late event\nassert agg.results[(\"a\", (10, 20))] == (1, 1)\nassert (\"a\", (20, 30)) not in agg.results                # watermark has not reached its end yet\nassert agg.side == [(2, \"a\", 1)]                         # too late: after cleanup, goes to side output\n"
+        },
+        {
+          "t": "md",
+          "text": "**2. Replay after a crash.** An incrementing sink double counts; absolute values with a revision do not."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "EVENTS = [(\"a\", 1), (\"b\", 2), (\"a\", 3), (\"a\", 4), (\"b\", 5), (\"a\", 6)]\n\ndef run(sink_kind, crash_after, ckpt_every=3):\n    state, offset, ckpt, store, crashed = {}, 0, ({}, 0), {}, False\n    while offset < len(EVENTS):\n        key, amount = EVENTS[offset]\n        state[key] = state.get(key, 0) + amount\n        if sink_kind == \"increment\":\n            store[key] = store.get(key, 0) + amount       # not idempotent: += on every attempt\n        else:                                             # absolute value + revision (= source offset)\n            if store.get(key, (0, -1))[1] < offset:\n                store[key] = (state[key], offset)\n        offset += 1\n        if offset % ckpt_every == 0:\n            ckpt = (dict(state), offset)                  # state and source offset saved together\n        if not crashed and offset == crash_after:\n            crashed = True\n            state, offset = dict(ckpt[0]), ckpt[1]        # crash: restore the last checkpoint, replay\n    return store\n\ntruth = {\"a\": 14, \"b\": 7}\ninc = run(\"increment\", crash_after=5)\nups = run(\"upsert\", crash_after=5)\nprint(\"increment sink:\", inc, \"| revisioned upsert sink:\", ups)\nassert inc == {\"a\": 18, \"b\": 12}                          # replayed events were counted twice\nassert {k: v[0] for k, v in ups.items()} == truth         # same values after replay\nassert run(\"upsert\", crash_after=99) == ups               # and identical to a run with no crash\n"
+        },
+        {
+          "t": "md",
+          "text": "**3. Mergeable aggregates.** Count, sum, min and max merge exactly. A bucket histogram stands in for a quantile sketch, and a k-minimum-values sketch stands in for HLL (the note names HLL; this is a simpler mergeable sketch, not HLL)."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import hashlib\n\ndef summarize(values):\n    return {\"count\": len(values), \"sum\": sum(values), \"min\": min(values), \"max\": max(values)}\n\ndef merge(a, b):\n    return {\"count\": a[\"count\"] + b[\"count\"], \"sum\": a[\"sum\"] + b[\"sum\"],\n            \"min\": min(a[\"min\"], b[\"min\"]), \"max\": max(a[\"max\"], b[\"max\"])}\n\np1, p2 = [10, 20, 30], [100]\nm = merge(summarize(p1), summarize(p2))\navg = m[\"sum\"] / m[\"count\"]                               # derive the average from sum and count\nnaive = (sum(p1) / len(p1) + sum(p2) / len(p2)) / 2        # average of averages\nassert avg == 40 and naive == 60 and m[\"max\"] == 100\n\n# A fixed-bucket histogram is the simplest mergeable quantile summary: buckets just add up.\nBOUNDS = [10, 20, 50, 100, 1000]\ndef histogram(values):\n    h = [0] * len(BOUNDS)\n    for v in values:\n        h[next(i for i, b in enumerate(BOUNDS) if v <= b)] += 1\n    return h\ndef quantile_bucket(h, q):\n    need, seen = q * sum(h), 0\n    for i, c in enumerate(h):\n        seen += c\n        if seen >= need:\n            return BOUNDS[i]                              # upper bound of the bucket holding the quantile\na = histogram([5, 8, 12, 15, 18, 19])                     # partition A: all small values\nb = histogram([200, 300, 400, 500])\nmerged = [x + y for x, y in zip(a, b)]\nassert quantile_bucket(merged, 0.5) == 20 and quantile_bucket(a, 0.5) == 20 and quantile_bucket(b, 0.5) == 1000\nassert quantile_bucket(merged, 0.9) == 1000\nassert (quantile_bucket(a, 0.5) + quantile_bucket(b, 0.5)) / 2 != quantile_bucket(merged, 0.5)  # never average percentiles\n\n# Distinct counts: a k-minimum-values sketch (a simple stand-in for HLL) also merges.\ndef h01(x):\n    return int(hashlib.sha256(str(x).encode()).hexdigest(), 16) / 2 ** 256\nK = 64\ndef kmv(ids):\n    return sorted({h01(i) for i in ids})[:K]\ndef kmv_merge(x, y):\n    return sorted(set(x) | set(y))[:K]\ndef estimate(s):\n    return len(s) if len(s) < K else (K - 1) / s[-1]\n\neast, west = range(0, 1000), range(600, 1600)             # 1,600 distinct ids, 400 seen in both\ncombined = kmv_merge(kmv(east), kmv(west))\nassert combined == kmv(range(0, 1600))                    # merging sketches equals sketching the union\nerr = abs(estimate(combined) - 1600) / 1600\nprint(round(estimate(combined)), round(err, 3))\nassert err < 0.2                                          # approximate, with a bounded error\n"
+        },
+        {
+          "t": "md",
+          "text": "**4. Item-item collaborative filtering.** Cosine similarity on a tiny matrix, with the blocked item removed after scoring."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "from math import sqrt\n\n# Who interacted with which item (implicit feedback).\nlikes = {\"u1\": {\"A\", \"B\", \"E\"}, \"u2\": {\"A\", \"B\", \"C\", \"E\"}, \"u3\": {\"B\", \"C\", \"D\"}, \"u4\": {\"C\", \"D\"}}\nitems = sorted({i for s in likes.values() for i in s})\n\ndef users_of(item):\n    return {u for u, s in likes.items() if item in s}\n\ndef cosine(i, j):\n    a, b = users_of(i), users_of(j)\n    return len(a & b) / (sqrt(len(a)) * sqrt(len(b)))\n\ndef recommend(history, blocked, limit):\n    scores = {i: sum(cosine(i, h) for h in history) for i in items if i not in history}   # candidates + score\n    ranked = sorted(scores, key=lambda i: (-scores[i], i))\n    return ranked, [i for i in ranked if i not in blocked][:limit]                         # hard policy AFTER scoring\n\nranked, served = recommend(history={\"A\"}, blocked={\"E\"}, limit=2)\nprint([(i, round(cosine(\"A\", i), 3)) for i in ranked], served)\nassert ranked[0] == \"E\"                  # the model alone would put the blocked item first\nassert served == [\"B\", \"C\"]              # the hard filter removes it; it is not a model weight\nassert abs(cosine(\"A\", \"B\") - 2 / sqrt(2 * 3)) < 1e-12\nassert cosine(\"A\", \"D\") == 0.0           # no shared users, no evidence\n"
+        },
+        {
+          "t": "md",
+          "text": "**5. Leased executions with fencing.** Deterministic execution IDs, lease expiry, a fenced old worker and an idempotent handler: at-least-once delivery, one business effect."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import hashlib\n\nclass Scheduler:\n    TTL = 10\n    def __init__(self):\n        self.execs = {}\n\n    def materialize(self, schedule_id, occurrence_at):\n        eid = hashlib.sha256(f\"{schedule_id}:{occurrence_at}\".encode()).hexdigest()[:12]\n        self.execs.setdefault(eid, {\"state\": \"READY\", \"epoch\": 0, \"owner\": None, \"expires\": 0})\n        return eid                                        # deterministic ID: re-materializing is a no-op\n\n    def lease(self, eid, worker, now):\n        e = self.execs[eid]\n        if e[\"state\"] == \"READY\" or (e[\"state\"] == \"LEASED\" and e[\"expires\"] <= now):\n            e.update(state=\"LEASED\", epoch=e[\"epoch\"] + 1, owner=worker, expires=now + self.TTL)\n            return e[\"epoch\"]\n        return None\n\n    def heartbeat(self, eid, epoch, now):\n        e = self.execs[eid]\n        if e[\"state\"] == \"LEASED\" and e[\"epoch\"] == epoch and e[\"expires\"] > now:\n            e[\"expires\"] = now + self.TTL\n            return True\n        return False\n\n    def complete(self, eid, epoch):\n        e = self.execs[eid]\n        if e[\"state\"] == \"LEASED\" and e[\"epoch\"] == epoch:   # a fenced (old) epoch is rejected\n            e[\"state\"] = \"SUCCEEDED\"\n            return True\n        return False\n\napplied, invocations = set(), []\ndef handler(eid):                                         # idempotent business effect keyed by execution ID\n    invocations.append(eid)\n    applied.add(eid)\n\ns = Scheduler()\neid = s.materialize(\"daily-report\", 1000)\nassert s.materialize(\"daily-report\", 1000) == eid and len(s.execs) == 1\n\ne1 = s.lease(eid, \"w1\", now=0)\nhandler(eid)                                              # w1 performs the effect, then stalls (no heartbeat)\nassert s.heartbeat(eid, e1, now=5) is True\ne2 = s.lease(eid, \"w2\", now=16)                           # lease expired at 15, so w2 takes over\nassert (e1, e2) == (1, 2)\nhandler(eid)                                              # redelivery runs the handler again\nassert s.complete(eid, e1) is False                       # slow w1 wakes up: fenced out\nassert s.complete(eid, e2) is True\n\nassert len(invocations) == 2 and applied == {eid}         # at-least-once delivery, one business effect\n\ndef next_occurrence(prev_intended, interval):\n    return prev_intended + interval                       # from the intended time, not from completion\nassert next_occurrence(1000, 60) == 1060                  # a late run does not shift the schedule\nprint(s.execs[eid], invocations)\n"
+        }
+      ]
+    },
+    {
+      "id": "advanced",
+      "kind": "advanced",
+      "title": "Advanced: scaling state and skew",
+      "level": "advanced",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "compare",
+          "title": "Aligned versus unaligned checkpoints",
+          "columns": [
+            "Aligned",
+            "Unaligned"
+          ],
+          "rows": [
+            {
+              "label": "Mechanism",
+              "cells": [
+                "Block each input until its barrier arrives, snapshot once all inputs align",
+                "Record in-flight channel buffers, forward the barrier immediately, snapshot state"
+              ]
+            },
+            {
+              "label": "Strength",
+              "cells": [
+                "Smaller snapshots and simpler recovery",
+                "Shorter checkpoint duration under backpressure"
+              ]
+            },
+            {
+              "label": "Cost",
+              "cells": [
+                "Alignment buffers can grow huge under skew or backpressure",
+                "Larger snapshots and more complex deterministic channel-state restore"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "md",
+          "text": "Unaligned mode does not fix a permanently undersized job; autoscaling and backpressure remediation are still needed. An adaptive mode switches based on alignment time and bytes."
+        },
+        {
+          "t": "expand",
+          "title": "Key groups, rescaling and hot keys",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "A key hashes to a fixed key group, `positiveHash(key) % maxParallelism`, and a subtask owns a contiguous range: `floor(keyGroup * parallelism / maxParallelism)`. Fixed max parallelism lets rescaling reassign key groups without rehashing keys.\n\nA hot key stays one key however many subtasks you add. The note uses two-stage combinable pre-aggregation with salted partial keys, then a final merge, which preserves semantics for mergeable aggregates."
+            },
+            {
+              "t": "code",
+              "lang": "python",
+              "code": "import hashlib\n\nMAX_PARALLELISM = 128\n\ndef key_group(key):\n    return int(hashlib.sha256(key.encode()).hexdigest(), 16) % MAX_PARALLELISM\n\ndef subtask(group, parallelism):\n    return group * parallelism // MAX_PARALLELISM         # contiguous key-group ranges per subtask\n\nkeys = [f\"user-{i}\" for i in range(500)]\ngroups = {k: key_group(k) for k in keys}\nfor p in (4, 6):                                          # rescale from 4 to 6 subtasks\n    sizes = [sum(1 for g in range(MAX_PARALLELISM) if subtask(g, p) == s) for s in range(p)]\n    assert max(sizes) - min(sizes) <= 1                   # balanced ranges\nassert groups == {k: key_group(k) for k in keys}          # keys never rehash; only ranges move\nmoved = sum(1 for g in range(MAX_PARALLELISM) if subtask(g, 4) != subtask(g, 6))\nprint(\"key groups that change owner:\", moved, \"of\", MAX_PARALLELISM)\n\n# Hot key: two-stage aggregation with a salt keeps the answer and spreads the load.\nevents = [\"hot\"] * 1000 + [f\"k{i}\" for i in range(10)]\ndef load(keys_fn):\n    per = {}\n    for i, k in enumerate(events):\n        sub = subtask(key_group(keys_fn(i, k)), 4)\n        per[sub] = per.get(sub, 0) + 1\n    return max(per.values())\nplain = load(lambda i, k: k)\nsalted = load(lambda i, k: f\"{k}#{i % 4}\" if k == \"hot\" else k)\nassert plain >= 1000 and salted < plain                   # all 1,000 hot events hit one task before\npartials = {}\nfor i, k in enumerate(events):\n    pk = (k, i % 4) if k == \"hot\" else (k, 0)\n    partials[pk] = partials.get(pk, 0) + 1                # stage 1: partial counts\nfinal = {}\nfor (k, _salt), c in partials.items():\n    final[k] = final.get(k, 0) + c                        # stage 2: merge partials per real key\nassert final[\"hot\"] == 1000 and sum(final.values()) == len(events)\nprint(\"max load per subtask: plain\", plain, \"salted\", salted)\n"
+            }
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "Incremental checkpoints and local recovery",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "With 10 TB of keyed state and 60-second checkpoints, full snapshots are infeasible. Incremental checkpoints reference immutable SSTables already uploaded and add only new files; shared-file reference counting prevents premature deletion. Local recovery keeps previous checkpoint files on the worker or a nearby replica so terabytes need not be downloaded, while the object store stays the durable source."
+            }
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "Interval joins and state budgets",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "An interval join buffers both sides until the opposite watermark proves no more matches within the bounds, then cleans up with event-time timers. Outer joins delay unmatched output until the watermark proves absence. An unbounded join without a time bound or TTL is rejected or needs an explicit state budget."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "best-practices",
+      "kind": "best-practices",
+      "title": "Checklist from the seven designs",
+      "level": "intermediate",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "- Say what a result's finality depends on (a watermark) and show it to the reader.\n- Prefer absolute, revisioned writes or transactional commits to increments.\n- Dedupe on a stable identity such as `(tenant, event_id)` and keep dedupe state past lateness plus retry horizon.\n- Merge sums, counts and sketches; never average averages or percentiles.\n- Keep hard policy out of model weights and fail closed on uncertainty.\n- Give every lease or generation an epoch and check it on completion.\n- Pair at-least-once delivery with idempotent handlers keyed by execution or event ID.\n- Build the repair loop (reconciler, replay, sweeper) as a correctness component."
+        }
+      ]
+    },
+    {
+      "id": "mistakes",
+      "kind": "mistakes",
+      "title": "Common mistakes in short",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The interactive list expands these: expecting exactly-once to cover external side effects, averaging averages, encoding hard rules as model weights, using increment writes in replayed sinks, and treating a fresh lease as proof the application is healthy."
+        }
+      ]
+    },
+    {
+      "id": "related",
+      "kind": "related",
+      "title": "Where to go next",
+      "level": "intermediate",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Continue with the observability platforms lesson for metrics pipelines that reuse these ideas, the services and events lesson for outbox and saga patterns, and the scalability and caching lesson for the cache and partitioning choices used here. For delivery, fleet and warehouse designs built on the same fences, see the companion lesson in this series."
+        }
+      ]
+    }
+  ],
+  "mistakes": [
+    {
+      "id": "m1",
+      "title": "Expecting exactly-once to cover external side effects",
+      "wrong": "With exactly-once enabled, a UDF that calls an HTTP API or sends email runs once per event.",
+      "why": "The guarantee covers managed state and a compatible transactional or idempotent sink. After a restore, events replay and external calls repeat.",
+      "fix": "Route effects through an idempotent or transactional sink, or accept at-least-once and key the effect by an event or execution ID."
+    },
+    {
+      "id": "m2",
+      "title": "Averaging averages and percentiles",
+      "wrong": "Compute each partition's mean or p95 and average them.",
+      "why": "Averages lose their weights and percentiles are not additive, so the result is simply wrong for uneven partitions.",
+      "fix": "Merge sum and count, then divide; merge quantile sketches or histograms, then read the quantile."
+    },
+    {
+      "id": "m3",
+      "title": "Encoding hard rules as model weights",
+      "wrong": "Give blocked or ineligible items a very low score and let the ranker handle it.",
+      "why": "Weights can be outvoted, miscalibrated or stale, and eligibility can change after the artifact was built.",
+      "fix": "Filter on current hard policy after scoring, fail closed when state is uncertain, and keep the model for relevance."
+    },
+    {
+      "id": "m4",
+      "title": "Increment writes in a sink that replays",
+      "wrong": "total += amount in the output store is fine because the stream is reliable.",
+      "why": "After a restore the source replays since the last checkpoint, so increments applied before the crash are applied again.",
+      "fix": "Write absolute values with a monotonic revision, dedupe by event ID, or commit transactionally on checkpoint completion."
+    },
+    {
+      "id": "m5",
+      "title": "Treating a fresh lease as proof the service is healthy",
+      "wrong": "If the instance renews its lease, the registry can advertise it as healthy.",
+      "why": "A renewal shows the agent reaches the registry, not that the application can serve traffic.",
+      "fix": "Combine readiness, independent active probes, passive request outcomes and lease expiry, with hysteresis against flapping."
+    }
+  ],
+  "quiz": [
+    {
+      "id": "q1",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "What does a watermark assert in the stream-processing note?",
+      "options": [
+        "Every event up to that time has definitely arrived",
+        "No normal event with a timestamp at or before it is expected; it is a policy, not a fact",
+        "The processing time at which the job last restarted",
+        "The position of the latest checkpoint barrier"
+      ],
+      "answer": 1,
+      "explain": "The note says a watermark asserts that no normal event with timestamp <= watermark is expected, and calls it a policy, not a fact; later events follow the allowed-lateness policy.",
+      "wrong": {
+        "0": "That would be a guarantee; late events still happen, which is why lateness policy exists.",
+        "2": "Watermarks are about event time, not job restarts.",
+        "3": "Barriers and watermarks are separate mechanisms."
+      },
+      "hint": "Late events can still arrive."
+    },
+    {
+      "id": "q2",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "With exactly-once checkpointing enabled, an HTTP call made inside a user function is guaranteed to execute once per input event.",
+      "answer": false,
+      "explain": "The note states exactly-once does not make arbitrary HTTP, email or database effects exactly once; replay after recovery repeats them unless they go through an idempotent or transactional sink.",
+      "hint": "What gets replayed after a restore?"
+    },
+    {
+      "id": "q3",
+      "type": "mcq",
+      "kind": "debug",
+      "difficulty": 2,
+      "prompt": "This code merges partition results into a global average. What is wrong?",
+      "code": {
+        "lang": "python",
+        "code": "def merge_avg(parts):\n    # parts: list of (average, count)\n    return sum(a for a, _ in parts) / len(parts)"
+      },
+      "options": [
+        "It should use the maximum of the averages",
+        "It divides by the wrong number of decimals",
+        "It ignores each partition's count, so unequal partitions are weighted equally",
+        "Nothing; averages are mergeable by simple mean"
+      ],
+      "answer": 2,
+      "explain": "Averages must be derived from merged sum and count. The note derives averages from totals and percentiles from merged sketches, never from averaged values.",
+      "wrong": {
+        "1": "This is a weighting problem, not precision.",
+        "0": "Maximum of averages is not an average either.",
+        "3": "A mean of means is correct only if all partitions have equal counts."
+      },
+      "hint": "Three values averaging 20 and one value of 100: what is the overall average?"
+    },
+    {
+      "id": "q4",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "Adding more parallel subtasks fixes a hot key when all the traffic belongs to a single key.",
+      "answer": false,
+      "explain": "A single key stays in one key group on one subtask. The note uses two-stage combinable pre-aggregation with salted partial keys and a final merge, or domain subkeys.",
+      "hint": "How many subtasks can one key map to?"
+    },
+    {
+      "id": "q5",
+      "type": "multi",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "Which of these are hard rules applied as filters after scoring in the recommendation design? (Select all that apply.)",
+      "options": [
+        "Safety rules and block lists",
+        "Age and region restrictions",
+        "The predicted probability of a meaningful action",
+        "Item availability and entitlement"
+      ],
+      "answer": [
+        0,
+        1,
+        3
+      ],
+      "explain": "The note lists safety, block, entitlement, age/region, availability and already-consumed rules as filters after scoring. The predicted action probability is a model output used to rank.",
+      "wrong": {
+        "2": "That is the model's relevance signal, not a hard rule."
+      },
+      "hint": "Which option is something the model produces?"
+    },
+    {
+      "id": "q6",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 3,
+      "prompt": "A processor crashes after writing results to a sink that does total += amount, before its next checkpoint completes. After restore it replays from the last checkpoint. Which change makes the output correct?",
+      "options": [
+        "Disable dedupe state to save memory",
+        "Increase the checkpoint interval so replays are rarer",
+        "Switch the job from event time to processing time",
+        "Write absolute values with a monotonic revision (or dedupe by event ID), or commit transactionally when the checkpoint completes"
+      ],
+      "answer": 3,
+      "explain": "Replay repeats events since the checkpoint, so increments double count. Revisioned absolute upserts or two-phase commit make the replay harmless.",
+      "wrong": {
+        "1": "A longer interval replays more events, not fewer.",
+        "2": "The time domain does not affect idempotence of the sink.",
+        "0": "Removing dedupe makes duplicates worse."
+      },
+      "hint": "What makes a write safe to repeat?"
+    },
+    {
+      "id": "q7",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "What delivery guarantee does the distributed task scheduler note promise?",
+      "options": [
+        "At-least-once execution; idempotency keyed by execution ID makes the business effect happen once where the handler supports it",
+        "Exactly-once execution across crashes and external service failures",
+        "At-most-once execution to avoid duplicates",
+        "Best-effort with no missed-run detection"
+      ],
+      "answer": 0,
+      "explain": "The note says exactly-once across process and external failure is not promised; at-least-once dispatch with idempotent effects is simpler and recoverable, and reconciliation prevents silently missed runs.",
+      "wrong": {
+        "1": "The note explicitly does not promise this.",
+        "2": "At-most-once would drop runs on a crash, contradicting 'no silent missed runs'.",
+        "3": "Reconciliation is called a correctness component, not optional."
+      },
+      "hint": "The key trade-off line in the brief."
+    },
+    {
+      "id": "q8",
+      "type": "short",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "What counter, incremented on each lease grant, prevents a slow old worker from completing an execution after another worker took over?",
+      "accept": [
+        "epoch",
+        "fencing token"
+      ],
+      "modelAnswer": "The lease epoch (a fencing token). Completion is accepted only if it carries the current epoch.",
+      "explain": "The scheduler note's executions.completeIfLease(id, epoch) rejects a stale epoch after reassignment.",
+      "hint": "The same word is used for the fleet and warehouse designs."
+    },
+    {
+      "id": "q9",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 3,
+      "prompt": "The analytics dashboard ingests 1 million 500-byte events per second. How much raw input arrives per day before replication or compression?",
+      "options": [
+        "4.32 TB",
+        "432 TB",
+        "43.2 TB",
+        "21.6 TB"
+      ],
+      "answer": 2,
+      "explain": "1,000,000 x 500 B = 500 MB/s; times 86,400 s = 43.2 TB.",
+      "wrong": {
+        "0": "That is ten times too small.",
+        "1": "That is ten times too large.",
+        "3": "21.6 TB corresponds to 250-byte events."
+      },
+      "hint": "First convert to MB/s."
+    },
+    {
+      "id": "q10",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 3,
+      "prompt": "A discovery client last applied revision 10 and now receives a delta labelled revision 12. What does the note's client logic do?",
+      "options": [
+        "Apply the delta anyway",
+        "Request a full verified snapshot and atomically swap it in",
+        "Ignore the delta and wait for revision 11",
+        "Drop all cached endpoints and fail requests"
+      ],
+      "answer": 1,
+      "explain": "A delta is applied only if its revision is lastRevision + 1; otherwise the client requests a full snapshot, validates the checksum and swaps atomically. Cached endpoints keep serving meanwhile.",
+      "wrong": {
+        "0": "That could skip an endpoint removal in revision 11.",
+        "2": "Revision 11 may never arrive; waiting leaves the cache stale indefinitely.",
+        "3": "Stale but known endpoints are safer than an empty result."
+      },
+      "hint": "A gap means missing information."
+    },
+    {
+      "id": "q11",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "Why does the photo pipeline use generation-scoped immutable object keys such as photos/{id}/{generation}/medium.webp?",
+      "options": [
+        "Cached bytes are never overwritten, and generation checks stop an old retry from publishing after reprocessing or deletion",
+        "It lets the CDN skip authorization",
+        "It saves storage by deduplicating variants",
+        "It guarantees uploads finish in under 30 seconds"
+      ],
+      "answer": 0,
+      "explain": "The note says never overwrite cached bytes in place, and conditional generation checks prevent an old retry from publishing stale bytes.",
+      "wrong": {
+        "1": "Private content still needs authorization and signed access.",
+        "2": "Immutability is about caching and safety, not dedup.",
+        "3": "Latency targets are unrelated to key naming."
+      },
+      "hint": "What would happen to cached bytes if the key stayed the same?"
+    },
+    {
+      "id": "q12",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 2,
+      "prompt": "The service registry loses quorum. What should clients and relays do according to the note?",
+      "options": [
+        "Reject all requests until quorum returns",
+        "Return an empty endpoint list to be safe",
+        "Elect a client as a temporary registry",
+        "Keep serving last-known-good endpoints, labelled stale, while writes pause"
+      ],
+      "answer": 3,
+      "explain": "The note: authoritative writes stop, and relays and clients serve stale-labelled last-known-good endpoints; stale but known endpoints are safer than an empty result.",
+      "wrong": {
+        "1": "Empty results cause an outage the cache can avoid.",
+        "2": "Clients are not part of the consensus group and could split-brain the registry.",
+        "0": "Rejecting everything turns a control-plane failure into a data-plane outage."
+      },
+      "hint": "Which is safer: stale endpoints or none?"
+    },
+    {
+      "id": "q13",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "Every lease renewal in the service registry is published to all watchers as a change event.",
+      "answer": false,
+      "explain": "The note publishes only material endpoint or health changes; renewals only extend expiry internally, otherwise fan-out would be needless.",
+      "hint": "What would 33,000 renewals per second do to ten million watchers?"
+    }
+  ],
+  "exercises": [
+    {
+      "id": "e1",
+      "title": "Recompute capacity and check a consistency claim",
+      "difficulty": 1,
+      "kind": "code",
+      "objective": "Derive rates from stated assumptions and test whether two numbers in a design note agree.",
+      "concepts": [
+        "capacity estimation",
+        "lease TTL",
+        "heartbeats"
+      ],
+      "statement": "Write `analytics_numbers(events_per_s, event_bytes)` returning `(mb_per_s, tb_per_day)` and `heartbeats_per_s(instances, ttl_s)` assuming agents renew every `ttl_s / 3` seconds (the discovery note renews at roughly one third of the TTL). Check the analytics note (1 M events/s, 500 B), the discovery note (1 M instances, 30 s heartbeat means TTL 90 s), and then compute what TTL and heartbeat rate you need if lease expiry alone must remove a dead instance within 60 s.",
+      "starter": {
+        "lang": "python",
+        "code": "def analytics_numbers(events_per_s, event_bytes):\n    pass\n\ndef heartbeats_per_s(instances, ttl_s):\n    pass"
+      },
+      "hints": [
+        "MB/s is events_per_s * bytes / 1e6; TB/day multiplies by 86,400 and divides by 1e12.",
+        "Renewal interval is ttl_s / 3, so heartbeats/s is instances / (ttl_s / 3).",
+        "A dead instance can stay advertised up to one full TTL after its last renewal."
+      ],
+      "expected": "500 MB/s and 43.2 TB/day; 33,333 heartbeats/s at TTL 90 s; 50,000 heartbeats/s at TTL 60 s.",
+      "checklist": [
+        "Uses 86,400 s/day",
+        "Interval is TTL / 3",
+        "TTL 90 s gives 33,333 per s",
+        "A 60 s bound needs 50,000 per s"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "def analytics_numbers(events_per_s, event_bytes):\n    mb = events_per_s * event_bytes / 1e6\n    return mb, events_per_s * event_bytes * 86400 / 1e12\n\ndef heartbeats_per_s(instances, ttl_s):\n    return instances / (ttl_s / 3)\n\nmb, tb = analytics_numbers(1_000_000, 500)\nassert mb == 500 and round(tb, 1) == 43.2\nassert round(heartbeats_per_s(1_000_000, 90)) == 33333     # the note's 30 s interval\nassert round(heartbeats_per_s(1_000_000, 60)) == 50000     # needed if the lease alone must meet 60 s\nprint(mb, round(tb, 1), round(heartbeats_per_s(1_000_000, 90)), round(heartbeats_per_s(1_000_000, 60)))"
+        }
+      ],
+      "explanation": "The note's two numbers (30 s heartbeat, renewal at one third of TTL) imply a 90 s TTL, so lease expiry alone can leave a dead instance advertised for up to 90 s, above the 60 s target. Probes and hysteresis in the note can remove it earlier; a lease-only design would need a 60 s TTL and 50,000 heartbeats/s.",
+      "extra": "Add a jitter term and compute the peak heartbeat rate if 10% of instances restart together."
+    },
+    {
+      "id": "e2",
+      "title": "Write an event-time window aggregator",
+      "difficulty": 2,
+      "kind": "code",
+      "objective": "Implement tumbling-window sums driven by a watermark and route late events to a side output.",
+      "concepts": [
+        "tumbling windows",
+        "watermark",
+        "late data"
+      ],
+      "statement": "Implement `windowed_sums(events, size, out_of_orderness)`. `events` is a list of `(event_time, value)` in arrival order. Maintain `watermark = max_event_time - out_of_orderness`. A window `[start, start+size)` fires (is recorded in the result) once the watermark is at or past its end. An event whose window has already fired goes to the late list. Windows that have not fired when the input ends are not emitted. Test with `[(3,1),(8,1),(16,1),(7,1),(25,1)]`, size 10, out-of-orderness 5.",
+      "starter": {
+        "lang": "python",
+        "code": "def windowed_sums(events, size, out_of_orderness):\n    # return (fired, late) where fired maps (start, end) -> sum\n    pass"
+      },
+      "hints": [
+        "Window start is (t // size) * size.",
+        "Update max_t before computing the watermark.",
+        "Check whether the event's window is already in the fired map before adding it."
+      ],
+      "expected": "fired == {(0, 10): 2, (10, 20): 1} and late == [(7, 1)].",
+      "checklist": [
+        "Half-open windows",
+        "Watermark from the maximum event time",
+        "Late events not added to fired windows",
+        "Unfired windows are not emitted"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "def windowed_sums(events, size, out_of_orderness):\n    \"\"\"events: (event_time, value) in arrival order. Returns (fired windows, late events).\"\"\"\n    sums, fired, late, max_t = {}, {}, [], None\n    for t, v in events:\n        max_t = t if max_t is None else max(max_t, t)\n        wm = max_t - out_of_orderness\n        start = (t // size) * size\n        if (start, start + size) in fired:\n            late.append((t, v))                      # its window already fired: side output\n            continue\n        sums[(start, start + size)] = sums.get((start, start + size), 0) + v\n        for w in sorted(sums):\n            if wm >= w[1] and w not in fired:        # the watermark passed the window end\n                fired[w] = sums[w]\n    return fired, late\n\nfired, late = windowed_sums([(3, 1), (8, 1), (16, 1), (7, 1), (25, 1)], size=10, out_of_orderness=5)\nassert fired == {(0, 10): 2, (10, 20): 1}\nassert late == [(7, 1)]\nprint(fired, late)\n"
+        }
+      ],
+      "explanation": "The event at time 16 moves the watermark to 11, which passes the end of [0,10) and fires it with sum 2. The event at time 7 then belongs to a fired window and becomes late. The window [20,30) never fires because the watermark only reaches 20.",
+      "extra": "Add allowed lateness so a late event updates the fired window with a revision before a cleanup timer deletes state."
+    },
+    {
+      "id": "e3",
+      "title": "Make an at-least-once counter idempotent",
+      "difficulty": 2,
+      "kind": "debug",
+      "objective": "Spot why replays double count and fix it with dedupe by event identity.",
+      "concepts": [
+        "idempotent writes",
+        "dedupe",
+        "at-least-once delivery"
+      ],
+      "statement": "The log delivers events at least once, so ids can repeat and the whole log can be replayed. This counter must return the same total however many duplicates it sees. Find the bug and fix it so that `count_events(deliveries)` equals 13 for the given list and also when the list is replayed twice.",
+      "starter": {
+        "lang": "python",
+        "code": "def count_events(deliveries):\n    total = 0\n    for event_id, amount in deliveries:\n        total += amount   # BUG: counts every delivery\n    return total"
+      },
+      "hints": [
+        "What identifies an event independent of how many times it is delivered?",
+        "Remember which ids you have already counted.",
+        "Retain that set at least through the lateness plus retry horizon."
+      ],
+      "expected": "13 for the original list and for the list replayed twice.",
+      "checklist": [
+        "Tracks seen ids",
+        "Skips repeated ids",
+        "Total unchanged by replay",
+        "Notes how long to retain dedupe state"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "def count_events(deliveries):\n    \"\"\"deliveries: (event_id, amount). The log is at least once, so ids can repeat.\"\"\"\n    seen, total = set(), 0\n    for event_id, amount in deliveries:\n        if event_id in seen:\n            continue                      # duplicate delivery: already counted\n        seen.add(event_id)\n        total += amount\n    return total\n\ndeliveries = [(\"e1\", 5), (\"e2\", 7), (\"e2\", 7), (\"e3\", 1), (\"e1\", 5)]\nassert count_events(deliveries) == 13\nassert count_events(deliveries + deliveries) == 13     # replaying the whole log changes nothing\nprint(count_events(deliveries))\n"
+        }
+      ],
+      "explanation": "The analytics note dedupes on (tenant, event_id) and retains dedupe state through maximum lateness plus retry horizon; older duplicate risk is repaired from raw data. An alternative is absolute revisioned upserts, which make repeats harmless without a seen set.",
+      "extra": "Bound the seen set by event time and describe what duplicate risk remains beyond that horizon."
+    },
+    {
+      "id": "e4",
+      "title": "Roll out a corrected metric definition",
+      "difficulty": 3,
+      "kind": "design",
+      "objective": "Plan a safe backfill using immutable metric versions, raw replay and generation-aware caching.",
+      "concepts": [
+        "metric versions",
+        "replay",
+        "cache generations"
+      ],
+      "statement": "A metric `revenue_net` has been computed with the wrong tax rule for three days and dashboards are in use. Describe how you would correct it using the analytics design: what you create, where the recomputation reads from, how the query layer chooses between versions, how caches stay correct, and how you verify the result before switching.",
+      "hints": [
+        "Metric definitions are immutable versions.",
+        "What is the replayable source of truth?",
+        "Cache keys contain more than the query text."
+      ],
+      "expected": "A new metric version, a backfill from the raw archive into a new cube generation, version resolution per time segment in the query layer, cache invalidation by generation, and reconciliation before the switch.",
+      "checklist": [
+        "Does not mutate the old version",
+        "Replays from raw data",
+        "Resolves one version per time segment",
+        "Cache keys include metric version and generation",
+        "Verifies with reconciliation or canary events"
+      ],
+      "solution": [
+        {
+          "t": "md",
+          "text": "1. Publish `revenue_net` **v2** as a new immutable metric version with the corrected rule; do not edit v1.\n2. Replay the affected interval from the **raw archive** into a new cube generation, publishing higher revisions. Real-time processing for new data starts using v2 from a chosen cutover time.\n3. The semantic query layer resolves exactly one metric version for each time segment, splitting at the cutover so ranges never overlap, and merges only compatible aggregate states.\n4. Cache keys already contain tenant, normalized query, metric versions, interval, resolution and cube generations, so new generations naturally miss; mutable-window entries stay short-lived.\n5. Before switching, compare cube against raw (reconciliation) and check canary events with known sums; keep v1 data until verified, then retire it per retention policy."
+        }
+      ],
+      "explanation": "This follows the note's failure row for a bad metric version: immutable versions and raw replay permit corrected backfill into a new generation, and raw truth rather than the cubes is the source of correctness.",
+      "extra": "What would you show the reader while the backfill is incomplete?"
+    }
+  ],
+  "interview": [
+    {
+      "id": "i1",
+      "level": 1,
+      "type": "conceptual",
+      "question": "Explain event time versus processing time, what a watermark is, and what happens to late events.",
+      "hint": "Which clock do windows use, and how does the system know a window is complete?",
+      "answer": "**Event time** is the timestamp inside the record; **processing time** is when the engine sees it. Windows by event time give stable answers despite delays. A **watermark** (`maxObservedEventTime - allowedOutOfOrderness` per source, minimum over non-idle inputs) says no normal event at or before it is expected, so windows ending before it can fire. It is a policy, not a fact, so late events still occur: within allowed lateness they update the window (an update or retraction), after cleanup they go to a side output or are dropped, always with a metric.",
+      "keyPoints": [
+        "Event time inside the record",
+        "Watermark as minimum over non-idle inputs",
+        "Policy, not fact",
+        "Allowed lateness and cleanup timers",
+        "Side output with a metric"
+      ],
+      "commonWrong": [
+        {
+          "answer": "A watermark guarantees all earlier events have arrived.",
+          "why": "It is an estimate; guaranteeing completeness would require waiting forever."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What if one partition stops sending data?",
+          "a": "Mark it idle after configured silence so it is excluded from the minimum; on resumption it cannot regress the global watermark."
+        },
+        {
+          "q": "How do you choose allowed out-of-orderness?",
+          "a": "Trade latency against completeness: a larger bound delays results but sends fewer events down the late path. Measure the late rate and tune per job."
+        }
+      ]
+    },
+    {
+      "id": "i2",
+      "level": 2,
+      "type": "conceptual",
+      "question": "How does a stream processor achieve exactly-once results, and where does the guarantee stop?",
+      "hint": "Think about offsets, state, sinks and replay.",
+      "answer": "Periodic **barrier checkpoints** capture source offsets, keyed state, timers and prepared sink transactions as one consistent cut. After a failure the job restores the last completed checkpoint, resets sources to the saved offsets and replays. Output stays exactly-once only if the sink is transactional (pre-commit on barrier, commit after global completion) or idempotent (upsert by a stable key). It does not cover arbitrary effects inside user code, nonreplayable sources, or nondeterministic logic such as `now()` or random calls.",
+      "keyPoints": [
+        "Consistent cut of offsets and state",
+        "Replayable source",
+        "Two-phase or idempotent sink",
+        "Attempt epochs fence old workers",
+        "Limits: UDF side effects and nondeterminism"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Exactly-once means every message is physically delivered exactly once.",
+          "why": "Messages are replayed; the guarantee is about their effect on state and a compatible sink."
+        }
+      ],
+      "followups": [
+        {
+          "q": "Aligned versus unaligned checkpoints?",
+          "a": "Aligned blocks inputs until barriers match; unaligned snapshots in-flight buffers to finish faster under backpressure at the cost of larger snapshots and harder recovery."
+        },
+        {
+          "q": "When is at-least-once enough?",
+          "a": "When outputs are idempotent; it avoids the checkpoint and sink coordination cost."
+        }
+      ]
+    },
+    {
+      "id": "i3",
+      "level": 2,
+      "type": "scenario",
+      "question": "Design a real-time analytics dashboard for 1 million events per second where numbers must be fresh within about 10 seconds, late data is corrected, and percentiles are right.",
+      "hint": "Truth store, aggregate store, correction path, query math.",
+      "answer": "Durably log events (accepted means logged) and archive raw. Stream processors dedupe by `(tenant, event_id)`, assign events to every applicable event-time window and keep cubes of count, sum, min, max plus mergeable distinct and quantile sketches. Writes to the real-time store are **absolute values with revisions**, applied only if newer. Late events before finalization revise the cube; after it they go to a correction log and batch recomputation from raw publishes a higher revision. The query layer splits finalized history and the mutable recent region, merges compatible states, derives averages from sum and count, reads percentiles from merged sketches, and returns watermark, revision and completeness. Cache by metric versions and cube generations.",
+      "keyPoints": [
+        "Log plus raw archive as truth",
+        "Dedupe and absolute revisioned upserts",
+        "Mergeable aggregates and sketches",
+        "Late correction path",
+        "Watermark and completeness in responses"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Store every event in the OLAP store and aggregate at query time.",
+          "why": "It is flexible but cost and latency grow; arbitrary dimension combinations explode, which is why common ones are pre-aggregated and raw scans are bounded."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How do you handle a hot tenant or key?",
+          "a": "Quotas, salted mergeable partial aggregates and fair query queues isolate load."
+        },
+        {
+          "q": "How do you prove it is correct in production?",
+          "a": "Canary events with known duplicates, late arrivals, sums, distinct counts and quantiles, plus raw-versus-cube reconciliation."
+        }
+      ]
+    },
+    {
+      "id": "i4",
+      "level": 3,
+      "type": "scenario",
+      "question": "Your recommendation endpoint must return in under 100 ms p99 at 100,000 requests per second. How do you structure it and what happens when parts fail?",
+      "hint": "Budgets per stage and a fallback ladder.",
+      "answer": "Pin a compatible serving bundle (model, feature schema, index, policy, experiments) and set a request deadline. Query candidate sources concurrently under individual timeouts and caps, merge and pre-rank to about 200, batch-fetch features with declared defaults for missing ones, rank, then apply current hard policy and constrained diversity selection, log exact exposures and return. Failures degrade down a ladder: fewer sources, lightweight model, contextual popular and diverse, curated safe list, with hard policy honored at each step and a safe fallback within 20 ms. Canary new bundles with guardrails and keep a last-known-good bundle for rollback.",
+      "keyPoints": [
+        "Concurrent bounded sources",
+        "Pre-rank then batch features",
+        "Hard policy after scoring",
+        "Fallback ladder",
+        "Pinned bundle and rollback"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Call one big model over the whole catalog.",
+          "why": "At this QPS that is far too slow; recall stages reduce roughly 1,000 candidates to 200 before costly features and inference."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How do you avoid training on biased data?",
+          "a": "Log what was actually served, join outcomes only to exposed items, use exposed-but-not-acted negatives and account for position and exploration."
+        }
+      ]
+    },
+    {
+      "id": "i5",
+      "level": 2,
+      "type": "coding",
+      "question": "Sketch a lease-based worker protocol for a task scheduler so that a slow worker cannot complete a task after another worker took over.",
+      "hint": "What changes on each lease grant, and what must completion present?",
+      "answer": "Each execution has `state`, `lease_epoch`, `lease_owner` and `lease_expires_at`. **Claim** is a compare-and-set that succeeds if the state is READY or retry-ready, or LEASED with an expired lease; it increments the epoch and sets owner and expiry. **Heartbeat** extends expiry only for the matching epoch. **Complete** is `completeIfLease(id, epoch)`: it succeeds only when the epoch is current. Execution IDs are deterministic (`hash(schedule_id, occurrence_at)`), and handlers use the execution ID as an idempotency key, because a worker can crash after the side effect but before recording completion.",
+      "keyPoints": [
+        "Compare-and-set claim",
+        "Epoch increments per grant",
+        "Completion checks epoch",
+        "Heartbeat extends only current epoch",
+        "Idempotent handler key"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Use worker-local timers to stop the old worker.",
+          "why": "A paused or partitioned worker cannot be relied on to stop; the fence must be enforced by the shared state."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What about clock skew?",
+          "a": "Compare leases against server or database time, not worker clocks."
+        },
+        {
+          "q": "How are missed runs found?",
+          "a": "A reconciler scans for due schedules without an execution row, READY executions without a published event, expired leases and stuck executions."
+        }
+      ]
+    },
+    {
+      "id": "i6",
+      "level": 3,
+      "type": "debugging",
+      "question": "After a stream processor restart, a revenue panel shows totals about 20% higher than the raw data. How do you diagnose and fix it?",
+      "hint": "What replays after a restart?",
+      "answer": "A restart restores the last checkpoint and replays events since then. If the sink applies increments, or if events are not deduplicated, those events are counted twice. Verify by reconciling the cube against the raw archive for the affected windows and checking checkpoint age. Fix by writing absolute revisioned values (applied only if newer), deduplicating on `(tenant, event_id)` with state retained through lateness plus retry horizon, or using a sink that commits on checkpoint completion. Then repair the affected windows by replaying from raw and publishing a higher revision, invalidating caches by cube generation.",
+      "keyPoints": [
+        "Replay since last checkpoint",
+        "Non-idempotent sink or missing dedupe",
+        "Reconcile against raw",
+        "Absolute revisioned upserts",
+        "Repair by replay and higher revision"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Reduce the checkpoint interval to zero so nothing replays.",
+          "why": "Checkpoints cost throughput and replay can never be fully avoided; the sink must tolerate it."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How would you catch this before production?",
+          "a": "Property tests with duplicates, replays and crash points against an exactly-once-compatible sink, and canary events with known sums."
+        }
+      ]
+    },
+    {
+      "id": "i7",
+      "level": 3,
+      "type": "scenario",
+      "question": "Design service discovery for 1 million instances and 10 million clients with fast convergence and survivable control-plane outages.",
+      "hint": "Where do the connections go, and what do clients keep?",
+      "answer": "Use a small consensus-backed registry for authoritative leases and a revisioned change log. Agents register with workload identity and renew at about one third of the TTL with jitter; expiry is server-timed and combined with independent probes. Stateless **regional relays** consume one watch each and fan out ordered deltas or snapshots, so clients never hit the quorum directly. Clients persist last-known-good endpoints, apply only gap-free revisions or verified snapshots with an atomic swap, and back off with jitter on reconnect. If quorum is lost, writes stop and clients keep serving stale-labelled endpoints.",
+      "keyPoints": [
+        "Consensus registry with leases and epochs",
+        "Relays absorb watch fan-out",
+        "Gap-free revisions or verified snapshot",
+        "Last-known-good cache",
+        "Jittered reconnect"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Let all clients watch the registry directly; it is just reads.",
+          "why": "Ten million long-lived watches and reconnect storms would overwhelm a small consensus cluster."
+        }
+      ],
+      "followups": [
+        {
+          "q": "When would you not build this?",
+          "a": "The note recommends preferring platform discovery (DNS, Kubernetes, cloud) when it satisfies metadata and convergence needs."
+        }
+      ]
+    }
+  ],
+  "flashcards": [
+    {
+      "id": "f1",
+      "kind": "definition",
+      "front": "Watermark",
+      "back": "maxObservedEventTime - allowedOutOfOrderness; an operator uses the minimum of non-idle inputs. A policy, not a guarantee."
+    },
+    {
+      "id": "f2",
+      "kind": "concept",
+      "front": "What does exactly-once cover in the stream engine?",
+      "back": "Managed operator state plus a transactional or idempotent sink after recovery; not arbitrary HTTP, email or DB effects."
+    },
+    {
+      "id": "f3",
+      "kind": "concept",
+      "front": "How does a transactional sink commit?",
+      "back": "Pre-commit on the barrier, store the handle in the checkpoint, commit idempotently after the global checkpoint completes."
+    },
+    {
+      "id": "f4",
+      "kind": "concept",
+      "front": "Why upsert absolute cube values with a revision?",
+      "back": "Repeats and replays become harmless; the sink ignores anything not newer, unlike increments."
+    },
+    {
+      "id": "f5",
+      "kind": "concept",
+      "front": "How do you merge averages and percentiles?",
+      "back": "Averages from merged sum and count; percentiles and distinct counts from merged sketches. Never average them."
+    },
+    {
+      "id": "f6",
+      "kind": "concept",
+      "front": "Why are hard rules filters, not model weights?",
+      "back": "Weights can be outvoted or stale. Apply policy after scoring on fresh state and fail closed on uncertainty."
+    },
+    {
+      "id": "f7",
+      "kind": "definition",
+      "front": "Key group",
+      "back": "Fixed hash bucket (keyGroup = hash(key) % maxParallelism) that is the unit of state redistribution on rescale."
+    },
+    {
+      "id": "f8",
+      "kind": "concept",
+      "front": "How do you fix a single hot key?",
+      "back": "Two-stage aggregation: salted partial keys, then merge per real key. More subtasks alone does not help."
+    },
+    {
+      "id": "f9",
+      "kind": "definition",
+      "front": "Lease epoch",
+      "back": "Counter incremented per lease grant; completion with an older epoch is rejected, fencing slow workers."
+    },
+    {
+      "id": "f10",
+      "kind": "concept",
+      "front": "Why are discovery watch deltas gap-free?",
+      "back": "A delta applies only if revision == last + 1; otherwise the client gets a verified full snapshot."
+    },
+    {
+      "id": "f11",
+      "kind": "concept",
+      "front": "Scheduler delivery guarantee",
+      "back": "At-least-once dispatch with idempotent handlers keyed by execution ID; deterministic IDs make materialization idempotent."
+    }
+  ]
+}

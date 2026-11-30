@@ -1,0 +1,1336 @@
+{
+  "id": "performance-deep-dive-systems",
+  "summary": "Apply measurement-first optimization across CPU, memory, I/O, partitioning, caches, network, messaging, autoscaling and clients, using count-based simulations that give the same answer every run.",
+  "minutes": 55,
+  "tags": [
+    "performance",
+    "cache",
+    "partitioning",
+    "backpressure",
+    "autoscaling",
+    "consistent hashing",
+    "locality",
+    "core web vitals"
+  ],
+  "sources": [
+    {
+      "path": "Optimization_Learnings/docs/04-complex-systems/03-algorithms-cpu-and-compiler-optimization.md",
+      "note": "Algorithms, data layout, CPU and compiler strategies"
+    },
+    {
+      "path": "Optimization_Learnings/docs/04-complex-systems/05-memory-garbage-collection-and-data-locality.md",
+      "note": "Memory problem types, GC tuning order, locality"
+    },
+    {
+      "path": "Optimization_Learnings/docs/04-complex-systems/06-storage-filesystem-and-io-optimization.md",
+      "note": "I/O reduction, access patterns, group commit, durability"
+    },
+    {
+      "path": "Optimization_Learnings/docs/04-complex-systems/08-nosql-cache-search-and-specialized-data-systems.md",
+      "note": "Cache patterns and stampede controls, hot keys, search pagination"
+    },
+    {
+      "path": "Optimization_Learnings/docs/04-complex-systems/09-distributed-systems-partitioning-and-consistency.md",
+      "note": "Partitioning strategies, hot keys, consistency per invariant"
+    },
+    {
+      "path": "Optimization_Learnings/docs/04-complex-systems/10-network-edge-api-and-protocol-optimization.md",
+      "note": "Round trips, bytes, API design, cursor pagination"
+    },
+    {
+      "path": "Optimization_Learnings/docs/04-complex-systems/11-messaging-streaming-and-data-pipeline-optimization.md",
+      "note": "Batching, backpressure, partitions, delivery semantics"
+    },
+    {
+      "path": "Optimization_Learnings/docs/04-complex-systems/12-service-architecture-and-workload-shaping.md",
+      "note": "Boundaries, workload shaping, architecture review questions"
+    },
+    {
+      "path": "Optimization_Learnings/docs/04-complex-systems/13-cloud-containers-kubernetes-and-autoscaling.md",
+      "note": "Autoscaling signals, scaling layers, capacity pools"
+    },
+    {
+      "path": "Optimization_Learnings/docs/04-complex-systems/16-frontend-mobile-and-client-performance.md",
+      "note": "Client budgets, rendering, mobile and real-user monitoring"
+    },
+    {
+      "path": "Optimization_Learnings/docs/04-complex-systems/17-analytics-ml-ai-and-gpu-optimization.md",
+      "note": "Data pipeline, inference batching, quality and cost"
+    },
+    {
+      "path": "Optimization_Learnings/docs/04-complex-systems/18-security-cost-energy-and-governance.md",
+      "note": "Security-performance design, cost, governance proposal"
+    },
+    {
+      "path": "Optimization_Learnings/docs/02-optimization-strategies/03-frontend-and-network-optimization.md",
+      "note": "Core Web Vitals thresholds and frontend budgets"
+    }
+  ],
+  "recap": {
+    "summary": "System performance work follows the same loop at every layer: measure the bottleneck, change one thing and re-measure. The notes' recurring patterns are better algorithms and layout, batching with bounds, balanced partitioning, protected origins, bounded queues and warm, well-signalled capacity.",
+    "keyPoints": [
+      "Improve work complexity and representation before micro-tuning.",
+      "Structure-of-arrays suits few-field scans; array-of-structures suits whole-record access.",
+      "Group commit and batching trade a bounded delay for far fewer expensive operations.",
+      "Consistent hashing with virtual nodes balances load and limits key movement.",
+      "Prevent stampedes with single-flight, TTL jitter and stale-while-revalidate.",
+      "Bound queues and choose block, spill or reject; unbounded queues hide latency.",
+      "Autoscaling is delayed feedback: keep warm headroom and use a signal such as queue age.",
+      "Every optimization needs a baseline, a risk review and a regression guardrail."
+    ],
+    "definitions": [
+      {
+        "term": "Cache line",
+        "meaning": "The unit of memory the CPU cache loads at once, commonly 64 bytes."
+      },
+      {
+        "term": "Group commit",
+        "meaning": "Acknowledging many writes with one durable sync."
+      },
+      {
+        "term": "Virtual node",
+        "meaning": "One of many ring positions assigned to a physical node to even out load."
+      },
+      {
+        "term": "Backpressure",
+        "meaning": "A signal or limit that slows producers when consumers or buffers are full."
+      },
+      {
+        "term": "Single-flight",
+        "meaning": "Letting one caller load a missing value while concurrent callers wait for the result."
+      }
+    ]
+  },
+  "sections": [
+    {
+      "id": "intro",
+      "kind": "intro",
+      "title": "From the optimization loop to whole systems",
+      "level": "advanced",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "The earlier lesson taught the loop: set a budget, find the bottleneck, change one thing, verify with percentiles. This lesson applies it across the layers of a real system, using the repo's complex-systems notes on CPU and memory, storage, data systems, distributed systems, network, messaging, architecture, cloud and clients."
+        },
+        {
+          "t": "md",
+          "text": "The notes are broad, so this lesson picks the ideas that are most teachable and shows each with a **count-based simulation**. Counting operations, cache lines, syncs, moved keys or queue length gives the same answer on every machine, unlike wall-clock timings. These are models that illustrate a principle; they are not benchmarks of real hardware."
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "text": "Sections marked *repo* follow the notes. Sections marked *supplement* add background the notes do not contain. Each section starts with what to measure, because every note in the repo opens with that rule.",
+          "title": "How to read this lesson"
+        }
+      ]
+    },
+    {
+      "id": "why",
+      "kind": "why",
+      "title": "Where time and money go",
+      "level": "advanced",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "A request crosses many layers and each one adds latency, bytes, failure modes or cost. Fixing the wrong layer wastes effort, which is why the repo's notes insist on evidence about the bottleneck first."
+        },
+        {
+          "t": "diagram",
+          "title": "Layers a request can lose time in",
+          "direction": "LR",
+          "nodes": [
+            {
+              "id": "client",
+              "label": "Client",
+              "detail": "Loading, parsing, JavaScript execution and rendering on a real device and network.",
+              "group": "edge"
+            },
+            {
+              "id": "edge",
+              "label": "Edge / CDN",
+              "detail": "Caching of immutable assets and shielding of the origin.",
+              "group": "edge"
+            },
+            {
+              "id": "api",
+              "label": "API and load balancer",
+              "detail": "Round trips, connection setup, payload size and routing by work.",
+              "group": "net"
+            },
+            {
+              "id": "svc",
+              "label": "Service",
+              "detail": "Algorithms, CPU, memory and GC; the call graph across services.",
+              "group": "app"
+            },
+            {
+              "id": "cache",
+              "label": "Cache",
+              "detail": "Hit rate, stampedes and invalidation correctness.",
+              "group": "data"
+            },
+            {
+              "id": "store",
+              "label": "Data store / storage",
+              "detail": "Partitioning, replication, I/O patterns and durability.",
+              "group": "data"
+            },
+            {
+              "id": "queue",
+              "label": "Queue / stream",
+              "detail": "Batching, lag, ordering and backpressure for deferred work.",
+              "group": "async"
+            },
+            {
+              "id": "infra",
+              "label": "Cloud and cluster",
+              "detail": "Instance shape, placement and autoscaling underneath everything.",
+              "group": "infra"
+            }
+          ],
+          "edges": [
+            [
+              "client",
+              "edge"
+            ],
+            [
+              "edge",
+              "api"
+            ],
+            [
+              "api",
+              "svc"
+            ],
+            [
+              "svc",
+              "cache"
+            ],
+            [
+              "cache",
+              "store"
+            ],
+            [
+              "svc",
+              "queue"
+            ],
+            [
+              "infra",
+              "svc",
+              "runs"
+            ],
+            [
+              "infra",
+              "store",
+              "runs"
+            ]
+          ],
+          "caption": "Click a node to see what to measure there."
+        }
+      ]
+    },
+    {
+      "id": "cpu-memory",
+      "kind": "concepts",
+      "title": "CPU, memory and data layout",
+      "level": "advanced",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "**Measure:** cycles, instructions per cycle, branch misses, cache misses, allocation rate, live-set size and GC telemetry. The CPU note's first rule is that the fastest instruction is the one never executed: improve work complexity and representation before tuning syntax or processor details."
+        },
+        {
+          "t": "md",
+          "text": "Layout matters because memory is read in cache lines. The note recommends **structure-of-arrays** when operations touch a few fields across many records, and **array-of-structures** when each operation needs one full record. The model below counts distinct 64-byte lines touched."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "# Count distinct 64-byte cache lines touched when summing ONE field of N records.\n# This is a simple address model, not a hardware measurement.\nLINE = 64\nN = 1000\nFIELD = 8            # bytes per field\nFIELDS = 5           # record has 5 fields (40 bytes)\n\ndef lines_touched(addresses):\n    return len({addr // LINE for addr in addresses})\n\n# Array of structures: record i starts at i * 40; field 0 is the one we sum.\naos = [i * FIELDS * FIELD + 0 for i in range(N)]\n# Structure of arrays: field 0 for all records is one contiguous array.\nsoa = [i * FIELD for i in range(N)]\n\naos_lines = lines_touched(aos)\nsoa_lines = lines_touched(soa)\nprint(\"AoS lines:\", aos_lines, \"SoA lines:\", soa_lines)\nassert soa_lines == (N * FIELD + LINE - 1) // LINE == 125\nassert aos_lines > 4 * soa_lines   # ~ N*40/64 = 625 lines\n# Stride: reading every k-th 8-byte element of one array.\ndef strided(stride):\n    return lines_touched([i * stride * FIELD for i in range(0, N)])\ncounts = [strided(s) for s in (1, 2, 4, 8, 16)]\nprint(counts)\nassert counts == [125, 250, 500, 1000, 1000]",
+          "caption": "Count cache lines for summing one field (a model of access, not a hardware timing)"
+        },
+        {
+          "t": "md",
+          "text": "Memory problems are not all alike. The memory note separates them so you apply the right fix:"
+        },
+        {
+          "t": "md",
+          "text": "| Problem | What it means |\n| --- | --- |\n| Leak | Retained objects grow without a valid owner |\n| Churn | High allocation rate creates allocator or GC work |\n| Bloat | Representation uses far more bytes than the data |\n| Fragmentation | Free memory exists but cannot satisfy requests |\n| Working-set excess | Active data does not fit physical memory |\n| Poor locality | Excess cache, TLB or NUMA misses |\n| Unbounded buffering | Queues or caches retain growing state |"
+        },
+        {
+          "t": "reveal",
+          "prompt": "A Java service shows long GC pauses. In what order does the note say to tune?",
+          "hint": "Is GC even the problem? Fix the cause before the collector.",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "1. Confirm GC is material to latency or CPU. 2. Reduce allocation rate and live set. 3. Remove accidental retention and oversized caches. 4. Choose a collector matching pause, throughput and footprint goals. 5. Size heap and limits including native and container overhead. 6. Tune collector controls under representative load. 7. Re-check tail latency, throughput and out-of-memory behaviour."
+            }
+          ]
+        },
+        {
+          "t": "expand",
+          "title": "Compiler and runtime notes",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "Use optimized release builds, consider link-time and profile-guided optimization with representative profiles, and verify that vectorization and inlining happened instead of assuming it. For JIT runtimes, warm up before measuring steady state and keep startup, cold and steady-state goals separate. Re-evaluate hand tuning after compiler or runtime upgrades."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "io",
+      "kind": "how",
+      "title": "Storage and I/O",
+      "level": "advanced",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "**Measure:** operations, bytes, queue depth, service time, wait time, cache hit rate and tail latency, separately. The note's order is: reduce I/O first (read only what you need, compact tiny records, compress when it pays), then shape the access pattern (sequential, batched, pipelined), then tune the write path."
+        },
+        {
+          "t": "md",
+          "text": "A key write-path idea is **group commit**: durability requires a sync, and one sync can acknowledge many writes. The note says to group commits when durability latency permits, and to bound the delay. Time and size limits together keep both memory and latency in check."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "# Group commit: one durable sync can acknowledge many writes.\n# Writes arrive one per millisecond; a sync happens when the batch reaches\n# MAX_BATCH writes or the oldest waiting write has waited MAX_WAIT_MS.\nWRITES = 1000\nMAX_BATCH = 50\nMAX_WAIT_MS = 10\n\ndef per_write_sync():\n    return WRITES, 0                      # syncs, max extra wait (ms)\n\ndef group_commit():\n    syncs, max_wait = 0, 0\n    batch = []                            # arrival times of waiting writes\n    for t in range(WRITES):\n        batch.append(t)\n        if len(batch) >= MAX_BATCH or t - batch[0] >= MAX_WAIT_MS:\n            max_wait = max(max_wait, t - batch[0])\n            syncs += 1\n            batch = []\n    if batch:                             # flush the tail at shutdown\n        syncs += 1\n        max_wait = max(max_wait, WRITES - 1 - batch[0])\n    return syncs, max_wait\n\na = per_write_sync()\nb = group_commit()\nprint(a, b)\nassert a == (1000, 0)\nassert b[1] <= MAX_WAIT_MS               # the wait bound holds\nassert b[0] == 91                        # 1000 writes / 11 per batch (0..10)\nassert b[0] < a[0] / 10                  # >10x fewer syncs",
+          "caption": "Group commit by size and wait, counting syncs"
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "text": "Never disable durability mechanisms without an explicit data-loss contract and a tested recovery procedure. Batching changes how many syncs happen; it does not remove the guarantee that an acknowledged write is durable.",
+          "title": "Do not trade away durability silently"
+        },
+        {
+          "t": "reveal",
+          "prompt": "A disk shows low bandwidth use but the database is slow. Could the device still be saturated?",
+          "hint": "Think about request size and durability operations.",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "Yes. The note says a device at low bandwidth can still be saturated by small random I/O or durability operations. Correlate latency with IOPS, queue depth, average request size, read/write mix, flushes, compaction and throttling."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "data-systems",
+      "kind": "concepts",
+      "title": "Partitioning, hot keys and caches",
+      "level": "advanced",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "**Measure:** request, byte, storage and compute skew per partition (not just record count), hit rate, miss rate and origin load. Distribution adds capacity and locality but also communication, skew and coordination, so do not distribute a component until the benefit exceeds that cost."
+        },
+        {
+          "t": "compare",
+          "title": "Partitioning strategies",
+          "columns": [
+            "Hash",
+            "Range",
+            "Consistent hashing",
+            "Time"
+          ],
+          "rows": [
+            {
+              "label": "Strength",
+              "cells": [
+                "Good average balance",
+                "Efficient range queries",
+                "Reduces key movement when membership changes",
+                "Natural retention"
+              ]
+            },
+            {
+              "label": "Weakness",
+              "cells": [
+                "Weak for range scans",
+                "Vulnerable to moving hot ranges",
+                "Needs virtual partitions for even load",
+                "The current partition can become hot"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "md",
+          "text": "The note says to use **virtual partitions** so physical placement can change independently. The simulation hashes 20,000 keys onto a ring and shows both effects: virtual nodes even out the load, and adding a node moves about a fifth of the keys, where modulo hashing moves most of them."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import bisect, hashlib\n\ndef h(s):\n    return int(hashlib.md5(s.encode()).hexdigest(), 16)\n\ndef build(nodes, vnodes):\n    ring = sorted((h(f\"{n}#{v}\"), n) for n in nodes for v in range(vnodes))\n    return [p for p, _ in ring], [n for _, n in ring]\n\ndef owner(ring, key):\n    pts, names = ring\n    i = bisect.bisect(pts, h(key)) % len(pts)\n    return names[i]\n\nKEYS = [f\"user:{i}\" for i in range(20000)]\nNODES = [\"a\", \"b\", \"c\", \"d\"]\n\ndef imbalance(vnodes):\n    ring = build(NODES, vnodes)\n    load = {n: 0 for n in NODES}\n    for k in KEYS:\n        load[owner(ring, k)] += 1\n    return max(load.values()) / (len(KEYS) / len(NODES))\n\nfew, many = imbalance(1), imbalance(200)\nprint(\"max/mean with 1 vnode:\", round(few, 2), \"with 200 vnodes:\", round(many, 2))\nassert many < few          # virtual nodes even out the load\nassert many < 1.15\n\n# Movement when a 5th node joins.\nr4, r5 = build(NODES, 200), build(NODES + [\"e\"], 200)\nmoved_ring = sum(owner(r4, k) != owner(r5, k) for k in KEYS) / len(KEYS)\nmoved_mod = sum(h(k) % 4 != h(k) % 5 for k in KEYS) / len(KEYS)\nprint(\"moved: ring\", round(moved_ring, 3), \"modulo\", round(moved_mod, 3))\nassert moved_ring < 0.30   # near the ideal 1/5\nassert moved_mod > 0.70    # modulo reshuffles most keys",
+          "caption": "Consistent hashing: balance and key movement"
+        },
+        {
+          "t": "md",
+          "text": "**Hot keys** are handled by write sharding with aggregation on read, replicating read-heavy keys, splitting large tenants, and rate-limiting a single key before it exhausts a partition."
+        },
+        {
+          "t": "demo",
+          "id": "lru-cache"
+        },
+        {
+          "t": "md",
+          "text": "Caches follow named patterns, each with a main risk (the note lists cache-aside: stale data and miss storms; read-through: becomes a hard dependency; write-through: added write latency; write-behind: loss and ordering complexity; refresh-ahead: wasted work; request coalescing: leader failure and long waits; negative caching: hides new data). The classic failure is a **stampede**, where many requests miss together."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "import random\n# 1) Request coalescing: 50 requests miss the same key while one origin call\n#    (30 ms) is in flight. One request arrives per millisecond.\nORIGIN_MS, REQUESTS = 30, 50\n\ndef origin_calls(coalesce):\n    calls, ready_at = 0, None\n    for t in range(REQUESTS):\n        if ready_at is not None and t >= ready_at:\n            break                          # cache filled: later requests hit\n        if coalesce and ready_at is not None:\n            continue                       # wait on the in-flight load\n        calls += 1\n        if ready_at is None:\n            ready_at = t + ORIGIN_MS\n    return calls\n\nplain, single = origin_calls(False), origin_calls(True)\nprint(plain, single)\nassert single == 1 and plain == ORIGIN_MS\n\n# 2) TTL jitter: 1000 keys cached at the same instant expire together.\ndef peak_expiries_per_second(jitter):\n    rng = random.Random(7)\n    expiries = [300 + rng.uniform(0, jitter) for _ in range(1000)]\n    buckets = {}\n    for e in expiries:\n        buckets[int(e)] = buckets.get(int(e), 0) + 1\n    return max(buckets.values())\n\nsame, jittered = peak_expiries_per_second(0), peak_expiries_per_second(60)\nprint(same, jittered)\nassert same == 1000\nassert jittered < 40",
+          "caption": "Request coalescing and TTL jitter, by counting"
+        },
+        {
+          "t": "stepper",
+          "title": "A miss storm with and without single-flight",
+          "diagram": {
+            "direction": "LR",
+            "nodes": [
+              {
+                "id": "reqs",
+                "label": "Requests",
+                "detail": "Many callers ask for the same key at once.",
+                "group": "in"
+              },
+              {
+                "id": "cache",
+                "label": "Cache",
+                "detail": "The key is missing or just expired.",
+                "group": "cache"
+              },
+              {
+                "id": "loader",
+                "label": "Loader",
+                "detail": "With single-flight, one caller loads and the rest wait for its result.",
+                "group": "cache"
+              },
+              {
+                "id": "origin",
+                "label": "Origin",
+                "detail": "The expensive source of truth; protect it from duplicate work.",
+                "group": "origin"
+              }
+            ],
+            "edges": [
+              [
+                "reqs",
+                "cache"
+              ],
+              [
+                "cache",
+                "loader",
+                "miss"
+              ],
+              [
+                "loader",
+                "origin",
+                "one call"
+              ]
+            ]
+          },
+          "steps": [
+            {
+              "title": "The key expires",
+              "text": "Many entries cached together expire together; jittered TTLs spread this out.",
+              "highlight": [
+                "cache"
+              ]
+            },
+            {
+              "title": "Callers pile up",
+              "text": "Every request that finds a miss would call the origin.",
+              "highlight": [
+                "reqs",
+                "cache"
+              ]
+            },
+            {
+              "title": "Coalesce",
+              "text": "Single-flight lets one load proceed while others wait on it.",
+              "highlight": [
+                "loader"
+              ]
+            },
+            {
+              "title": "Origin sees one call",
+              "text": "The origin does the work once; the cache refills for everyone.",
+              "highlight": [
+                "loader",
+                "origin"
+              ]
+            }
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "tip",
+          "text": "Write down the consistency each cache or replica must provide: strong, monotonic reads, read-your-writes, bounded staleness or eventual. Put versions in cache entries and events, and make invalidation idempotent and observable. Test complete cache loss, not just a cold start of one key.",
+          "title": "Correctness first"
+        }
+      ]
+    },
+    {
+      "id": "network-messaging",
+      "kind": "concepts",
+      "title": "Network, APIs and messaging",
+      "level": "advanced",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "**Measure:** handshake rate, connection reuse, bytes, round trips, queue age, lag and retries. The network note says to optimize round trips and bytes before low-level socket settings, and that replacing the protocol cannot repair an inefficient call graph."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "# Pagination cost model: rows examined to serve one page from 100000 sorted rows.\nimport bisect\nROWS = list(range(0, 200000, 2))      # sorted ids 0,2,4,...\nLIMIT = 20\n\ndef offset_page(offset):\n    examined = offset + LIMIT          # engine must walk past `offset` rows\n    return ROWS[offset:offset + LIMIT], examined\n\ndef keyset_page(after_id):\n    start = bisect.bisect_right(ROWS, after_id)    # O(log n) seek\n    return ROWS[start:start + LIMIT], LIMIT\n\npage_a, cost_a = offset_page(90000)\npage_b, cost_b = keyset_page(ROWS[89999])\nprint(cost_a, cost_b)\nassert page_a == page_b                # same rows returned\nassert cost_a == 90020 and cost_b == 20\n# N+1 versus one batched call: round trips dominate when the RTT is fixed.\nRTT_MS, ITEMS = 2, 100\nn_plus_one = ITEMS * RTT_MS + ITEMS * 0.1\nbatched = 1 * RTT_MS + ITEMS * 0.1\nprint(n_plus_one, batched)\nassert n_plus_one == 210.0 and batched == 12.0",
+          "caption": "Round trips (N+1 versus batched) and pagination cost, as counts"
+        },
+        {
+          "t": "md",
+          "text": "Two API points from the notes appear in the code above: avoid APIs that force **N+1** requests, and use **cursor pagination** for large changing collections instead of deep offsets."
+        },
+        {
+          "t": "md",
+          "text": "Asynchronous work trades coupling for queues and lag. The messaging note says to batch by record count, bytes and maximum wait, to bound producer buffers, and to decide explicitly what happens when they are full: block, spill or reject. Hiding latency in an unbounded queue is listed as an anti-pattern."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "# Producer makes 10 items/tick, consumer handles 8/tick, for 200 ticks.\nPRODUCE, CONSUME, TICKS, CAP = 10, 8, 200, 20\n\ndef unbounded():\n    q = 0\n    for _ in range(TICKS):\n        q += PRODUCE\n        q -= min(q, CONSUME)\n    return q\n\ndef bounded():\n    q, rejected, peak = 0, 0, 0\n    for _ in range(TICKS):\n        room = CAP - q\n        accepted = min(PRODUCE, room)\n        rejected += PRODUCE - accepted\n        q += accepted\n        peak = max(peak, q)\n        q -= min(q, CONSUME)\n    return q, rejected, peak\n\nqu = unbounded()\nqb, rej, peak = bounded()\nprint(\"unbounded backlog\", qu, \"-> wait ticks\", qu / CONSUME)\nprint(\"bounded backlog\", qb, \"rejected\", rej, \"peak\", peak)\nassert qu == (PRODUCE - CONSUME) * TICKS == 400\nassert qu / CONSUME == 50.0            # an item arriving last waits 50 ticks\nassert peak <= CAP                     # memory and wait are bounded ...\nassert peak / CONSUME <= 2.5           # ... to at most 2.5 ticks of queueing\nassert rej > 0                         # ... and the excess is visible, not hidden",
+          "caption": "Backpressure: unbounded versus bounded queue"
+        },
+        {
+          "t": "callout",
+          "tone": "note",
+          "text": "The messaging note states that exactly-once infrastructure does not make external side effects atomic. Use idempotency, deduplication, transactional state updates or outbox/inbox patterns at the business boundary, and test with delayed, duplicated, reordered and lost messages.",
+          "title": "Delivery semantics"
+        },
+        {
+          "t": "reveal",
+          "prompt": "Consumer lag keeps growing. Name three things the note says to check or do before simply adding consumers.",
+          "hint": "Parallelism has limits.",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "Scale consumers only until partitions or downstream dependencies limit you; check key skew; process in batches with bulk downstream writes; pause partitions when downstream capacity is unavailable; isolate poison records in a bounded dead-letter flow; and monitor lag in records, bytes and estimated time to catch up."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "scaling",
+      "kind": "concepts",
+      "title": "Architecture, workload shaping and autoscaling",
+      "level": "advanced",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "**Measure:** the dependency graph per journey, saturation of the resource that fills first, in-flight work, queue age and cost per successful request. The architecture note frames boundaries as costs: every network, process or ownership boundary adds latency, bytes and failure modes."
+        },
+        {
+          "t": "md",
+          "text": "**Workload shaping** controls what the system accepts: admission control on the resource that saturates first, per-tenant quotas, token-bucket or leaky-bucket rate control, concurrency limits on fan-out, queue-based load levelling, priority classes and graceful degradation."
+        },
+        {
+          "t": "demo",
+          "id": "token-bucket"
+        },
+        {
+          "t": "md",
+          "text": "**Autoscaling is a delayed feedback loop**, not a substitute for capacity planning (cloud note). The simulation steps demand from 100 to 400 units per second while new capacity needs time to start."
+        },
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "# Demand steps from 100 to 400 work units/s at t=10. A pod handles 50/s.\n# The autoscaler wants ceil(demand/50) pods but each new pod needs `delay`\n# seconds before it takes traffic. Backlog = work not yet served.\nimport math\nCAP, TICKS, STEP_AT = 50, 60, 10\n\ndef peak_backlog(delay, min_pods=2):\n    ready = [min_pods] * TICKS          # pods serving at each second\n    backlog, peak = 0, 0\n    pods_requested = min_pods\n    for t in range(TICKS):\n        demand = 100 if t < STEP_AT else 400\n        want = max(min_pods, math.ceil(demand / CAP))\n        if want > pods_requested:       # scaler reacts the same second\n            for k in range(t + delay, TICKS):\n                ready[k] = max(ready[k], want)\n            pods_requested = want\n        backlog += demand\n        backlog -= min(backlog, ready[t] * CAP)\n        peak = max(peak, backlog)\n    return peak\n\nresults = [peak_backlog(d) for d in (0, 5, 15)]\nprint(results)\nassert results[0] == 0                          # instant start: no backlog\nassert results[0] < results[1] < results[2]   # slower startup, bigger backlog\nassert peak_backlog(15, min_pods=8) == 0       # warm headroom absorbs the step",
+          "caption": "Startup delay turns a demand step into a backlog; warm headroom absorbs it"
+        },
+        {
+          "t": "md",
+          "text": "| Signal | Useful for | Risk |\n| --- | --- | --- |\n| CPU utilization | CPU-bound steady work | Misses waiting and queue pressure |\n| Request rate | Similar-cost requests | Ignores operation cost |\n| In-flight work | Concurrency-bound service | Needs the right limit |\n| Queue depth or age | Async consumers | Can move overload downstream |\n| Latency | User-visible pressure | Lagging and unstable alone |"
+        },
+        {
+          "t": "callout",
+          "tone": "tip",
+          "text": "Scale on queue age rather than depth when processing costs vary. Use leading signals when startup is slow, and combine minimum and maximum capacity, stabilization windows and step limits.",
+          "title": "Choosing the signal"
+        },
+        {
+          "t": "diagram",
+          "title": "Scaling layers that must agree",
+          "direction": "LR",
+          "nodes": [
+            {
+              "id": "signal",
+              "label": "Scaling signal",
+              "detail": "Queue age, in-flight work, CPU or custom work units.",
+              "group": "ctrl"
+            },
+            {
+              "id": "replicas",
+              "label": "Replicas",
+              "detail": "Horizontal scaling changes the number of pods.",
+              "group": "scale"
+            },
+            {
+              "id": "nodes",
+              "label": "Nodes",
+              "detail": "Node scaling adds cluster capacity so new pods can be scheduled.",
+              "group": "scale"
+            },
+            {
+              "id": "deps",
+              "label": "Dependencies",
+              "detail": "Databases and downstream services have their own limits and do not scale with replicas.",
+              "group": "limit"
+            }
+          ],
+          "edges": [
+            [
+              "signal",
+              "replicas"
+            ],
+            [
+              "replicas",
+              "nodes",
+              "needs room"
+            ],
+            [
+              "replicas",
+              "deps",
+              "adds load"
+            ]
+          ],
+          "caption": "Ensure pods can be scheduled before replica targets rise, and that downstream capacity can take the new parallelism."
+        }
+      ]
+    },
+    {
+      "id": "client-ml",
+      "kind": "advanced",
+      "title": "Clients, ML and the cost of speed",
+      "level": "advanced",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "**Measure:** field data at the 75th percentile on real devices, not only a fast laptop; for ML, data loading separately from compute, plus quality beside throughput."
+        },
+        {
+          "t": "tabs",
+          "tabs": [
+            {
+              "label": "Web",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "| Core Web Vital | Good at the 75th percentile |\n| --- | ---: |\n| Largest Contentful Paint | 2.5 s or less |\n| Interaction to Next Paint | 200 ms or less |\n| Cumulative Layout Shift | 0.1 or less |\n\nDo not lazy-load the above-the-fold LCP image, reserve dimensions to prevent layout shift, and break long main-thread tasks."
+                }
+              ]
+            },
+            {
+              "label": "Mobile",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "Measure startup, frame time, jank, memory, battery and network. Defer non-essential SDK initialization, batch background sync and test low-memory termination, offline behaviour and slow radio transitions."
+                }
+              ]
+            },
+            {
+              "label": "ML and GPU",
+              "blocks": [
+                {
+                  "t": "md",
+                  "text": "Profile loading independently from model compute and use synthetic input to prove whether input is the bottleneck. For inference, batch dynamically with a maximum queue delay, quantize only after task-level quality evaluation, and bound input and output lengths."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "t": "callout",
+          "tone": "warn",
+          "text": "Lab tools diagnose reproducibly; field data captures real variability. Use both, and segment real-user data by device class, version and connection while protecting privacy and cardinality.",
+          "title": "Lab and field"
+        },
+        {
+          "t": "reveal",
+          "prompt": "Why can code splitting make a page feel slower even though the first bundle is smaller?",
+          "hint": "Where does the delay move to?",
+          "blocks": [
+            {
+              "t": "md",
+              "text": "The frontend note says code splitting can move delay from startup to interaction. Preload a chunk when user intent predicts it will be needed soon."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "governance",
+      "kind": "best-practices",
+      "title": "Governance: optimize without breaking other goals",
+      "level": "advanced",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "An optimization that weakens security, creates uncontrolled spend, raises outage risk or becomes unmaintainable is not an improvement. The governance note asks for a lightweight proposal: objective and owner, baseline and reproducible workload, bottleneck evidence, expected benefit and affected SLOs, risks (correctness, security, reliability, cost), experiment and rollback design, result with uncertainty, and a regression guardrail with a review date."
+        },
+        {
+          "t": "md",
+          "text": "- Bound decompression, parsing, regex, query and graph traversal work; treat complexity attacks as part of the load model.\n- Measure cost per successful request, tenant, job or token.\n- Right-size from percentiles and failure headroom, not average utilization.\n- Avoid vanity benchmarks, unbounded queues, caches with no invalidation plan, and scaling one tier until it overloads another."
+        }
+      ]
+    },
+    {
+      "id": "mistakes",
+      "kind": "mistakes",
+      "title": "Common mistakes",
+      "level": "advanced",
+      "origin": "supplement",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Most system-level mistakes are a local fix applied without a system view. See the interactive list; the pattern is the same each time: measure the whole path, change one thing, and check what becomes the next bottleneck."
+        }
+      ]
+    },
+    {
+      "id": "related",
+      "kind": "related",
+      "title": "Where to go next",
+      "level": "advanced",
+      "origin": "repo",
+      "blocks": [
+        {
+          "t": "md",
+          "text": "Revisit the optimization-strategies lesson for the loop, laws and overload control, and the Locust lesson for generating the load that proves these changes. The source notes are in `Optimization_Learnings/docs/04-complex-systems/`; notes 14 and 19 add resilience and a symptom-to-playbook matrix."
+        }
+      ]
+    }
+  ],
+  "mistakes": [
+    {
+      "id": "m1",
+      "title": "Distributing too early",
+      "wrong": "Splitting a component across machines is the first step toward speed.",
+      "why": "Distribution adds communication, skew, coordination and partial failure; the benefit must exceed that cost.",
+      "fix": "Measure first; distribute only when scale or failure-domain needs justify it."
+    },
+    {
+      "id": "m2",
+      "title": "Hiding overload in an unbounded queue",
+      "wrong": "Add a bigger buffer so producers never see errors.",
+      "why": "Latency and memory grow without limit while throughput stays the same, as the backpressure model shows.",
+      "fix": "Bound the queue and decide explicitly to block, spill or reject; monitor queue age."
+    },
+    {
+      "id": "m3",
+      "title": "Averaging skew away",
+      "wrong": "Partitions are balanced because record counts are equal.",
+      "why": "Requests, bytes and compute can be skewed by a few hot keys even when counts match.",
+      "fix": "Measure request, byte and compute skew per partition; use virtual partitions and hot-key controls."
+    },
+    {
+      "id": "m4",
+      "title": "Autoscaling on the wrong signal",
+      "wrong": "CPU utilization is the default signal for every workload.",
+      "why": "CPU misses waiting and queue pressure, and scaling reacts only after instances start.",
+      "fix": "Pick the signal that reflects the saturating resource (for example queue age) and keep warm headroom."
+    },
+    {
+      "id": "m5",
+      "title": "Trading durability or security for speed",
+      "wrong": "Turn off syncs or checks to hit the number.",
+      "why": "It creates an undefined data-loss or security contract that fails during an incident.",
+      "fix": "Batch and group instead, and change guarantees only with an explicit contract and tested recovery."
+    }
+  ],
+  "quiz": [
+    {
+      "id": "q1",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "According to the CPU and algorithms note, what should you improve before tuning syntax or processor details?",
+      "options": [
+        "Work complexity and data representation",
+        "Compiler flags",
+        "Thread count",
+        "The number of replicas"
+      ],
+      "answer": 0,
+      "explain": "The note opens by saying the fastest instruction is the one not executed, so improve work complexity and representation first.",
+      "wrong": {
+        "1": "Compiler options come later in the note's list.",
+        "2": "The note warns against parallelizing work whose coordination cost exceeds its compute cost.",
+        "3": "Replicas are an infrastructure lever, not a CPU-level one."
+      },
+      "hint": "Read the first paragraph of the note."
+    },
+    {
+      "id": "q2",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "True or false: the memory note recommends structure-of-arrays when each operation needs one full record.",
+      "answer": false,
+      "explain": "It recommends structure-of-arrays when operations touch a few fields across many records, and array-of-structures when each operation needs a full record.",
+      "hint": "Which layout keeps one record together?"
+    },
+    {
+      "id": "q3",
+      "type": "tf",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "True or false: you should lazy-load the largest above-the-fold image to speed up Largest Contentful Paint.",
+      "answer": false,
+      "explain": "The notes say not to lazy-load the above-the-fold LCP image and to make the resource discoverable in the initial HTML.",
+      "hint": "Lazy loading delays discovery."
+    },
+    {
+      "id": "q4",
+      "type": "tf",
+      "kind": "code",
+      "difficulty": 2,
+      "prompt": "The code below adds a fifth node and compares how many of 20,000 keys change owner under consistent hashing and under `hash % n`. True or false: both schemes move about the same fraction of keys.",
+      "code": {
+        "lang": "python",
+        "code": "moved_ring = sum(owner(r4, k) != owner(r5, k) for k in KEYS) / len(KEYS)\nmoved_mod = sum(h(k) % 4 != h(k) % 5 for k in KEYS) / len(KEYS)"
+      },
+      "answer": false,
+      "explain": "In the lesson's run, the ring moved about 22 percent of keys (near the ideal one fifth), while modulo moved about 79 percent.",
+      "hint": "Which scheme is designed to reduce movement?"
+    },
+    {
+      "id": "q5",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 2,
+      "prompt": "A consumer handles 8 items per tick while producers send 10. The team proposes a much larger queue. What is the best response?",
+      "options": [
+        "Accept it; a bigger queue removes the problem",
+        "Add retries on the producer",
+        "Bound the queue and choose block, spill or reject, while addressing capacity",
+        "Increase the heap so the queue fits"
+      ],
+      "answer": 2,
+      "explain": "A larger queue only delays the symptom; backlog and wait grow without bound. The notes list hiding latency in an unbounded queue as an anti-pattern and say to bound producer buffers and choose the full-buffer behaviour.",
+      "wrong": {
+        "0": "Throughput is unchanged, so the backlog still grows without limit.",
+        "1": "Retries add load to an already saturated consumer.",
+        "3": "More memory delays the failure but does not fix the rate mismatch."
+      },
+      "hint": "Where does the extra 2 items per tick go?"
+    },
+    {
+      "id": "q6",
+      "type": "multi",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "Select all techniques the caching note lists for preventing stampedes.",
+      "options": [
+        "TTL jitter",
+        "Single-flight loading",
+        "Write-behind caching",
+        "Stale-while-revalidate"
+      ],
+      "answer": [
+        0,
+        1,
+        3
+      ],
+      "explain": "The note lists TTL jitter, single-flight loading, stale-while-revalidate, bounded retries and origin admission control. Write-behind is a write pattern whose main risk is loss and ordering complexity.",
+      "wrong": {
+        "2": "Write-behind improves write throughput; it does not prevent read-miss storms."
+      },
+      "hint": "Which options concern reads and expiry?"
+    },
+    {
+      "id": "q7",
+      "type": "short",
+      "kind": "concept",
+      "difficulty": 2,
+      "prompt": "Which scaling signal does the cloud note prefer over queue depth when processing costs vary?",
+      "accept": [
+        "queue age",
+        "age of the queue",
+        "age"
+      ],
+      "modelAnswer": "Queue age (how long the oldest item has waited).",
+      "explain": "The note says to scale on queue age rather than depth when processing costs vary, because equal depth can mean very different waits.",
+      "hint": "It is about time, not count."
+    },
+    {
+      "id": "q8",
+      "type": "mcq",
+      "kind": "debug",
+      "difficulty": 3,
+      "prompt": "This query is slow on a large, changing table. What is the problem and the fix?",
+      "code": {
+        "lang": "sql",
+        "code": "SELECT * FROM orders ORDER BY id LIMIT 20 OFFSET 900000;"
+      },
+      "options": [
+        "LIMIT must come before ORDER BY",
+        "The engine must walk past 900,000 rows; use cursor (keyset) pagination",
+        "Offsets above 100,000 are invalid SQL",
+        "SELECT * is the only cost; list columns and nothing else changes"
+      ],
+      "answer": 1,
+      "explain": "Offset pagination skips rows by examining them, so cost grows with the offset. The notes recommend cursor pagination for changing large collections.",
+      "wrong": {
+        "0": "Clause order here is valid SQL.",
+        "2": "Large offsets are valid; they are just expensive.",
+        "3": "Listing columns helps bytes but not the skipped-row cost."
+      },
+      "hint": "What must the database do to skip 900,000 rows?"
+    },
+    {
+      "id": "q9",
+      "type": "mcq",
+      "kind": "scenario",
+      "difficulty": 3,
+      "prompt": "Workers mostly wait on a remote API, so CPU stays near 15 percent while queue age climbs. Your autoscaler uses CPU. What should change?",
+      "options": [
+        "Lower the CPU target to 5 percent",
+        "Disable scale-down",
+        "Raise CPU limits on the pods",
+        "Scale on queue age or in-flight work, within downstream limits"
+      ],
+      "answer": 3,
+      "explain": "The signals table says CPU misses waiting and queue pressure. Queue age or in-flight work reflects the pressure; also respect dependency limits so new workers do not overload the remote API.",
+      "wrong": {
+        "0": "A tiny target makes scaling noisy and still tracks the wrong signal.",
+        "1": "Scale-down policy is not the cause of a backlog.",
+        "2": "The workers are not CPU-limited, so more CPU does nothing."
+      },
+      "hint": "Which signal sees waiting?"
+    },
+    {
+      "id": "q10",
+      "type": "mcq",
+      "kind": "concept",
+      "difficulty": 1,
+      "prompt": "What is the 'good' threshold for Interaction to Next Paint at the 75th percentile in the repo's frontend note?",
+      "options": [
+        "200 ms or less",
+        "100 ms or less",
+        "2.5 seconds or less",
+        "0.1 or less"
+      ],
+      "answer": 0,
+      "explain": "The note lists INP at 200 ms or less; 2.5 seconds is for LCP and 0.1 is for CLS.",
+      "wrong": {
+        "1": "Not the stated threshold.",
+        "2": "That is the LCP threshold.",
+        "3": "That is the CLS threshold."
+      },
+      "hint": "Three metrics, three different units."
+    }
+  ],
+  "exercises": [
+    {
+      "id": "e1",
+      "title": "Name the memory problem",
+      "difficulty": 1,
+      "kind": "concept",
+      "objective": "Classify memory symptoms using the note's categories.",
+      "concepts": [
+        "leak",
+        "churn",
+        "bloat",
+        "locality"
+      ],
+      "statement": "For each symptom pick the best category (leak, churn, bloat, fragmentation, working-set excess, poor locality, unbounded buffering): (a) heap grows steadily and never drops after GC; (b) GC runs constantly but the live set is small; (c) a million small wrapper objects hold a few integers each; (d) a queue between stages grows when the consumer is slow.",
+      "hints": [
+        "Ask whether memory is retained, created fast, or represented wastefully.",
+        "Churn is about rate, leak is about ownership.",
+        "Think of the note's definitions."
+      ],
+      "expected": "(a) leak, (b) churn, (c) bloat, (d) unbounded buffering.",
+      "checklist": [
+        "Each answer matches a note definition",
+        "You can say which metric would confirm it"
+      ],
+      "solution": [
+        {
+          "t": "md",
+          "text": "(a) leak: retained objects without an owner (heap snapshot, retained-object graph). (b) churn: allocation profile and GC telemetry. (c) bloat: representation uses many more bytes than the data; use compact primitives. (d) unbounded buffering: bound the queue."
+        }
+      ],
+      "explanation": "Naming the category chooses the tool: retention graphs for leaks, allocation profiles for churn, layout changes for bloat.",
+      "extra": "Which category would a pool of reused buffers risk making worse?"
+    },
+    {
+      "id": "e2",
+      "title": "Simulate a bounded queue",
+      "difficulty": 2,
+      "kind": "implementation",
+      "objective": "Write a count-based backpressure simulation and check conservation.",
+      "concepts": [
+        "backpressure",
+        "bounded queues"
+      ],
+      "statement": "Implement `simulate(produce, consume, ticks, cap)` returning `(peak, rejected, accepted, consumed, left)`. Each tick, accept as many produced items as fit, reject the rest, then serve up to `consume` items. Verify that accepted equals consumed plus left, and accepted plus rejected equals everything offered.",
+      "starter": {
+        "lang": "python",
+        "code": "def simulate(produce, consume, ticks, cap):\n    queue = 0\n    # track peak, rejected, accepted_total, consumed\n    ...\n\npeak, rejected, accepted, consumed, left = simulate(10, 8, 200, 20)\nassert peak == 20 and rejected == 388\nassert accepted == consumed + left\nassert accepted + rejected == 10 * 200"
+      },
+      "hints": [
+        "Room in the queue is cap - queue.",
+        "accepted = min(produce, room); rejected is the rest.",
+        "After accepting, serve min(queue, consume)."
+      ],
+      "expected": "The asserts pass; a larger cap lowers rejections but raises peak queue length and wait.",
+      "checklist": [
+        "Peak never exceeds cap",
+        "No item disappears",
+        "Rejections are counted"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "def simulate(produce, consume, ticks, cap):\n    queue, accepted_total, rejected, consumed, peak = 0, 0, 0, 0, 0\n    for _ in range(ticks):\n        accepted = min(produce, cap - queue)\n        rejected += produce - accepted\n        accepted_total += accepted\n        queue += accepted\n        peak = max(peak, queue)\n        served = min(queue, consume)\n        queue -= served\n        consumed += served\n    return peak, rejected, accepted_total, consumed, queue\n\npeak, rejected, accepted, consumed, left = simulate(10, 8, 200, 20)\nassert peak == 20 and rejected == 388\nassert accepted == consumed + left               # nothing is lost silently\nassert accepted + rejected == 10 * 200           # every offered item is accounted for\npeak2, rejected2, *_ = simulate(10, 8, 200, 40)\nassert peak2 == 40 and rejected2 < rejected\nprint(peak, rejected, peak2, rejected2)"
+        }
+      ],
+      "explanation": "Conservation checks catch off-by-one mistakes. The trade-off is explicit: a bigger cap rejects less but lets each accepted item wait longer.",
+      "extra": "Compute the worst wait in ticks as peak divided by consume for each cap."
+    },
+    {
+      "id": "e3",
+      "title": "Design autoscaling for a queue worker",
+      "difficulty": 3,
+      "kind": "design",
+      "objective": "Choose a signal and guardrails for a worker fleet.",
+      "concepts": [
+        "autoscaling",
+        "queue age",
+        "dependencies"
+      ],
+      "statement": "A fleet of workers drains a queue and calls a database that allows at most 200 concurrent connections. Startup takes about a minute and job cost varies widely. Propose the scaling signal, minimum and maximum replicas, behaviour on scale-down, how you protect the database, and what you will test.",
+      "hints": [
+        "Which signal works when cost varies?",
+        "What caps total parallelism?",
+        "Which scenarios does the note say to test?"
+      ],
+      "expected": "Queue age as the signal, a warm minimum for the startup delay, a maximum derived from the database limit, stabilization windows and step limits, and tests for rapid spikes, scale-down, scale from zero and zone loss.",
+      "checklist": [
+        "Signal justified",
+        "Max replicas times per-worker concurrency within 200",
+        "Warm capacity for the one-minute start",
+        "Tests listed"
+      ],
+      "solution": [
+        {
+          "t": "md",
+          "text": "Scale on queue age. Keep a warm minimum so a spike is absorbed during the one-minute start. Set maximum replicas so replicas times per-worker connection use stays under 200 with headroom. Use stabilization windows and step limits to avoid flapping. Test rapid spikes, scale-down, scale from zero and zone loss, and watch database saturation."
+        }
+      ],
+      "explanation": "Autoscaling is a delayed loop; the minimum covers the delay and the maximum protects the dependency.",
+      "extra": "Add a rule for shedding or deferring low-priority jobs when the maximum is reached."
+    },
+    {
+      "id": "e4",
+      "title": "Fix the group-commit bug",
+      "difficulty": 2,
+      "kind": "debug",
+      "objective": "Find the lost writes in a batching loop.",
+      "concepts": [
+        "group commit",
+        "batching"
+      ],
+      "statement": "The function below batches arrival times by size or wait. With 25 arrivals, a batch size of 10 and a long wait, the final assertion fails. Find the bug and fix it.",
+      "starter": {
+        "lang": "python",
+        "code": "def group_commit(arrivals, max_batch, max_wait):\n    batches, batch = [], []\n    for t in arrivals:\n        batch.append(t)\n        if len(batch) >= max_batch or t - batch[0] >= max_wait:\n            batches.append(batch)\n            batch = []\n    return batches\n\narrivals = list(range(25))\nbatches = group_commit(arrivals, max_batch=10, max_wait=100)\nassert sum(len(b) for b in batches) == len(arrivals)"
+      },
+      "hints": [
+        "Count the items after the loop ends.",
+        "What is left in `batch`?",
+        "Flush the remainder."
+      ],
+      "expected": "Batches of 10, 10 and 5; no write is dropped.",
+      "checklist": [
+        "Tail flushed",
+        "Counts match",
+        "The wait bound still holds"
+      ],
+      "solution": [
+        {
+          "t": "code",
+          "lang": "python",
+          "code": "def group_commit(arrivals, max_batch, max_wait):\n    \"\"\"arrivals: sorted list of arrival times (ms). Returns a list of batches.\"\"\"\n    batches, batch = [], []\n    for t in arrivals:\n        batch.append(t)\n        if len(batch) >= max_batch or t - batch[0] >= max_wait:\n            batches.append(batch)\n            batch = []\n    if batch:                 # the fix: flush the partial batch left at the end\n        batches.append(batch)\n    return batches\n\narrivals = list(range(25))\nbatches = group_commit(arrivals, max_batch=10, max_wait=100)\nassert sum(len(b) for b in batches) == len(arrivals)      # no write is dropped\nassert [len(b) for b in batches] == [10, 10, 5]\nprint([len(b) for b in batches])"
+        }
+      ],
+      "explanation": "The loop only flushes when a trigger fires; the partial batch left at the end is silently dropped. Real systems also flush on a timer and at shutdown.",
+      "extra": "Add a timer-based flush so a lone write is never stuck waiting for more arrivals."
+    }
+  ],
+  "interview": [
+    {
+      "id": "i1",
+      "level": 1,
+      "type": "conceptual",
+      "question": "A system is slow and the team wants to start optimizing. What do you do first?",
+      "hint": "Evidence before changes.",
+      "answer": "Define the budget (for example a percentile target), reproduce the workload, and find the bottleneck with measurements: profiles, utilization and saturation, queue age, and tail latency. Change one thing, re-measure, and record the result and a regression guardrail.",
+      "keyPoints": [
+        "Budget and reproducible workload",
+        "Bottleneck evidence",
+        "One change at a time",
+        "Percentiles not averages",
+        "Guardrail after the fix"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Add more servers.",
+          "why": "Capacity without a bottleneck diagnosis often just moves the overload to another tier."
+        }
+      ],
+      "followups": [
+        {
+          "q": "Why percentiles?",
+          "a": "Averages hide tail latency, which users and dependent services experience."
+        },
+        {
+          "q": "What do you record?",
+          "a": "Objective, baseline, evidence, risks, result with uncertainty, rollback and a review date."
+        }
+      ]
+    },
+    {
+      "id": "i2",
+      "level": 2,
+      "type": "conceptual",
+      "question": "How would you choose a partitioning scheme and handle a hot key?",
+      "hint": "Match the scheme to the access pattern.",
+      "answer": "Pick from access patterns: hash for even spread, range for ordered scans, consistent hashing with virtual nodes to limit movement when membership changes, time partitioning for retention. Measure request, byte and compute skew. For hot keys, shard writes and aggregate on read, replicate read-heavy keys, split large tenants and rate-limit single keys.",
+      "keyPoints": [
+        "Scheme follows query shape",
+        "Virtual partitions",
+        "Measure skew beyond record count",
+        "Hot-key controls"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Hash everything; it is always balanced.",
+          "why": "Hash balances average load but a single hot key still lands on one partition."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What breaks when you add a node with modulo hashing?",
+          "a": "Most keys change owner (about 79 percent in the lesson's model when going from 4 to 5)."
+        },
+        {
+          "q": "How do you read a sharded hot counter?",
+          "a": "Sum the shards at read time."
+        }
+      ]
+    },
+    {
+      "id": "i3",
+      "level": 2,
+      "type": "scenario",
+      "question": "A popular cache key expires and the database spikes. Explain and fix it.",
+      "hint": "Many callers, one expired key.",
+      "answer": "This is a cache stampede: many requests miss together and all hit the origin. Fix with single-flight or request coalescing, TTL jitter to avoid synchronized expiry, stale-while-revalidate, bounded retries and origin admission control. Test complete cache loss.",
+      "keyPoints": [
+        "Name the stampede",
+        "Coalescing",
+        "Jitter",
+        "Stale-while-revalidate",
+        "Protect the origin"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Make the TTL longer.",
+          "why": "A longer TTL delays the problem; entries cached together still expire together."
+        }
+      ],
+      "followups": [
+        {
+          "q": "Risk of coalescing?",
+          "a": "The loading leader can fail or be slow, so waiters need timeouts and a fallback."
+        },
+        {
+          "q": "How do you test it?",
+          "a": "Flush the cache under load and watch origin request rate."
+        }
+      ]
+    },
+    {
+      "id": "i4",
+      "level": 2,
+      "type": "debugging",
+      "question": "Consumer lag on a stream keeps growing. What do you check?",
+      "hint": "Parallelism, skew, downstream.",
+      "answer": "Compare input and output rate, then check partition count versus consumers, key skew, batch and fetch sizes, downstream latency and errors, rebalances, retries and poison records. Add consumers only up to the partition count or dependency limit; pause partitions when downstream is saturated and send poison records to a bounded dead-letter flow.",
+      "keyPoints": [
+        "Input versus output rate",
+        "Partitions cap parallelism",
+        "Skew by key",
+        "Downstream capacity",
+        "Dead-letter handling"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Always add consumers.",
+          "why": "Beyond the partition count extra consumers are idle, and a saturated dependency gets worse."
+        }
+      ],
+      "followups": [
+        {
+          "q": "Which lag unit?",
+          "a": "Records, bytes and estimated time to catch up."
+        },
+        {
+          "q": "What about backfills?",
+          "a": "Treat them as a separate workload with explicit capacity limits."
+        }
+      ]
+    },
+    {
+      "id": "i5",
+      "level": 3,
+      "type": "scenario",
+      "question": "Latency spikes during traffic surges even though autoscaling is enabled. Why, and what do you change?",
+      "hint": "Autoscaling is delayed feedback.",
+      "answer": "New capacity needs time to schedule, start and warm up, so a fast surge outruns the loop. Keep warm minimum capacity, use a leading signal (queue age, in-flight work, predictive scaling for known cycles), set step limits and stabilization windows, ensure pods can be scheduled and the downstream can accept the parallelism, and add admission control for what still exceeds capacity.",
+      "keyPoints": [
+        "Startup delay",
+        "Warm headroom",
+        "Better signal",
+        "Scheduling and node capacity",
+        "Dependency limits",
+        "Admission control"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Lower the CPU threshold.",
+          "why": "That scales earlier but still reacts after load arrives and may flap."
+        }
+      ],
+      "followups": [
+        {
+          "q": "What would you test?",
+          "a": "Scale from zero, rapid spikes, scale-down and zone loss."
+        },
+        {
+          "q": "What if the database is the limit?",
+          "a": "Cap replicas by its capacity and queue or shed the rest."
+        }
+      ]
+    },
+    {
+      "id": "i6",
+      "level": 3,
+      "type": "conceptual",
+      "question": "How do you decide how strong a consistency guarantee to use?",
+      "hint": "Per invariant, not globally.",
+      "answer": "Choose guarantees per invariant: linearizability for coordination, serializability for multi-operation invariants, causal for ordered collaboration, read-your-writes and monotonic reads for sessions, bounded staleness for replicated serving, eventual for commutative or reconcilable state. Weaker guarantees cut coordination but move complexity into clients, conflict resolution and product behaviour.",
+      "keyPoints": [
+        "Per invariant",
+        "Cost of coordination",
+        "Complexity moves, not vanishes",
+        "Measure lag in business terms"
+      ],
+      "commonWrong": [
+        {
+          "answer": "Always use the strongest guarantee to be safe.",
+          "why": "It adds latency and quorum dependence for state that did not need it."
+        }
+      ],
+      "followups": [
+        {
+          "q": "How do you measure replication lag?",
+          "a": "In time and business meaning, not just log offsets."
+        },
+        {
+          "q": "How do you cut coordination?",
+          "a": "Single-shard writes, idempotent or commutative operations, local counters with aggregation."
+        }
+      ]
+    }
+  ],
+  "flashcards": [
+    {
+      "id": "f1",
+      "kind": "concept",
+      "front": "First rule of the CPU note",
+      "back": "The fastest instruction is the one not executed: fix work complexity and representation before micro-tuning."
+    },
+    {
+      "id": "f2",
+      "kind": "concept",
+      "front": "When is structure-of-arrays better?",
+      "back": "When operations touch a few fields across many records; array-of-structures suits operations needing one full record."
+    },
+    {
+      "id": "f3",
+      "kind": "definition",
+      "front": "Group commit",
+      "back": "One durable sync acknowledges many writes, bounded by batch size and maximum wait."
+    },
+    {
+      "id": "f4",
+      "kind": "concept",
+      "front": "Why use virtual nodes in consistent hashing?",
+      "back": "They even out load and let physical placement change independently."
+    },
+    {
+      "id": "f5",
+      "kind": "definition",
+      "front": "Cache stampede",
+      "back": "Many requests miss the same key together and all hit the origin."
+    },
+    {
+      "id": "f6",
+      "kind": "concept",
+      "front": "Name three stampede mitigations",
+      "back": "TTL jitter, single-flight loading and stale-while-revalidate."
+    },
+    {
+      "id": "f7",
+      "kind": "concept",
+      "front": "Why is an unbounded queue an anti-pattern?",
+      "back": "It hides latency and grows memory without limit when producers outpace consumers."
+    },
+    {
+      "id": "f8",
+      "kind": "concept",
+      "front": "Which scaling signal when job cost varies?",
+      "back": "Queue age rather than queue depth."
+    },
+    {
+      "id": "f9",
+      "kind": "definition",
+      "front": "Core Web Vitals thresholds (75th percentile)",
+      "back": "LCP 2.5 s or less, INP 200 ms or less, CLS 0.1 or less."
+    },
+    {
+      "id": "f10",
+      "kind": "concept",
+      "front": "Why does offset pagination get slower?",
+      "back": "The engine must walk past the skipped rows; cursor pagination seeks directly."
+    }
+  ]
+}

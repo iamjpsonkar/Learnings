@@ -34,6 +34,7 @@ export function validateCatalog(catalog) {
   }
   for (const t of catalog.topics || []) {
     for (const f of ['prerequisites', 'related']) {
+      if (!Array.isArray(t[f])) errors.push(`catalog: ${t.id}.${f} must be an array (use [] when empty); the site reads it directly`);
       for (const r of t[f] || []) {
         if (!ids.has(r)) errors.push(`catalog: ${t.id}.${f} references unknown topic ${r}`);
         if (r === t.id) errors.push(`catalog: ${t.id}.${f} references itself`);
